@@ -4579,8 +4579,8 @@ def _hero_quiet(*, startup=False):
             return False
     finally:
         episode_capture._ROLLING_LOCK.release()
-    diary = sys.modules.get('core.npc.companion_diary')
-    return not getattr(diary, '_RUNNING', None)
+    beside = [sys.modules.get(name) for name in ('core.npc.companion_diary', 'core.generators.finished_places')]
+    return not any(getattr(work, '_RUNNING', None) for work in beside)
 
 
 def _hero_startup_stop():

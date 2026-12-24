@@ -330,11 +330,11 @@ def answer_schema(adv, only):
 
 # The answer -------------------------------------------------------------------
 
-def read_answer(schema, answer):
-    """The quests of an answer that have the form that was asked for."""
+def read_answer(schema, answer, field="quests"):
+    """The quests of an answer that have the form that was asked for (or its places: finished_places.py)."""
     from jsonschema import Draft7Validator
 
-    rows, form = answer.get("quests") if isinstance(answer, dict) else None, schema["properties"]["quests"]["items"]
+    rows, form = answer.get(field) if isinstance(answer, dict) else None, schema["properties"][field]["items"]
     rows = [_shaped(form, row) for row in rows] if isinstance(rows, list) else []
     return [_plain(row) for row in rows if Draft7Validator(form).is_valid(row)]
 
@@ -958,11 +958,14 @@ def _new_things(answer):
 def _documents(folder, adv, module, answer):
     """{file: what it will hold} for the whole answer."""
     from core.validation.module_items import PACK_FILE
+    from utils import completed_scenes
 
     out = {}
     for path in (folder / "module_plot.json", folder / "module_plot_BU.json"):
         if path.is_file():
             out[path] = _write_plot(json.loads(path.read_bytes()), answer)
+    if any(map(completed_scenes.deeds_at, out.values())):
+        out[folder / completed_scenes.PLACES_FILE] = completed_scenes.no_places()
     for path in sorted((folder / "areas").glob("*.json")):
         area = json.loads(path.read_bytes())
         if _write_rooms(area, answer):

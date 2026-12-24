@@ -7859,6 +7859,350 @@ def test_a_line_that_moved_stays_and_a_taken_list_name_brings_no_new_thing(forge
     assert "SQ001" in written and room["lootTable"] == ["a brass bellows valve", "3 sp"]  # the line has moved: it stays
 
 
+@pytest.fixture
+def forge_played(forge_writer, monkeypatch):
+    """The three smithies with their deeds, begun on the real rules engine. ``ask()`` is the game's wait for the player:
+    it asks how the places look later and answers when the work is over. ``hold`` stops it in the middle of its call."""
+    import json
+    import shutil
+    import threading
+    import types
+
+    from core.generators import finished_places, module_declaration
+    from core.nql import occupants
+    from utils import completed_scenes, quest_record
+
+    answer = _forge_answer()
+    answer["PP002"]["deeds"].insert(0, _forge_deed("reach", "Reach the old smithy", "B01", beingThere=True))
+    forge_writer.plan(answer)
+    folder = shutil.move(forge_writer.publish()[0], forge_writer.root / "modules" / "Three_Cold_Forges")
+    party = _forge_read(folder, "party_tracker.json")
+    party.update(module="Three Cold Forges", partyMembers=["Mara"])
+    Path("party_tracker.json").write_text(json.dumps(party))
+    Path("characters").mkdir()
+    Path("characters/mara.json").write_text(json.dumps(dict(name="Mara", level=1, experience_points=0, hitPoints=10, maxHitPoints=10, equipment=[], ammunition=[])))
+    Path("modules/world_registry.json").write_text(json.dumps(dict(modules=dict(Three_Cold_Forges={}))))
+    assert occupants.request(view=("loc:Three_Cold_Forges/A01",))["ok"]
+    quest_record.quest_view("Three_Cold_Forges", create=True)
+    it = types.SimpleNamespace(folder=folder, sent=[], hold=None, reached=threading.Event(), places=finished_places, record=quest_record,
+                               file=folder / completed_scenes.PLACES_FILE, answers=lambda ids: {ident: {} for ident in ids})
+    for name in ("_RUNNING", "_TRIED"):
+        monkeypatch.setattr(finished_places, name, {})
+    monkeypatch.setattr(finished_places, "_SETTLED", set())
+
+    def side_by_side(task, name, jobs, parent=None, on_beat=None):
+        assert (task, name, on_beat) == ("T134", "finished_places", None)
+        asked = [(schema["properties"]["places"]["items"]["properties"]["id"]["enum"], prompt) for schema, prompt in jobs]
+        it.sent.append(asked)
+        it.reached.set()
+        if it.hold is not None:
+            assert it.hold.wait(20)
+        out = []
+        for ids, _ in asked:
+            given = it.answers(ids)
+            out.append(given and dict(places=[dict(dict(id=ident, text="%s, later." % ident, instructions="All is done at %s." % ident, featuresGone=[], toldGone=[], checksGone=[0]), **row)
+                                              for ident, row in given.items()]))
+        return out
+
+    monkeypatch.setattr(module_declaration, "side_by_side", side_by_side)
+
+    def ask(wait=True):
+        work = finished_places.start("Three Cold Forges")
+        if work is not None and wait:
+            work.join(30)
+            assert not work.is_alive() and not finished_places._RUNNING
+        return work
+
+    def look(ident):
+        rooms = {room["locationId"]: room for area in ("R001", "K001") for room in _forge_read(folder, "areas/%s.json" % area)["locations"]}
+        return completed_scenes.project("Three Cold Forges", rooms[ident])
+
+    def done(key, status="completed"):
+        assert quest_record.apply_update(dict(plotPointId=key, newStatus=status, plotImpact="It was done."), "turn:" + key, "Three_Cold_Forges")
+
+    it.ask, it.look, it.done = ask, look, done
+    it.read = lambda: json.loads(it.file.read_text())
+    it.kept = lambda: [row["locationId"] for row in it.read()["places"]]
+    return it
+
+
+def test_the_places_of_a_new_adventure_learn_how_they_look_later(forge_played):
+    """The words, the answer, and when it is shown: a place has deeds of several quests, and all of them must be done."""
+    it, before = forge_played, forge_played.places.PLACES
+    assert it.read() == dict(format="neq-finished-places", version=1, asked={}, places=[])
+    old = {ident: it.look(ident) for ident in ("A01", "A02", "A03", "B01")}
+    it.answers = lambda ids: dict(A02=dict(featuresGone=[0, 7], toldGone=[-1]), A03=dict(checksGone=[]), B01=dict(checksGone=[1, 0, 1]))
+    it.ask()
+    (ids, prompt), = it.sent[0]
+    assert len(it.sent) == 1 and ids == ["A02", "A03", "B01"] and prompt.startswith(before + "\n\nQUESTS:\n")
+    assert '{"title": "The Missing Valve", "text": "Bram Oke misses the brass valve of his bellows.' in prompt
+    assert '"features": ["0: Brass bellows valve: It lies between the spare parts."]' in prompt
+    assert '"checks": ["0: Constitution DC 13: Bear the heat.", "1: Strength DC 14: Break the slag off the hearth."], "who": ["Slag Hound"]' in prompt
+    assert ('"deeds": [{"quest": "Three Cold Smithies", "deed": "Free the old smithy\'s hearth", "doneBy": ["a won check"]}, '
+            '{"quest": "The Slag Hound", "deed": "Get past the slag hound", "doneBy": ["that one being gone from here: beaten, given up, left, joined the party or dead"]}]') in prompt
+    assert '"deed": "Find the brass valve", "doneBy": ["taking the thing"]' in prompt
+    assert '"deed": "Bring the valve to Bram Oke", "doneBy": ["handing it over here, where it stays"]' in prompt
+    assert it.read()["asked"] == dict(A02=1, A03=1, B01=1) and it.read()["places"] == [
+        dict(locationId="A02", after=["PP001.d1", "SQ001.d1"], description="A02, later.", dmInstructions="All is done at A02.", omit=dict(features=[0], dcChecks=[0])),
+        dict(locationId="A03", after=["PP001.d2", "SQ001.d2"], description="A03, later.", dmInstructions="All is done at A03."),
+        dict(locationId="B01", after=["PP001.d3", "PP002.d2"], description="B01, later.", dmInstructions="All is done at B01.", omit=dict(dcChecks=[0, 1]))]
+    assert {ident: it.look(ident) for ident in old} == old  # nothing is done yet
+    it.done("PP001", "in progress")
+    it.done("PP001.d1")
+    assert it.look("A02")["description"] == old["A02"]["description"]  # the valve still lies there
+    it.done("SQ001", "in progress")
+    it.done("SQ001.d1")
+    assert it.look("A02") == dict(old["A02"], description="A02, later.", dmInstructions="All is done at A02.", features=[], dcChecks=[])
+    it.done("SQ001.d2")
+    assert it.look("A03") == old["A03"]  # the valve is back, the bellows are still torn
+    assert it.look("B01") == old["B01"] and it.look("A01") == old["A01"]
+    assert it.ask() is None and len(it.sent) == 1  # everything is there
+
+
+def test_an_adventure_that_owes_nothing_is_never_asked(forge_played, monkeypatch):
+    it = forge_played
+    monkeypatch.setattr("utils.play_allowance.refuses_turn", lambda: True)
+    assert it.ask() is None  # the player's allowance is used up
+    monkeypatch.setattr("utils.play_allowance.refuses_turn", lambda: False)
+    it.file.rename(it.folder / "elsewhere.txt")
+    assert it.ask() is None and not it.sent
+    assert it.look("A02")["description"] == "A cold hearth."
+
+
+def test_a_place_without_an_answer_is_asked_for_again_at_the_next_start(forge_played):
+    """What is missing, empty or not asked for costs the others nothing; three times is enough."""
+    from utils.capture import live_provider_call
+
+    it = forge_played
+    it.answers = lambda ids: dict(A02=dict(text=" "), A03={})
+    it.ask()
+    assert it.kept() == ["A03"] and it.ask() is None  # not twice in one start
+    it.answers = lambda ids: None
+    for times in (2, 3):
+        live_provider_call.bump_game_epoch("a test's Load")
+        it.ask()
+        assert [ids for ids, _ in it.sent[-1]] == [["A02", "B01"]] and it.read()["asked"] == dict(A02=times, A03=1, B01=times)
+    live_provider_call.bump_game_epoch("a test's Load")
+    it.ask()
+    assert len(it.sent) == 3 and it.kept() == ["A03"] and it.look("A02")["description"] == "A cold hearth."
+
+
+def test_a_long_adventure_is_asked_for_in_several_calls(forge_played, monkeypatch):
+    monkeypatch.setattr(forge_played.places, "MOST_PLACES", 2)
+    forge_played.ask()
+    assert [ids for ids, _ in forge_played.sent[0]] == [["A02"], ["A03", "B01"]] and forge_played.kept() == ["A02", "A03", "B01"]
+
+
+def test_a_local_model_gets_one_place_while_the_game_waits(forge_played, monkeypatch):
+    """It answers the player's turns too: never beside the welcome, and never a second place in the same wait."""
+    from utils import build_inputs
+    from utils.capture import live_provider_call
+
+    it = forge_played
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "lmstudio")
+    monkeypatch.setattr(live_provider_call, "get_active_welcome_scope", lambda: object())
+    assert it.ask() is None
+    monkeypatch.setattr(live_provider_call, "get_active_welcome_scope", lambda: None)
+    it.answers = lambda ids: ids != ["A02"] and {ident: {} for ident in ids}  # no answer for one costs the next nothing
+    for kept in ([], ["A03"], ["A03", "B01"]):
+        it.ask()
+        assert it.kept() == kept and [len(ids) for ids, _ in it.sent[-1]] == [1] and it.sent[-1][0][1].endswith(it.places.FORM)
+    assert it.ask() is None and len(it.sent) == 3
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "moves", "saves", "loads", "restarts", "quits", "another adventure", "other deeds", "another writer"])
+def test_the_work_beside_the_game_never_touches_the_players_state(forge_played, meanwhile):
+    """While the call is out the player moves at once, saves, loads, quits or starts again. Every other file of the game is
+    as the game itself left it, a save is whole, and the text is there as a whole or not at all."""
+    import json
+    import threading
+
+    from updates.save_game_manager import SaveGameManager
+    from utils.capture import live_provider_call
+
+    it = forge_played
+    state = lambda: {path: path.read_bytes() for path in it.folder.parents[1].rglob("*") if path.is_file() and path != it.file and "locks" not in str(path) and path.suffix != ".lock"}
+    saves = SaveGameManager()
+    made, said = saves.create_save_game("Before the first move.")
+    assert made, said
+    it.hold = threading.Event()
+    work = it.ask(wait=False)
+    assert it.reached.wait(20)
+    owed = it.read()
+    assert owed["asked"] == dict(A02=1, A03=1, B01=1) and not owed["places"]  # counted before it was sent
+    assert it.ask(wait=False) is None  # one at a time
+    if meanwhile == "moves":
+        it.done("PP001", "in progress")
+        for key in ("PP001.d3", "PP002.d2"):
+            it.done(key)
+        assert it.look("B01")["description"] == "A hearth under slag."
+    elif meanwhile == "saves":
+        made, said = saves.create_save_game("In the middle.")
+        assert made, said
+    elif meanwhile == "loads":
+        it.done("PP001", "in progress")
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert it.record.quest_view("Three_Cold_Forges")["PP001"]["status"] == "unstarted"
+    elif meanwhile == "quits":
+        threading.Timer(0.2, it.hold.set).start()
+        live_provider_call.reap_episode_captures(stop=True)
+        assert not it.places._RUNNING and it.read() == owed  # it was waited for
+    elif meanwhile == "another adventure":
+        plot = _forge_read(it.folder, "module_plot_BU.json")
+        plot["plotPoints"][0]["parts"][0]["label"] = "Something else here"
+        (it.folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    elif meanwhile == "other deeds":
+        plot = _forge_read(it.folder, "module_plot_BU.json")
+        del plot["plotPoints"][0]["parts"][2]
+        (it.folder / "module_plot_BU.json").write_text(json.dumps(plot))
+    elif meanwhile == "another writer":
+        it.file.write_text(json.dumps(dict(owed, asked=dict(A02=3))))
+    before, file = state(), it.file.read_bytes()
+    if meanwhile == "restarts":  # the process is gone: nothing comes back, and the next one asks again
+        it.places._RUNNING.clear()
+        it.places._TRIED.clear()
+        it.places._SETTLED.clear()
+        held, it.hold = it.hold, None
+        it.ask()
+        assert it.kept() == ["A02", "A03", "B01"] and it.read()["asked"] == dict(A02=2, A03=2, B01=2)
+        file = it.file.read_bytes()
+        held.set()
+        work.join(20)
+        assert it.file.read_bytes() == file and state() == before
+        return
+    it.hold.set()
+    work.join(20)
+    assert not work.is_alive() and state() == before
+    if meanwhile in ("nothing", "moves", "saves"):
+        assert it.kept() == ["A02", "A03", "B01"]
+        assert it.look("B01")["description"] == ("B01, later." if meanwhile == "moves" else "A hearth under slag.")
+        loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+        assert loaded, said
+        assert it.kept() == ["A02", "A03", "B01"] and it.look("B01")["description"] == "A hearth under slag."
+    else:
+        assert it.file.read_bytes() == file  # too late for this game
+        if meanwhile == "loads":
+            it.hold = None
+            it.ask()  # the loaded game asks for itself
+            assert it.kept() == ["A02", "A03", "B01"]
+
+
+def test_the_game_asks_while_it_waits_for_the_player_and_never_waits_itself():
+    """The loop's own statements: right before the player's line, and a failure there costs nothing."""
+    import types
+
+    import main
+    from core.generators import finished_places
+
+    loop = next(n for n in ast.parse((Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_main_game_loop")
+    body = next(n.body for n in ast.walk(loop) if isinstance(n, ast.While)
+                and any(ast.unparse(s) == "from core.generators import finished_places" for s in n.body))
+    first = next(i for i, s in enumerate(body) if ast.unparse(s) == "from core.generators import finished_places")
+    code = compile(ast.Module(body[first:first + 3], []), "wait", "exec")
+    for start in (Mock(), Mock(side_effect=OSError("gone"))):
+        read = Mock(return_value="I go on.")
+        own = dict(party_tracker_data=dict(module="Three Cold Forges"), input_prompt="> ",
+                   companion_advancement=None, conversation_history=[])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(finished_places, "start", start)
+            exec(code, dict(own, _optional_turn_note=main._optional_turn_note, _read_ordinary_game_line=read))
+        start.assert_called_once_with("Three Cold Forges")
+        read.assert_called_once()
+    # The hero is not changed while it is under way: it would write into the other hero's game.
+    quiet = next(n for n in ast.parse((Path(__file__).parents[1] / "web/web_interface.py").read_text(encoding="utf-8")).body
+                 if isinstance(n, ast.FunctionDef) and n.name == "_hero_quiet").body[-2:]
+    for running, still in (({}, True), ({1: object()}, False)):
+        for name in ("core.npc.companion_diary", "core.generators.finished_places"):
+            seen = dict(sys=types.SimpleNamespace(modules={name: types.SimpleNamespace(_RUNNING=running)}))
+            exec("def quiet():\n    " + "\n    ".join(map(ast.unparse, quiet)), seen)
+            assert seen["quiet"]() is still
+
+
+def test_the_work_waits_for_a_load_and_gives_up_in_the_end(forge_played, monkeypatch):
+    """Load and Reset hold the lock while they change files: nothing is written then."""
+    import time
+
+    from utils.path_transaction_lock import path_transaction_lock
+
+    it, old = forge_played, forge_played.file.read_bytes()
+    monkeypatch.setattr(it.places, "LOCK_SECONDS", 0.3)
+    with path_transaction_lock("party_tracker.json", suffix=".module-transition.lock", timeout_seconds=5) as held:
+        assert held
+        began = time.monotonic()
+        it.ask()
+        assert time.monotonic() - began >= 0.3 and it.file.read_bytes() == old and not it.sent
+    assert not list(it.folder.glob(".finished-*"))
+
+
+def test_a_load_right_before_the_write_still_comes_first(forge_played, monkeypatch):
+    from utils import path_transaction_lock as locks
+    from utils.capture import live_provider_call
+
+    it, real = forge_played, locks.path_transaction_lock
+
+    def loaded(*args, **more):
+        if it.sent:
+            live_provider_call.bump_game_epoch("a test's Load")
+        return real(*args, **more)
+
+    monkeypatch.setattr(locks, "path_transaction_lock", loaded)
+    it.ask()
+    assert len(it.sent) == 1 and not it.kept() and it.read()["asked"] == dict(A02=1, A03=1, B01=1)
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_a_write_that_breaks_leaves_the_old_file_whole(forge_played, monkeypatch, step):
+    import threading
+
+    it, seen = forge_played, []
+
+    def full(*_):
+        seen.append(it.read())
+        raise OSError("no space left")
+
+    it.hold = threading.Event()
+    work = it.ask(wait=False)
+    assert it.reached.wait(20)
+    with monkeypatch.context() as broken:
+        broken.setattr(it.places.os, step, full)
+        it.hold.set()
+        work.join(20)
+    assert len(seen) == 1 and it.read() == seen[0] and not it.kept() and seen[0]["asked"] == dict(A02=1, A03=1, B01=1)
+    assert not list(it.folder.glob(".finished-*"))
+
+
+@pytest.mark.parametrize("fault", ["half", "form", "row", "twice", "deeds", "engine", "link"])
+def test_a_text_that_does_not_fit_is_not_shown(forge_played, fault):
+    import json
+
+    it = forge_played
+    it.ask()
+    it.done("PP001", "in progress")
+    for key in ("PP001.d3", "PP002.d2"):
+        it.done(key)
+    assert it.look("B01")["description"] == "B01, later."
+    file = it.read()
+    row = file["places"][2]
+    if fault == "form":
+        file["version"] = 2
+    elif fault == "row":
+        row["description"] = ""
+    elif fault == "twice":
+        file["places"].append(row)
+    elif fault == "deeds":
+        row["after"] = ["PP002.d2"]
+    text = json.dumps(file)
+    it.file.write_text(text[:len(text) // 2] if fault == "half" else text)
+    if fault == "engine":
+        Path("live_state.json").unlink()
+    if fault == "link":
+        it.file.rename(it.folder / "real.json")
+        it.file.symlink_to(it.folder / "real.json")
+    assert it.look("B01")["description"] == "A hearth under slag."
+
+
 def _forge_adventure(tmp_path, **changed):
     """The adventure as the writer reads it. ``wena``: she is in two places; ``ring``: a thing and a puzzle are there."""
     import json

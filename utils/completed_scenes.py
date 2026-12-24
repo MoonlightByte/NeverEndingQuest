@@ -220,6 +220,61 @@ def _scene(module, room):
     return done[-1][0], {**done[-1][1], **({"omit": omit} if omit else {})}
 
 
+PLACES_FILE = "module_finished_places.json"  # beside the plot of an adventure that the game's creator made
+
+
+def no_places():
+    """The file as the creator leaves it: every place with deeds is still owed. An adventure without it is never asked."""
+    return {"format": "neq-finished-places", "version": 1, "asked": {}, "places": []}
+
+
+def places_read(path):
+    """The file's document; ValueError when it is not one."""
+    found = quest_record.load(path)
+    if (not isinstance(found, dict) or set(found) != set(no_places()) or found["format"] != no_places()["format"]
+            or found["version"] != 1 or not isinstance(found["asked"], dict) or not isinstance(found["places"], list)
+            or not all(type(times) is int for times in found["asked"].values())
+            or not all(isinstance(row, dict) and isinstance(row.get("after"), list) and row["after"]
+                       and _valid_scene({field: value for field, value in row.items() if field != "after"})
+                       for row in found["places"])):
+        raise ValueError("no finished places")
+    return found
+
+
+def deeds_at(plot):
+    """{place: [(quest id, the deed's full id, the deed)]}, in the order of the story, of the deeds that are more than
+    being there: only they change a place."""
+    out = {}
+    for quest, own in quest_parts.declared(plot).items():
+        for key, part in own.items():
+            if set(quest_parts.ways(part)) - {"visited"} and _text(part.get("locationId")):
+                out.setdefault(part["locationId"], []).append((quest, key, part))
+    return out
+
+
+def _finished(module, room):
+    """How a created adventure's place looks once all its deeds are done, whatever quests they belong to
+    (core/generators/finished_places.py), or None."""
+    from utils.module_lifecycle import validate_module_name
+
+    module = validate_module_name(module.replace(" ", "_"))
+    root = Path.cwd().resolve(strict=True)
+    path = _direct(_folder(root, module), PLACES_FILE)
+    if not path.is_file():
+        return None
+    rows = [row for row in places_read(path)["places"] if row["locationId"] == room]
+    deeds = [key for _, key, _ in deeds_at(quest_record.played_plot(root, module)).get(room, ())]
+    if len(rows) != 1 or not deeds or rows[0]["after"] != deeds:
+        return None
+    live = quest_record.load(_direct(root, "live_state.json"))
+    if live["format"] != "nql-live-state":
+        return None
+    for key in deeds:
+        if [q["status"] for q in live["quests"] if q["id"] == quest_record.quest_id(module, key)] != [quest_record.COMPLETED]:
+            return None
+    return {field: value for field, value in rows[0].items() if field != "after"}
+
+
 def arrival_line(module, room):
     """The author's line for the party that has just come to this room, the first time since the
     deed was done, by the engine's journal. None at any other time, or when it cannot be known."""
@@ -271,7 +326,8 @@ def spent_checks(module, room):
 
 def _with_scene(module, location):
     try:
-        _, scene = _scene(module, location["locationId"]) or (None, None)
+        room = location["locationId"]
+        _, scene = _scene(module, room) or (None, _finished(module, room))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return location
     if not scene:

@@ -368,6 +368,32 @@ try:
                 result={'kind':type(exc).__name__,'error':str(exc)}
             result.update(beats=beats,seconds=time.monotonic()-started,sends=scope.provider_generations,
                           stop=context.connection.stopped_class)
+        elif scenario.get('side_work'):
+            # Beside the game, in a thread of its own: no build, and no player's turn.
+            from core.generators import module_declaration as declaration
+            result, work = {}, live.SideWorkScope()
+            def beside():
+                try:
+                    with live.bind_side_work(work):
+                        result.update(kind='success', answers=declaration.side_by_side('T134', 'fixture_places',
+                            [({'type':'object'}, prompt) for prompt in scenario['side_work']], work))
+                except BaseException as exc:
+                    result['kind']=type(exc).__name__
+            turn=live.open_live_turn_scope()
+            started=time.monotonic()
+            thread=threading.Thread(target=beside, daemon=True); thread.start()
+            while not requested():
+                time.sleep(0.05)
+            if scenario['meanwhile'] == 'turn':  # the player's own turn ends and is given up
+                turn.request_supersession('player_acted'); live.close_live_turn_scope(turn)
+            elif scenario['meanwhile'] == 'load':
+                live.bump_game_epoch('restore')
+            elif scenario['meanwhile'] == 'quit':
+                work.stop_requested.set()
+            thread.join(60)
+            if scenario['meanwhile'] != 'turn':
+                live.close_live_turn_scope(turn)
+            result.update(seconds=time.monotonic()-started, sends=work.provider_generations, over=work.quiescent.is_set() and not thread.is_alive())
         elif scenario.get('parallel'):
             from concurrent.futures import ThreadPoolExecutor
             from contextvars import copy_context
@@ -797,6 +823,22 @@ def test_a_stop_ends_every_quest_call(run_case, stop, kind):
                       {"alive": "smithy", "own_answer": SMITHIES})
     assert result["kind"] == kind, result
     assert result["children"] == 3 and result["seconds"] < 20
+
+
+def test_work_beside_the_game_does_not_care_how_a_turn_ends(run_case):
+    """How a new adventure's places look later (core/generators/finished_places.py): the real sender, outside a build."""
+    result = run_case({"side_work": SMITHIES, "provider": "openai", "meanwhile": "turn"},
+                      {"overlap": OVERLAP_SECONDS, "together": 3, "own_answer": SMITHIES})
+    assert (result["kind"], result["over"], result["sends"]) == ("success", True, 3), result
+    assert result["answers"] == [{"asked": mark} for mark in SMITHIES] and not result["statuses"]
+
+
+@pytest.mark.parametrize("meanwhile", ["load", "quit"])
+def test_work_beside_the_game_ends_with_its_game(run_case, meanwhile):
+    result = run_case({"side_work": SMITHIES, "provider": "openai", "meanwhile": meanwhile},
+                      {"alive": "smithy", "own_answer": SMITHIES})
+    assert (result["kind"], result["over"]) == ("LiveProviderSuperseded", True) and result["seconds"] < 20, result
+    assert not result["statuses"]
 
 
 def test_a_local_model_gets_the_quest_calls_one_after_the_other(run_case):

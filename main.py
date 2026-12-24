@@ -13553,6 +13553,10 @@ def _main_game_loop(startup_authority, turn_authority):
         else:
             print("[DEBUG] About to show basic input prompt")
             input_prompt = "User: "
+        # #2577: while the player reads, a new adventure learns how its places look later.
+        from core.generators import finished_places
+
+        _optional_turn_note("Finished places", lambda: finished_places.start(party_tracker_data.get("module")))
         user_input_text = _read_ordinary_game_line(
             input, input_prompt, companion_advancement, conversation_history
         )

@@ -851,6 +851,33 @@ class BuildProviderScope(LiveTurnScope):
         return self.parent is not None and self.parent.is_superseded()
 
 
+@dataclass
+class SideWorkScope(LiveTurnScope):
+    """#2577: work beside the game that belongs to no turn: how a new adventure's places look later. A player's
+    line, a turn that ends or a welcome that is given up never touches it. It ends with the game in which it was
+    begun (Load and Reset move the epoch) and at a quit (``stop_requested``)."""
+
+    purpose: str = "side_work"
+    controls_open: bool = False
+    start_epoch: int = field(default_factory=lambda: game_epoch())
+    stop_requested: threading.Event = field(default_factory=threading.Event)
+
+    def is_superseded(self):
+        return self.stop_requested.is_set() or game_epoch() != self.start_epoch
+
+
+@contextmanager
+def bind_side_work(scope):
+    """Run side work on its own scope, in this execution context only."""
+    token = _executing_control_scope.set(scope)
+    try:
+        yield scope
+    finally:
+        scope.phase = "QUIESCENT"
+        scope.quiescent.set()
+        _executing_control_scope.reset(token)
+
+
 @contextmanager
 def bind_build_scope(parent, build_id):
     """Run an in-game build on its own scope (#2011): the build's calls claim
@@ -1565,6 +1592,12 @@ def reap_episode_captures(*, stop=False, timeout_seconds=None):
     if stop and seal_diary is not None:
         try:  # #1403: diary writes in flight end with the captures; never fails a Quit
             seal_diary()
+        except Exception:
+            pass
+    stop_places = getattr(sys.modules.get("core.generators.finished_places"), "stop", None)
+    if stop and stop_places is not None:
+        try:  # #2577: it is asked again at the next start
+            stop_places()
         except Exception:
             pass
     reap = getattr(sys.modules.get("core.npc.episode_capture"), "reap_capture_workers", None)
