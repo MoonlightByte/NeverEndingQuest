@@ -15447,8 +15447,9 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
         module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy)))
-    told = quest_leads.with_ways(leads, _turn_ways(
-        party, check_failed=check_failed, campaign_end=campaign_end))
+    listed = _turn_ways(party, check_failed=check_failed, campaign_end=campaign_end)
+    told = quest_leads.with_ways(
+        leads, listed, listed and _optional_turn_note("Trip", lambda: quest_leads.trip(module)))
     if check_failed or campaign_end:
         return told
     told = quest_leads.with_who(told, _optional_turn_note("Who is here", lambda: quest_leads.who(module)))

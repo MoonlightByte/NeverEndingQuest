@@ -3319,7 +3319,16 @@ def test_made_lead_warns_only_where_the_ground_gets_harder(smith_game):
     game.status, game.ended = dict(M1="completed"), dict(M1=5)
     game.areas["H001"]["recommendedLevel"] = 3
     line = SPRING + " Head toward Frozen Spring via Stonebrow Smithy."
-    assert game.ask() == [line + " " + game.module.TOO_HARD]
+    # Three smithies that nobody has been to, and no word of the side quest that waits in one of them.
+    fresh = "Places you have not been to yet: %s (straight from here)." % (
+        " (straight from here), ".join(("Ashhand Smithy", "Deepvein Smithy", "Stonebrow Smithy")))
+    assert game.ask() == [line + " " + game.module.TOO_HARD, fresh]
+    game.moves = [("S00", "S01", 6)]
+    assert game.ask()[1] == ("Places you have not been to yet: Deepvein Smithy (past Gather Hall), "
+                             "Stonebrow Smithy (past Gather Hall).")
+    game.moves += [("S01", "S00", 7), ("S00", "S02", 8), ("S02", "S00", 9), ("S00", "S03", 10), ("S03", "S00", 11)]
+    assert game.ask() == [line + " " + game.module.TOO_HARD]  # all three seen: the spring is the lead's own place
+    game.moves = []
     game.areas["V001"]["recommendedLevel"] = 3
     assert game.ask() == [line]
 
@@ -3410,9 +3419,10 @@ def test_waypoint_level_line_reads_the_hero_only(waypoint_game):
     row = "Main quest: Cross the ford to the old gate. Head toward Old Gate via Ford."
     assert game.lines() == [row]  # no readable sheet: nothing is claimed
     Path("characters").mkdir()
+    fresh = "Places you have not been to yet: Hidden Vault (straight from here), Secret Crypt (past Old Gate)."
     for level, caution in ((2, True), (3, False), (5, False), ("2", False)):
         Path("characters/hilda.json").write_text(json.dumps(dict(level=level)))
-        assert game.lines() == [row + (" This may be too hard for you yet." if caution else "")]
+        assert game.lines() == ([row + " This may be too hard for you yet.", fresh] if caution else [row])
 
 
 @pytest.mark.parametrize("case", ["same", "other_place", "other_start"])
@@ -3926,6 +3936,31 @@ _REVIEW_R4B = (
     "wrong for that.")
 
 
+# replay135 U5 and R1 (seat 40, turn 291): the plain end of the warning and the places not seen yet.
+_GOES = ("; when the player sets out for it, the party goes: move it in this reply and do not ask again)")
+_FRESH_STORY = (
+    " Engine note: the party is not strong enough for its main task yet. By the game's map there are places it has seen the "
+    "way to and never been to, nearest first: %s. When the player asks for other work, for help with that task or for "
+    "something to do first, the character who is speaking offers one or two of these as places the party could look at "
+    "before. What is there is unknown: say so or say nothing about it, and begin no quest for it. If nobody is there to "
+    "speak, the narration offers them. On any other turn, leave these places out.")
+_FRESH_REVIEW = (
+    " Engine note for this review. The storyteller was also told that the party is not strong enough for its main task yet, "
+    "and was given places it has seen the way to and never been to, by the game's map: %s. A character may offer these "
+    "places as something to look at first, and may say that what is there is unknown, without a check and without having "
+    "been shown learning them. Do not reject a draft for that. It proves nothing else: no quest begun, nothing known about "
+    "what is there. A draft that leaves them out is not wrong for that.")
+
+
+def _fresh(note, listed):
+    """A lead note as it stands while the main step is too hard and `listed` has not been seen."""
+    warned = "too hard for them yet)"
+    if note.startswith("Engine note for this review"):
+        return note + _FRESH_REVIEW % listed
+    assert note.count(warned) == 1
+    return note.replace(warned, warned[:-1] + _GOES) + _FRESH_STORY % listed
+
+
 def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, monkeypatch):
     import json
     import shutil
@@ -3968,8 +4003,13 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
                      visited=["loc:%s/%s" % (module, place) for place in places]))))
         return quest_leads.notes(module, plot)
 
-    assert stand("RO04", seen)[0] == _STORY_K1
-    assert stand("RO06", [place for place in seen if place != "RO04"])[1] == _REVIEW_R4B
+    # The two notes of the first replays, each with the places not seen yet behind it.
+    west = "Forgotten Waystation at the West Tower (past Trader's Rest)"
+    near = "Supply Depot (straight from here), %s, Hermit's Refuge (past Ambush Site)" % west
+    assert stand("RO04", seen)[0] == _fresh(_STORY_K1, near)
+    # The East Tower has not been seen either, but the side lead goes there: it is told once.
+    near = "%s, Supply Depot (past Rangers' Command Post), Hermit's Refuge (past Ambush Site)" % west
+    assert stand("RO06", [place for place in seen if place != "RO04"])[1] == _fresh(_REVIEW_R4B, near)
 
     # replay21 S1: the party has been to Trader's Rest, and Sila's quest has not begun. Her lead stays until it does.
     ask = ("Ask Trader Sila about the stolen goods at Trader's Rest. ", "The road from here: Trader's Rest.", "The party is there now.")
@@ -4033,6 +4073,150 @@ def _told(note):
     return note.split("game's own records: ")[1].split(" When the player asks where")[0].split(" A character may tell")[0]
 
 
+_SEAT_40 = (  # its walk up to turn 291: from the Command Post to the Nexus and home
+    "RO01 RO04 RO03 RO05 RO03 RO06 TW01 TW06 TW04 TW02 TW05 NC01 NC02 NC05 NC02 NC01 TW05 RO06 RO03 RO01 RO02 RO05 RO04 "
+    "RO01 RO06 RO01").split()
+
+
+def _walk(game, road, level, plot, **status):
+    """The party has walked `road` with these tasks on record; the plot as the turn reads it."""
+    import json
+    from utils import quest_parts, quest_record
+
+    for path in (game.folder / "areas").glob("*.json"):
+        if not path.stem.endswith("_BU"):
+            area = json.loads(path.read_text())
+            for room in area["locations"]:
+                room["explorationState"] = dict(status="visited" if room["locationId"] in road else "unvisited")
+            path.write_text(json.dumps(area))
+    game.stand(road[-1], list(zip(road, road[1:])), level=level)
+
+    words = dict(started="in progress", completed="completed", unstarted="not started")
+    game.live["quests"] = [dict(id="quest:%s/%s" % (game.module, key), status=status.get(key, "unstarted"), log=[])
+                           for key, _, _ in quest_parts.with_entries(plot)]
+    Path("live_state.json").write_text(json.dumps(game.live))
+    for key, _, entry in quest_record.entries(plot):
+        entry.update(status=words[status.get(key, "unstarted")], open=[], ready=True)
+    return plot
+
+
+def test_places_not_seen_yet_are_offered_while_the_main_step_is_too_hard(shipped_ways):
+    """Seat 40, turn 291: Elen is asked for other work, and had none to give (replay135 U5 and R1)."""
+    import json
+    from utils import quest_leads
+
+    game = shipped_ways
+    game.load("The_Thornwood_Watch")
+    plot = json.loads((game.folder / "module_plot.json").read_text())
+    done = dict.fromkeys(("PP001", "PP002", "PP003", "SQ001", "SQ002", "SQ003", "SQ004"), "completed")
+
+    def at_home(level, *more):
+        return _walk(game, [*_SEAT_40, *more], level, plot, **done)
+
+    listed = ("Abandoned Camp (past Bandit Trail), Hollow of the Withered Hart (past Corrupted Entry Cave), "
+              "Doomed Explorer's Camp (past Blighted Thornbriar Grove)")
+    lead = "Main quest: Stop the ritual at the Nexus. Head toward The Corrupted Nexus via Trader's Rest."
+    now = at_home(2)
+    story, review = quest_leads.notes(game.module, now)
+    assert quest_leads.leads(game.module, now) == [
+        lead + " " + quest_leads.TOO_HARD, "Places you have not been to yet: %s." % listed]
+    assert _told(story) == ("(1) Stop the ritual at the Nexus at The Corrupted Nexus (this is beyond the hero's strength for "
+                            "now, so say it may be too hard for them yet" + _GOES + ". The road from here: Trader's Rest, "
+                            "then North Tower Overlook.")
+    assert story.endswith("do not bring these leads up." + _FRESH_STORY % listed)
+    assert review.endswith("not wrong for that." + _FRESH_REVIEW % listed) and _GOES not in review
+
+    # Strong enough: the leads as they always were.
+    now = at_home(3)
+    story, review = quest_leads.notes(game.module, now)
+    assert quest_leads.leads(game.module, now) == [lead]
+    assert story.endswith("do not bring these leads up.") and review.endswith("not wrong for that.")
+    assert "hero's strength" not in story + review and "not strong enough" not in story + review
+
+    # Each place leaves the list once the party has been there, and an empty list is no note at all.
+    assert quest_leads.leads(game.module, at_home(2, "RO03", "TW02", "TW03", "TW02", "RO03", "RO01"))[1:] == [
+        "Places you have not been to yet: %s." % listed.split("), ", 1)[1]]
+    now = at_home(2, "NC01", "NC03", "NC04", "TW03", "RO01")
+    story, _ = quest_leads.notes(game.module, now)
+    assert quest_leads.leads(game.module, now) == [lead + " " + quest_leads.TOO_HARD]
+    assert "too hard for them yet). The road" in story and story.endswith("do not bring these leads up.")
+
+    # Ground made for as high a level as the step itself is no help.
+    for path in (game.folder / "areas").glob("NCW001*.json"):
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), recommendedLevel=3)))
+    assert quest_leads.leads(game.module, at_home(2))[1:] == ["Places you have not been to yet: Abandoned Camp (past Bandit Trail)."]
+
+
+def test_the_plain_end_of_the_warning_belongs_to_the_main_lead_alone(waypoint_game, monkeypatch):
+    import json
+    game = waypoint_game
+    plots, leads = [], game.module.leads
+    monkeypatch.setattr(game.module, "leads", lambda m, p, **kw: plots.append(p) or leads(m, p, **kw))
+    game.author(P2=dict(waypoints=[_way("Look into the crypt", "B02", recommendedLevel=3)]),
+                S1=dict(waypoints=[_way("Mend the ford's old marker", "A02", recommendedLevel=2)]))
+    game.status["S1"] = "started"
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
+    assert len(game.lines()) == 3
+    main, side = _told(game.module.notes("Old World", plots[-1])[0]).split(" (2) ")
+    assert _GOES in main and "too hard for them yet). The road from here: Ford." in side
+    # A main lead whose place cannot be told apart is not told, and the places stand beside no lead.
+    game.areas["B001"][0]["name"] = "Secret Crypt"
+    assert "too hard for you yet" in game.lines()[0]
+    story, review = game.module.notes("Old World", plots[-1])
+    assert _told(story).startswith("(1) Mend") and "not strong enough" not in story + review and _GOES not in story
+
+
+def test_places_not_seen_yet_in_an_adventure_nobody_has_written(three_forges, monkeypatch):
+    """Three cold smithies and a mine that is too hard: the engine knows none of them by name."""
+    import json
+    from utils import quest_leads
+
+    game = three_forges
+    game.plot["plotPoints"][1]["publicLead"] = dict(version=1, waypoints=[dict(
+        label="Bring coal for the three fires", destinationLocationId="M01", publicRoad=["V01", "V02", "V03", "M01"],
+        recommendedLevel=3)])
+    (game.folder / "module_plot_BU.json").unlink()  # made by the creator: its own plot file is the author's
+    (game.folder / "module_plot.json").write_text(json.dumps(game.plot))
+
+    def at(level, *road):
+        return _walk(game, road, level, json.loads(json.dumps(game.plot)), PP001="completed", PP002="started")
+
+    now = at(1, "V01", "V02")
+    warned = "Main quest: Bring coal for the three fires. Head toward Mine Mouth via Stonebrow Smithy. " + quest_leads.TOO_HARD
+    assert quest_leads.leads(game.module, now) == [
+        warned, "Places you have not been to yet: Stonebrow Smithy (straight from here)."]
+    story, review = quest_leads.notes(game.module, now)
+    assert _GOES in story and story.endswith(_FRESH_STORY % "Stonebrow Smithy (straight from here)")
+    assert review.endswith(_FRESH_REVIEW % "Stonebrow Smithy (straight from here)")
+    assert "Coal Face" not in story + review  # the mine is as hard as the step itself
+    assert quest_leads.leads(game.module, at(3, "V01", "V02")) == [warned[:-len(" " + quest_leads.TOO_HARD)]]
+
+    # A place its author calls too hard, in whatever area, is not offered.
+    game.plot["plotPoints"][1]["publicLead"]["waypoints"].append(dict(
+        label="Ask the last smith", destinationLocationId="V03", publicRoad=["V01", "V02", "V03"], recommendedLevel=2))
+    (game.folder / "module_plot.json").write_text(json.dumps(game.plot))
+    assert quest_leads.leads(game.module, at(1, "V01", "V02")) == [warned]
+    del game.plot["plotPoints"][1]["publicLead"]["waypoints"][1]
+    (game.folder / "module_plot.json").write_text(json.dumps(game.plot))
+
+    # A way that its author hides is told to nobody, and a road that is not simply open is told by nobody.
+    now = at(1, "V01", "V02")
+    with monkeypatch.context() as patch:
+        patch.setattr(quest_leads, "_secret", lambda nodes, marks, walked, start, end: end == "V03")
+        assert not any("not been to" in line for line in quest_leads.leads(game.module, now))
+    game.live["map"]["closed"] = [dict(any="record")]
+    Path("live_state.json").write_text(json.dumps(game.live))
+    assert not any("not been to" in line for line in quest_leads.leads(game.module, now))
+
+    # A fault costs the list and the plain end, never the lead.
+    now = at(1, "V01", "V02")
+    monkeypatch.setattr(quest_leads, "_hidden_ways", lambda *a: [][0])
+    assert quest_leads.leads(game.module, now) == [warned]
+    story, _ = quest_leads.notes(game.module, now)
+    assert "too hard for them yet). The road" in story and "not strong enough" not in story
+
+
 def test_lead_notes_follow_the_journal_rows(waypoint_game, monkeypatch):
     import json
     game = waypoint_game
@@ -4055,7 +4239,7 @@ def test_lead_notes_follow_the_journal_rows(waypoint_game, monkeypatch):
     story, review = notes()  # one main and one side; the reviewer's road has every stop
     side = "(2) Mend the ford's old marker at Ford. The road from here: Ford."
     assert story == ("(1) Look into the crypt at Secret Crypt (this is beyond the hero's strength for now, so say it may be "
-                     "too hard for them yet). The road from here: Ford, then Old Gate. " + side)
+                     "too hard for them yet" + _GOES + ". The road from here: Ford, then Old Gate. " + side)
     assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate, then Secret Crypt. "
                       "The storyteller was also told this is beyond the hero's strength for now, so a character may warn "
                       "that it may be too hard for them yet. " + side)
@@ -4082,6 +4266,23 @@ def test_lead_note_over_its_size_drops_the_side_lead_then_the_note(waypoint_game
         story, review = game.module.notes("Old World", plots[-1])
         assert ("(2)" in story, "(2)" in review) == (both, both) and name in story and name in review
         assert len(json.dumps(story, ensure_ascii=False).encode()) <= 1024
+    # The longer warning, which comes with the places not seen yet, costs no lead its place.
+    game.author(P2=dict(waypoints=[_way("Look into the crypt", "B02", publicRoad=["A01", "A02", "B01", "B02"], recommendedLevel=3)]),
+                S1=dict(waypoints=[_way("Mend the ford's old marker", "A02")]))
+    Path("characters").mkdir()
+    Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
+    size = lambda text: len(json.dumps(text, ensure_ascii=False).encode())
+    for name in ("F" * n for n in range(1, 150, 2)):
+        ford["name"] = name
+        assert len(game.lines()) == 3
+        story = game.module.notes("Old World", plots[-1])[0]
+        with monkeypatch.context() as patch:
+            patch.setattr(game.module, "_untaken", lambda *a: None)
+            before = game.module.notes("Old World", plots[-1])[0]
+        assert ("(2)" in story) == ("(2)" in before)
+        assert size(before) <= 1024 and size(story.split(" Engine note: the party")[0]) <= 1024 + size(_GOES)
+    assert "(2)" not in story
+    game.author(P2=dict(waypoints=[_way()]), S1=dict(waypoints=[_way("Mend the ford's old marker", "A02")]))
     ford["name"], gate["name"] = "F" * 160, "\u00e9" * 160
     assert len(game.lines()) == 2  # the journal still shows them
     assert game.module.notes("Old World", plots[-1]) is None
@@ -4217,6 +4418,81 @@ def test_ways_are_the_replayed_texts_for_the_replayed_states(shipped_ways):
     assert quest_leads.with_ways(("S", "R"), listed) == ("S " + _WAYS_STORY, "R " + _WAYS_REVIEW)
     assert quest_leads.with_ways(("S", "R"), None) == ("S", "R") and quest_leads.with_ways(None, None) is None
     assert quest_leads.companion_ways("Scout Kira", listed) == _WAYS_KIRA
+
+
+def _on_the_way(here, goal, **other):
+    """The party's last move ended `here`, short of its goal, as the game keeps it."""
+    import json
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["lastMoveEscorts"] = dict(module=party["module"], locationId=here, occupantIds=[], goal=goal, **other)
+    Path("party_tracker.json").write_text(json.dumps(party))
+
+
+def _going(text, name, goal):
+    """The storyteller's ways as replayed while a trip is under way (replay135)."""
+    asked = "When the player looks for a way, asks about one, or keeps going without choosing or naming a place, name them and ask which."
+    assert text.count(asked) == 1
+    return text.replace(asked, (
+        "The party is on its way to %s (%s). When the player goes on without naming another place, newLocation is %s. "
+        "When the player looks for a way or asks about one, name them and ask which.") % (name, goal, goal))
+
+
+def test_a_trip_under_way_names_its_goal_to_the_storyteller_alone(shipped_ways, monkeypatch):
+    import json
+    import main
+    from utils import quest_leads, quest_parts, quest_record
+
+    game, monkey = shipped_ways, monkeypatch.setattr
+    game.load("The_Thornwood_Watch")
+    listed = game.stand("NC02", [("NC01", "NC02")])
+    assert listed == _GROVE and quest_leads.trip(game.module) is None  # a save from before the record, or no trip
+    _on_the_way("NC02", "RO01")
+    going = quest_leads.trip(game.module)
+    assert going == ("Rangers' Command Post", "RO01")
+    assert quest_leads.with_ways(None, listed, going) == (_going(_WAYS_STORY, *going), _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), listed, going) == ("S " + _going(_WAYS_STORY, *going), "R " + _WAYS_REVIEW)
+    assert quest_leads.with_ways(("S", "R"), None, going) == ("S", "R")
+
+    # The turn's notes: with the ways and never without them.
+    monkey(quest_record, "module_plot", lambda m, **kw: {})
+    monkey(quest_parts, "notes", lambda m: None)
+    party = json.loads(Path("party_tracker.json").read_text())
+    turn = lambda **kw: main._turn_lead_notes(party, **dict(dict(settles_roll=False, check_failed=False, campaign_end=False), **kw))
+    assert turn() == turn(settles_roll=True) == (_going(_WAYS_STORY, *going), _WAYS_REVIEW)
+    assert turn(check_failed=True) is turn(campaign_end=True) is None
+
+    # The trip is over, or stands on another place's record, or its goal is no place here: the note of every other turn.
+    for record in (dict(goal="NC02"), dict(goal=""), dict(goal="ZZ09"), dict(goal=None), dict(goal="RO01", locationId="NC01"),
+                   dict(goal="RO01", module="Keep_of_Doom")):
+        party["lastMoveEscorts"] = dict(dict(module=game.module, locationId="NC02", occupantIds=[]), **record)
+        Path("party_tracker.json").write_text(json.dumps(party))
+        assert quest_leads.trip(game.module) is None, record
+        assert turn() == (_WAYS_STORY, _WAYS_REVIEW)
+    _on_the_way("NC02", "RO01")
+    monkey(quest_leads, "_under_way", lambda *a: 1 / 0)
+    assert turn() is not None and "on its way" not in turn()[0]  # a fault costs the sentence, not the ways
+
+
+def test_a_trip_goes_on_in_an_invented_adventure_with_three_smithies(three_forges):
+    import json
+    from utils import quest_leads
+
+    game = three_forges
+    listed = game.stand("V02", [("V01", "V02")])
+    assert listed == "Ashhand Smithy (5 minutes, the way the party came) and Stonebrow Smithy (5 minutes)"
+    _on_the_way("V02", "M01")
+    going = quest_leads.trip(game.module)
+    assert going == ("Mine Mouth", "M01")
+    story, review = quest_leads.with_ways(None, listed, going)
+    assert "The party is on its way to Mine Mouth (M01). When the player goes on without naming another place, newLocation is M01. " in story
+    assert "Mine Mouth" not in review
+    # Two mines of one name: the goal is told with its area.
+    path = game.folder / "areas/V001.json"
+    area = json.loads(path.read_text())
+    area["locations"][0]["name"] = "Mine Mouth"
+    path.write_text(json.dumps(area))
+    assert quest_leads.trip(game.module) == ("Mine Mouth in M001", "M01")
 
 
 def test_ways_warn_and_name_the_way_back_from_the_records(shipped_ways):
