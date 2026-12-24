@@ -30,7 +30,8 @@ import { EmberIcon } from '../layout/EmberIcon'
 /** #1990: the line under the box while it holds the words given back after a turn the game could not carry out. */
 export const RETURNED_WORDS_HINT = 'Your last action is back here; press Send to try again.'
 
-const CONNECTION_NOTICE = 'Not sent: the connection to the game dropped. Your line is back in the box; press Send to try again.'
+const NOT_SENT = 'Not sent: the connection to the game dropped. Your line is back in the box'
+const CONNECTION_NOTICE = `${NOT_SENT}; press Send to try again.`
 const UNSENT_NOTICE = 'Your line is back in the box. Check the question before sending it again.'
 
 // An ordinary receipt lands well within this time, and the line is in the story.
@@ -189,7 +190,9 @@ export function InputBar() {
     setDraft('')
   }
 
-  const returned = offered !== null && draft === offered
+  // Nothing asks for Send while Send is grey: the lines above the box say what the game waits for.
+  const sendable = gating.canSend && !(tray && trayHeld)
+  const returned = offered !== null && draft === offered && sendable
   // #1118 item 4: a waiting check's panel sits above the text input, which stays:
   // the player can answer the check in words, ask a question first, or move on.
   // #1734: the panel is the ask, whether or not the narration asked. The box answers to
@@ -201,7 +204,7 @@ export function InputBar() {
     {rulesRoll && (mobile ? <MobileCheck key={rulesRoll.id} prompt={rulesRoll} /> : <RulesRollPanel key={rulesRoll.id} prompt={rulesRoll} />)}
     <div className="neq-input-container shrink-0 border-t border-card bg-[#333] p-[10px]">
       <WaitingLines />
-      {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent}</p>}
+      {unsent && <p className="neq-turn-status neq-input-unsent" role="alert">{unsent === CONNECTION_NOTICE && !sendable ? `${NOT_SENT}.` : unsent}</p>}
       {gating.allowanceLine && <p className="neq-turn-status neq-allowance-line" role="status" data-testid="allowance-line">{gating.allowanceLine}</p>}
       {retryingTurn ? <p className="neq-turn-status" role="status">{turnStatus}</p> :
         mobile ? <PhoneActivity busy={dmBusy} status={turnStatus}/> : turnStatus && <p className={dmBusy ? 'neq-turn-status neq-turn-status--busy' : 'neq-turn-status'} role="status"><ThinkingMist />{turnStatus}</p>}

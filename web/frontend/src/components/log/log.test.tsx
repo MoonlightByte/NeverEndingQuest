@@ -12,6 +12,7 @@ import { emitC } from '../../services/socket'
 import { GameLog } from './GameLog'
 import { MessageCard } from './MessageCard'
 import { InputBar } from './InputBar'
+import { useInputSuggestion } from '../../stores/inputSuggestion'
 import { useUnsentLine } from '../../stores/unsentLine'
 import { DiceStrip, rollDie } from './DiceStrip'
 import { TtsButton } from './TtsButton'
@@ -186,6 +187,28 @@ describe('InputBar', () => {
     fireEvent.change(input, { target: { value: 'Wait' } })
     expect(screen.queryByRole('alert')).toBeNull()
     expect(emitC).not.toHaveBeenCalled()
+  })
+
+  it('asks for Send only while Send can be pressed', () => {
+    useSession.getState().setConnected(true)
+    useSession.getState().gameStarted('ready')
+    render(<InputBar />)
+    const input = screen.getByLabelText('Player input') as HTMLInputElement
+    const send = screen.getByText('Send') as HTMLButtonElement
+    const busy = (is_processing: boolean) => act(() => useSession.getState().setStatus({ message: '', is_processing }))
+    const asks = () => screen.queryByText(/press Send to try again/) !== null
+    act(() => useInputSuggestion.getState().offer('I light the third forge', 'lost_words'))
+    for (const grey of [false, true, false]) {
+      busy(grey)
+      expect(input.value).toBe('I light the third forge')
+      expect([send.disabled, asks()]).toEqual([grey, !grey])
+    }
+    fireEvent.change(input, { target: { value: '' } })
+    act(() => useUnsentLine.getState().report('I ask the smith'))
+    expect(asks()).toBe(true)
+    busy(true)
+    expect(asks()).toBe(false)
+    expect(screen.getByRole('alert').textContent).toBe('Not sent: the connection to the game dropped. Your line is back in the box.')
   })
 
   it('shows Send on the phone and keeps its short prompt', () => {
