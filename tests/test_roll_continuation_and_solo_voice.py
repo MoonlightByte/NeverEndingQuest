@@ -8957,7 +8957,7 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=()):
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=(), ways=None):
     """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other.
     With ``answers`` T026 is asked by the game itself: each takes what the rooms' call would answer, and changes or returns it, or raises."""
     import copy
@@ -8978,7 +8978,7 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
     known["B01"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
     rooms(known)
     empty = dict(description="Ash and cinders.", dmInstructions="Nobody is here.", dcChecks=[], plotHooks=[], lootTable=[], features=[], npcs=[], monsters=[])
-    links = dict(L01=["L02", "L03"], L02=["L01"], L03=["L01"])
+    links = ways or dict(L01=["L02", "L03"], L02=["L01"], L03=["L01"])
     beats = dict(AR001=dict(L01=["B001"], L02=["B002"]), AR002=dict(L01=["B003"]))
     binding = dict(
         areas=[dict(areaRoleId=area, areaName=name, areaDescription="Here stand the cold smithies of the town.", areaType="town", dangerLevel="Low", recommendedLevel=level, locationRoles=[
@@ -9027,6 +9027,79 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
     pipeline = StoryFirstPipeline(candidate_dir=tmp_path, provider="openai", model="stub", schemas=schemas, blocklist=(), gateway=gateway, generate_batch=None if answers is not None else batch)
     seed = StorySeed(seed_id="forge", concept="Three cold smithies.", module_controls=dict(numAreas=2, locationsPerArea=3, levelMin=1, levelMax=2), campaign_context=dict(partyNames=list(party)) if party else {})
     return pipeline.run(seed), sent
+
+
+def _ways(count, *more, first=1, row=True):
+    """{place: its ways}: a row of ``count`` places, and the ways in ``more``."""
+    names = ["L%02d" % number for number in range(first, first + count)]
+    ways = {name: [] for name in names}
+    for one, other in [*(zip(names, names[1:]) if row else ()), *(("L%02d" % a, "L%02d" % b) for a, b in more)]:
+        ways[one].append(other)
+        ways[other].append(one)
+    return ways
+
+
+def _drawn_map(ways):
+    return dict(areas=[dict(areaRoleId="AR001", locationRoles=[dict(roleKey=key, connections=list(own)) for key, own in ways.items()])])
+
+
+@pytest.mark.parametrize("ways, gone", [
+    (_ways(5, (1, 5)), ["L01-L05"]),  # a ring of five
+    (_ways(6, (21, 26), first=21), ["L21-L26"]),  # a ring of six would touch itself in the middle
+    (_ways(3, (1, 3)), ["L01-L03"]),
+    (_ways(12, (1, 5), (8, 12)), ["L01-L05", "L08-L12"]),
+    (_ways(12, (3, 7), (5, 12)), ["L03-L07"]),  # the other ring, of eight, goes round an empty square
+    (_ways(4, (1, 4)), None),  # four around a yard
+    (_ways(6, *((1, other) for other in range(2, 7)), row=False), None),  # five ways from one place: each leads to the only door of a place
+    (dict(_ways(5, (1, 5)), L05=["L04"]), None),  # one side does not know the way
+])
+def test_ways_that_no_grid_can_draw_are_left_out(ways, gone):
+    from core.generators.story_first import compilers
+
+    before = _drawn_map(ways)
+    after, left_out = compilers.leave_out_undrawable_ways(before)
+    assert before == _drawn_map(ways) and left_out == (dict(AR001=gone) if gone else {})
+    if not gone:
+        assert after == before
+        return
+    kept = {role["roleKey"]: role["connections"] for role in after["areas"][0]["locationRoles"]}
+    compilers.compile_grid_embedding(kept)  # raises for a drawing that does not go, and for a place cut off
+    assert list(kept) == list(ways)
+    for one, own in ways.items():
+        assert kept[one] == [other for other in own if "-".join(sorted((one, other))) not in gone]
+
+
+def test_ways_to_the_only_door_of_a_place_do_not_use_up_the_search():
+    """Two rings of five at the ends of a long road, whose places the author names last and out of order: its ways are the longest jumps."""
+    from core.generators.story_first import compilers
+
+    ways = _ways(20, (1, 5), (16, 20))
+    names = list(ways)
+    order = names[:5] + names[15:] + names[5:15:2] + names[6:15:2]
+    _, left_out = compilers.leave_out_undrawable_ways(_drawn_map({name: ways[name] for name in order}))
+    assert left_out == dict(AR001=["L01-L05", "L16-L20"])
+
+
+def test_the_search_for_a_map_that_can_be_drawn_has_an_end(monkeypatch):
+    from core.generators.story_first import compilers
+
+    tried, draw = [], compilers.compile_grid_embedding
+    monkeypatch.setattr(compilers, "compile_grid_embedding", lambda ways, *limit: tried.append(limit) or draw(ways, *limit))
+    everywhere = _drawn_map(_ways(8, *((a, b) for a in range(1, 9) for b in range(a + 1, 9)), row=False))
+    assert compilers.leave_out_undrawable_ways(everywhere) == (everywhere, {})
+    assert tried == [()] + [(compilers._WAYS_STATES,)] * compilers._WAYS_TRIES
+
+
+def test_a_map_that_no_grid_can_draw_is_not_asked_for_again(tmp_path, monkeypatch):
+    from core.generators.story_first.stages import area_binding
+
+    told = []
+    monkeypatch.setattr(area_binding, "warning", lambda text, **_: told.append(text))
+    three = dict(L01=["L02", "L03"], L02=["L01", "L03"], L03=["L02", "L01"])
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), ways=three)
+    assert len(sent["T099"]) == 1 and len(told) == 2 and all("['L01-L03']" in text for text in told)
+    for area in done.areas:
+        assert [len(room["connectivity"]) for room in area["locations"]] == [1, 2, 1]
 
 
 def test_a_person_in_two_places_stays_in_one_and_no_adventure_is_lost(tmp_path, monkeypatch):

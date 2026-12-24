@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
@@ -195,6 +196,73 @@ def normalize_ascii_typography(value: Any) -> Tuple[Any, int]:
         return "".join(normalized)
 
     return visit(value), replacements
+
+
+# How often another drawing of one area is tried, and how far each is searched: together less than one full search.
+_WAYS_TRIES, _WAYS_STATES = 100, 2_000
+
+
+def _without(ways: Mapping[str, Set[str]], gone: Iterable[Tuple[str, str]]) -> Dict[str, Set[str]]:
+    gone = set(gone)
+    return {
+        place: {other for other in others if tuple(sorted((place, other))) not in gone}
+        for place, others in ways.items()
+    }
+
+
+def _is_whole(ways: Mapping[str, Set[str]]) -> bool:
+    """Every place can be reached from every other one."""
+    todo = [next(iter(ways))]
+    reached = set(todo)
+    while todo:
+        new = ways[todo.pop()] - reached
+        reached |= new
+        todo.extend(new)
+    return len(reached) == len(ways)
+
+
+def _too_many_ways(ways: Mapping[str, Set[str]], order: Mapping[str, int]) -> Tuple[Tuple[str, str], ...]:
+    """The fewest ways without which a grid can draw the area; of those the longest jump in the author's order first.
+    () when it can be drawn as it is, or when nothing is found within the limit."""
+    try:
+        compile_grid_embedding(ways)
+        return ()
+    except GraphEmbeddingError:
+        pass
+    spare = [way for way in _local_graph_edges(ways) if _is_whole(_without(ways, [way]))]
+    spare.sort(key=lambda way: (-abs(order[way[0]] - order[way[1]]), way))
+    sets = itertools.chain.from_iterable(
+        itertools.combinations(spare, size) for size in range(1, len(spare) + 1)
+    )
+    for gone in itertools.islice(sets, _WAYS_TRIES):
+        try:
+            compile_grid_embedding(_without(ways, gone), _WAYS_STATES)  # refuses an area that is no longer whole
+            return gone
+        except GraphEmbeddingError:
+            continue
+    return ()
+
+
+def leave_out_undrawable_ways(binding: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, List[str]]]:
+    """(the binding, {area: its ways left out}). A ring of five places, say, has no drawing on a grid (#2577). The map
+    is made before the plot and the rooms, so no quest step and no door can name a way yet. Any other fault stays."""
+    compiled, left_out = copy.deepcopy(binding), {}
+    for area in compiled["areas"]:
+        roles = area["locationRoles"]
+        order = {role["roleKey"]: number for number, role in enumerate(roles)}
+        ways = {role["roleKey"]: set(role["connections"]) for role in roles}
+        if len(order) != len(roles) or not all(
+            other != place and place in ways.get(other, ()) for place, others in ways.items() for other in others
+        ):
+            continue  # a place named twice, or a way that one side does not know: asked for again
+        gone = _too_many_ways(ways, order)
+        if not gone:
+            continue
+        kept = _without(ways, gone)
+        for role in roles:
+            role["connections"] = [other for other in role["connections"] if other in kept[role["roleKey"]]]
+        left_out[area["areaRoleId"]] = ["-".join(way) for way in gone]
+    return compiled, left_out
 
 
 def compile_redundant_binding_mechanics(
