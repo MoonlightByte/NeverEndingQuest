@@ -3375,11 +3375,12 @@ def test_a_quest_written_out_with_its_module_is_that_quest(quest_game, lead):
     assert not game.quests.settle() and game.xp_of() == [100, 100]
 
 
-def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game):
+def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game, monkeypatch):
     """The third smith is found, and the game closes the quest; then somebody tells where the smith had been.
     The engine's log takes no more of it, so the words stand beside it, and the reply goes on."""
     from core.managers import checks_state
     from utils import quest_record
+    from utils.capture.live_provider_call import LiveProviderSuperseded
 
     game, module, numbers = quest_game, quest_game.module, iter(range(99))
     folder = game.root / "modules" / module
@@ -3412,6 +3413,16 @@ def test_what_is_told_of_a_quest_that_the_game_closed_is_kept(quest_game):
     late = quest_record.prepare_travel_update(dict(plotPointId="SQ005", newStatus="in progress", plotImpact="The mill is empty."), "way:3", module)
     assert late["line"] == "" and quest_record.apply_travel_receipt(late) == "committed"
     assert log("SQ005") == head + [("note", text) for text in [said[1], "The mill is dark.", "The mill is lit.", "The mill is empty."]]
+    # Words that cannot be written are lost, and neither the arrival nor the reply is.
+    with monkeypatch.context() as full:
+        full.setattr(checks_state, "write_checks_state", Mock(side_effect=OSError("disk full")))
+        late = [quest_record.prepare_travel_update(dict(plotPointId="SQ005", newStatus="in progress", plotImpact="Rain."), "way:4", module),
+                dict(staged[0], quest_status="prepared", impact="Snow.")]
+        assert [quest_record.apply_travel_receipt(receipt) for receipt in late] == ["committed", "refused"]
+        assert tell("SQ005", "in progress", "Hail.") == "no_change"
+        full.setattr(checks_state, "write_checks_state", Mock(side_effect=LiveProviderSuperseded("a newer turn")))
+        with pytest.raises(LiveProviderSuperseded):  # that is no fault of the file: the turn ends
+            tell("SQ005", "in progress", "Hail.")
     digests += [quest_record.plot_digest(quest_record.module_plot(module))]
     assert len(set(digests)) == 2 and not game.quests.settle() and game.xp_of() == [100, 100]
     # Taken up again, it goes on behind them. A lost quest takes no such words: it is not over by the game.

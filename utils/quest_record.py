@@ -949,13 +949,24 @@ def _apply_update(parameters, request_id, module, *, root=".") -> Dict[str, Any]
 
 def _keep_told(module, ident, text, root) -> bool:
     """Keep what was told of a quest that the game had closed: the engine's log takes no more
-    of it. False when it is not closed so, or the words are there already."""
+    of it. False when it is not closed so, the words are there already, or they cannot be
+    written: that loses the words, and neither the turn nor the arrival."""
     from core.managers import checks_state
+    from core.managers.campaign_manager import pass_visible_wait_interrupt
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
 
-    record = (quest_view(module, root=root) or {}).get(ident) or {}
-    log = record.get("log") or []
-    kept = (record.get("status") == "completed" and text is not None and all(entry.get("text") != text for entry in log)
-            and checks_state.keep_told(quest_id(module, ident), text, len(log)))
+    try:
+        record = (quest_view(module, root=root) or {}).get(ident) or {}
+        log = record.get("log") or []
+        kept = (record.get("status") == "completed" and text is not None and all(entry.get("text") != text for entry in log)
+                and checks_state.keep_told(quest_id(module, ident), text, len(log)))
+    except (LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # the turn is over, or the save takes nothing more
+    except Exception as exc:  # fail forward
+        pass_visible_wait_interrupt(exc)
+        warning("QUESTS: what was told of %s is not kept (%s)" % (ident, exc), category="plot_updates")
+        return False
     if kept:
         info("QUESTS: %s is closed; what was told of it is kept" % ident, category="plot_updates")
     return kept
@@ -1062,7 +1073,7 @@ def apply_travel_receipt(receipt, *, root=".") -> str:
     line = receipt.get("line")
     request_id = str(receipt.get("request_id") or "")
     if line == "":
-        _keep_told(receipt["module"], receipt["ident"], receipt.get("impact"), root)
+        _keep_told(receipt.get("module"), receipt.get("ident"), receipt.get("impact"), root)
         receipt["quest_status"] = "committed"
         return "committed"
     if not line or not request_id:
