@@ -3797,6 +3797,13 @@ def test_a_check_is_a_deed_only_after_what_its_part_needs(forges):
     assert win("survival", "sleight-of-hand") == ["bellows", "ask", "hide"]
     game.anew(parts)
     assert win("sleight-of-hand", "survival") == ["ask", "hide"] and win() == ["ask", "hide"]
+    # Found once is found: a second search changes nothing.
+    game.anew(parts)
+    for stat, why in (("survival", "the hide"), ("sleight-of-hand", "sewing it on"), ("survival", "a second hide")):
+        checks_state.add_result("a roll", won=dict(_won(game.module, "RO05", "skill:" + stat), reason=why))
+    assert win() == ["bellows", "ask", "hide"]
+    game.anew(parts)
+    assert win("sleight-of-hand", "survival") == ["ask", "hide"]
     assert win("sleight-of-hand") == ["bellows", "ask", "hide"]
     # The hide came in a way without a check, told or on record.
     game.anew(parts)
@@ -3828,8 +3835,9 @@ def test_a_check_is_a_deed_only_after_what_its_part_needs(forges):
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_every_finished_part_has_its_own_text_for_the_room(forges):
-    """Two deeds in one room: after the first the author's words for it, after the second those for both. Another
-    quest with words for the same room takes them from all. A game begun without the parts has no words to choose."""
+    """Two deeds in one room: after the first the author's words for it, after the second those for both, and what
+    either took away stays away. Another quest with words for the same room takes them from all. A game begun without
+    the parts has no words to choose."""
     import copy
     import json
     from utils import completed_scenes, quest_record
@@ -3857,7 +3865,24 @@ def test_every_finished_part_has_its_own_text_for_the_room(forges):
         game.tell("SQ001." + ident, "completed")
     game.look()
     assert game.row()["status"] == "completed" and see() == ("The upper forge burns, and its bell rings.", 1)
+    # In any order: the last of the list tells the room, and nothing that the other one took away comes back.
+    own = [dict(parts[0], completedScenes=[dict(scene("The upper forge burns."), omit=dict(dcChecks=[0], features=[1]))]),
+           dict(parts[1], completedScenes=[dict(scene("The bell rings."), omit=dict(dcChecks=[1]))]), parts[2]]
+    room["features"] = ["Anvil", "Cold hearth"]
+    left = lambda: [completed_scenes.project(game.module, room)[key] for key in ("description", "dcChecks", "features")]  # noqa: E731
+    game.anew(own)
+    game.tell("SQ001.bell", "completed")
+    assert left() == ["The bell rings.", [room["dcChecks"][0], room["dcChecks"][2]], room["features"]]
+    game.tell("SQ001.upper", "completed")
+    assert left() == ["The bell rings.", room["dcChecks"][2:], ["Anvil"]]
+    del room["features"]
+    game.anew([dict(row, completedScenes=[{k: v for k, v in s.items() if k != "omit"} for s in row.get("completedScenes", [])])
+               for row in own])
+    game.tell("SQ001.bell", "completed"), game.tell("SQ001.upper", "completed")
+    assert see() == ("The bell rings.", 3)
     game.begin(parts, completedScenes=[scene("Three forges burn.")])
+    for ident in ("upper", "bell", "gate"):
+        game.tell("SQ001." + ident, "completed")
     assert see() == ("Three forges burn.", 2)
     plot = _forges(parts)
     folder = game.root / "modules" / game.module
@@ -4831,7 +4856,7 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     """The warden has one record, at home, by the full name. A step that names them short, in another of their places,
     waits for that one: it is over when they were dealt with there, and not because the party looked in and left."""
     import json
-    from utils import quest_record
+    from utils import quest_parts, quest_record
     from utils.roster_conversion import declared_homes
 
     game, who = salt_road, "Osk, warden of the great lantern"
@@ -4895,6 +4920,12 @@ def test_a_step_waits_for_whom_the_engine_keeps_at_home(salt_road):
     game.begin(steps[0], (["RO04"], ("RO04", "osk")), ("RO05", None))
     tell_engine(bring % "RO04"), tell_engine("resolve occupant %s as surrendered;" % home), game.go("RO04")
     assert game.look() == ["PP001"] and game.look() == [] and game.step(2)["status"] == "not started" and game.ready() == ["2"]
+    # A part of a quest finds them at home as well.
+    there = "loc:%s/RO04" % game.module
+    seen = quest_parts.Seen(game.module, {there: quest_record._by_place(game.occupants.request(view=(there,)))[there]})
+    dealt_with = lambda room: quest_parts.met(  # noqa: E731
+        {"done": {"resolved": [{"locationId": room, "occupant": "osk"}]}}, seen, quest_record._completion_met)
+    assert dealt_with("RO04") == quest_parts.NOT_BY_CHECK and dealt_with("RO01") is None
     # In another room it is another meeting; and a side quest may ask for the same one as the main line.
     game.begin(steps[0], (None, ("RO01", "osk")), ("RO05", None))
 

@@ -209,7 +209,15 @@ def _scene(module, room):
     if not quest_parts.owner(parts, own[0][0]):
         # A game begun before the quest had parts: the whole quest counts, if that says which scene.
         return own[0][1:] if len(own) == 1 and over(own[0][1]) else None
-    return next(((key, row) for key, _, row in reversed(own) if over(key)), None)
+    done = [(key, row) for key, _, row in own if over(key)]
+    if not done:
+        return None
+    # The last one tells the room; what each of them took away stays away.
+    omit = {}
+    for _, row in done:
+        for field, indexes in row.get("omit", {}).items():
+            omit[field] = sorted({*omit.get(field, ()), *indexes})
+    return done[-1][0], {**done[-1][1], **({"omit": omit} if omit else {})}
 
 
 def arrival_line(module, room):

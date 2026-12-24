@@ -2666,7 +2666,9 @@ def leads_game(tmp_path, monkeypatch):
         live["quests"] = [dict(id="quest:Old_World/" + key, status=game.status.get(key, "unstarted"),
                                log=[dict(kind="started", tick=game.ticks.get(key, 1))])
                           for key in ("P1", "S1", "S2", "S3", "S4", "P2", "P3")]
-        live["quests"] += [dict(id="quest:Old_World/" + key, status=state) for key, state in game.parts.items()]
+        live["quests"] += [dict(id="quest:Old_World/" + key, status=state,
+                                log=[dict(kind=state, tick=game.ticks[key])] if key in game.ticks else [])
+                           for key, state in game.parts.items()]
         for area, rooms in areas.items():
             (folder / "areas" / (area + ".json")).write_text(json.dumps(
                 dict(areaId=area, areaName=area, locations=rooms)))
@@ -3040,6 +3042,32 @@ def test_a_direction_to_go_back_ends_once_the_party_went_and_left(waypoint_game)
     assert game.lines() == []
 
 
+def test_a_direction_for_help_does_not_last_for_ever(waypoint_game):
+    """The boat is broken at the gate, with an axe from the ford. Who has earned the axe already goes straight there; who
+    went to ask for it, and came away with it or without, is sent there as well."""
+    game = waypoint_game
+    ask, cut = "Main quest: Ask at the ford for an axe.", "Main quest: Break the boat at the gate."
+    boat = lambda *done: _way("Break the boat at the gate", "B01", after=dict(completed=["P2.watch", *done]))  # noqa: E731
+    game.author(P2=dict(waypoints=[
+        _way("Beat the watch at the gate", "B01", until=dict(completed=["P2.watch"])), boat("S1"),
+        _way("Ask at the ford for an axe", "A02", after=dict(completed=["P2.watch"]), until=dict(revisited=["A02"])), boat()],
+        parts=[dict(id="watch", label="Beat the watch"), dict(id="boat", label="Break the boat")]))
+    main = lambda: [line for line in game.lines() if line.startswith("Main")]  # noqa: E731
+    game.status, game.ticks = dict(P1="completed", P2="started", S1="started"), dict(P2=5)
+    game.parts = {"P2.watch": "unstarted", "P2.boat": "unstarted"}
+    game.stand("B01", "B001")
+    assert main() == ["Main quest: Beat the watch at the gate. You're at Old Gate."]
+    game.parts["P2.watch"], game.ticks["P2.watch"] = "completed", 6
+    assert main()[0].startswith(ask)
+    game.status["S1"] = "completed"
+    assert main() == [cut + " You're at Old Gate."]
+    game.status["S1"] = "failed"
+    _travel(game, ("-B01", 7), ("+A02", 8))
+    assert main() == [ask + " You're at Ford."]
+    _travel(game, ("-A02", 9), ("+A01", 10))
+    assert main()[0].startswith(cut)
+
+
 def _travel(game, *steps):
     """Journal entries in order: ("-A01", 5) left the camp at tick 5, ("+A02", 6) reached the ford."""
     entries = game.live["journal"]["entries"]
@@ -3147,8 +3175,10 @@ def test_bad_public_lead_is_dropped_whole(lead):
 
 @pytest.mark.parametrize("module", ["The_Thornwood_Watch", "Keep_of_Doom"])
 def test_every_way_to_finish_a_shipped_part_is_in_the_module(module):
-    """Its check is offered in its room, once, and no other deed there has the same skill and DC. Its things lie somewhere."""
+    """Its check is offered in its room, once, and no other deed there has the same skill and DC; the plain check of that
+    skill's ability may stand for it. Its things lie somewhere."""
     import json
+    from core.nql import srd_stats
     from utils import quest_parts
     folder = Path(__file__).parents[1] / "modules" / module
     rooms = {r["locationId"]: r for f in sorted((folder / "areas").glob("*_BU.json")) for r in json.loads(f.read_text())["locations"]}
@@ -3162,7 +3192,10 @@ def test_every_way_to_finish_a_shipped_part_is_in_the_module(module):
         assert way, key
         for row in way.get("checks", ()):
             room, check = rooms[row["locationId"]], (row["stat"], row["dc"])
-            assert len(room["dcChecks"]) - len(quest_parts.without_spent(room, {check: ""})["dcChecks"]) == 1, key
+            offered = len(room["dcChecks"]) - len(quest_parts.without_spent(room, {check: ""})["dcChecks"])
+            listed = [r for r in way["checks"] if r != row and r["locationId"] == row["locationId"] and r["dc"] == row["dc"]
+                      and row["stat"] == "check:" + srd_stats.SKILLS.get(r["stat"].partition(":")[2], "")]
+            assert offered == (0 if listed else 1), key
             assert not [fact["name"] for kind in ("readables", "leads") for fact in room.get("typedFacts", {}).get(kind, [])
                         if (fact.get("check", {}).get("stat"), fact.get("check", {}).get("dc")) == check], key
         assert {row["itemKey"] for row in way.get("handedOver", ())} | set(way.get("found", ())) <= lying, key
@@ -3181,10 +3214,10 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 24, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 25, "Keep_of_Doom": 14}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
-    assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP003=[None, None, 3], PP004=[3, None, None]), Keep_of_Doom=dict(
+    assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP003=[None, None, 3], PP004=[3, None, None, None]), Keep_of_Doom=dict(
         PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
@@ -3195,7 +3228,7 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
             publicRoad=["RO01", "RO03"], activation="started")
     going_back = [(k, w["until"]["revisited"]) for k, lead in leads.items() for w in lead["waypoints"]
                   if "revisited" in w.get("until", {})]
-    assert going_back == ([("SQ001", ["RO01"])] if module == "The_Thornwood_Watch" else [])
+    assert going_back == ([("SQ001", ["RO01"]), ("PP004", ["TW04"])] if module == "The_Thornwood_Watch" else [])
     validator = ModuleValidator(folder, root / "schemas")
     validator.validate_typed_facts()
     assert not validator.results["typed_facts"]["failed"]
