@@ -12697,6 +12697,10 @@ def _main_game_loop(startup_authority, turn_authority):
 
     finish_interrupted_checks()
 
+    from core.combat.sleeper import wake_party_after_fight
+
+    wake_party_after_fight()
+
     # A Load in the terminal starts this loop anew in the same process.
     from utils.quest_leads import forget_steps_done
 

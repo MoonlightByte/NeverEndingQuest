@@ -544,6 +544,39 @@ def wake_healed_rows(encounter_path, character_paths, timeout_seconds=5.0):
     return woken
 
 
+def wake_party_after_fight():
+    """At the start of a session, so on every load: free a party member whom the
+    last finished fight left healed and "unconscious" (an earlier version). Only
+    that fight's own row tells it, and it is settled there, so whoever the story
+    puts to sleep later stays asleep. Nobody outside the party is touched. A
+    fault is logged and the game goes on."""
+    from core.managers.effects_runtime import _party_sheets
+    from utils.encoding_utils import safe_json_load
+    from utils.enhanced_logger import error, info
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        party = safe_json_load("party_tracker.json", quiet=True) or {}
+        world = party.get("worldConditions") or {}
+        fight = world.get("lastCompletedEncounter")
+        if not fight or world.get("activeCombatEncounter"):
+            return []
+        path = "modules/encounters/encounter_%s.json" % fight
+        if not healed_rows(safe_json_load(path, quiet=True)):
+            return []
+        sheets, paths = _party_sheets(party)
+        woken = wake_healed_rows(path, {sheets[key].get("name"): paths[key] for key in paths})
+    except ReadOnlySaveStop:
+        raise
+    except Exception as exc:
+        error("FAILURE: the healed could not be woken at the start; the next start tries again",
+              exception=exc, category="combat_events")
+        return []
+    if woken:
+        info("Healed and conscious again: %s" % ", ".join(woken), category="combat_events")
+    return woken
+
+
 def sweep_encounter_sheets(encounter_path, character_paths, timeout_seconds=5.0):
     """C2b at a stale clear: every wake and confirmed-hold effect off the listed sheets, then C6,
     under the leases. Returns the names swept."""

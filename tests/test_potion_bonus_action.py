@@ -3548,3 +3548,106 @@ def test_a_saved_fight_frees_whoever_was_healed_and_still_reads_unconscious(tmp_
         assert (sheet["status"], sheet["condition_affected"]) == (row["status"], row["conditions"]) == ("alive", ["prone"])
     else:
         assert sheet == stuck and row == encounter["creatures"][0]
+
+
+@pytest.fixture
+def after_a_fight(tmp_path, monkeypatch):
+    """A finished fight on file that left a hero healed and "unconscious", and a sleeper outside the party."""
+    from core.managers import effects_runtime
+
+    monkeypatch.chdir(tmp_path)
+    stuck = dict(status="unconscious", condition="unconscious", condition_affected=["poisoned", "unconscious"])
+    fight = tmp_path / "modules" / "encounters" / "encounter_E.json"
+    fight.parent.mkdir(parents=True)
+
+    def resolve(name):
+        path = tmp_path / (name + ".json")
+        return name.lower(), "player", str(path), json.loads(path.read_text())
+
+    monkeypatch.setattr(effects_runtime, "_resolve_character", resolve)
+
+    def lay(world=None, low=0, **runa):
+        encounter, sheets = _table(Runa=_fallen("Runa", 13, **dict(stuck, **runa)), Ivo=_fallen("Ivo", 6, **stuck),
+                                   Sten=_fallen("Sten", 9, **stuck), Hask=_fallen("Hask", 9, **stuck))
+        for row in encounter["creatures"][:4]:
+            row["combatMinHitPoints"] = low
+        encounter["combatState"].update(phase="completed", pendingTurn=None)
+        fight.write_text(json.dumps(encounter))
+        for name, sheet in sheets.items():
+            (tmp_path / (name + ".json")).write_text(json.dumps(sheet))
+        (tmp_path / "party_tracker.json").write_text(json.dumps({
+            "partyMembers": ["Runa", "Ivo"], "partyNPCs": [{"name": "Sten"}],
+            "worldConditions": dict({"activeCombatEncounter": "", "lastCompletedEncounter": "E"}, **(world or {}))}))
+        return sheets
+
+    return lay, lambda name: json.loads((tmp_path / (name + ".json")).read_text())
+
+
+def test_a_start_frees_the_party_whom_the_last_fight_left_unconscious(after_a_fight):
+    from core.combat.sleeper import wake_party_after_fight
+
+    lay, read = after_a_fight
+    sheets = lay()
+    assert wake_party_after_fight() == ["Runa", "Ivo", "Sten"]
+    for name in ("Runa", "Ivo", "Sten"):
+        assert (read(name)["status"], read(name)["condition_affected"]) == ("alive", ["poisoned"])
+        assert read(name)["hitPoints"] == sheets[name]["hitPoints"]
+    assert read("Hask") == sheets["Hask"]  # nobody outside the party
+    # The fight has told it once: whoever the story puts to sleep now stays asleep on the next load.
+    asleep = dict(read("Runa"), status="unconscious", condition="unconscious", condition_affected=["unconscious"])
+    Path("Runa.json").write_text(json.dumps(asleep))
+    assert wake_party_after_fight() == [] and read("Runa") == asleep
+
+
+@pytest.mark.parametrize("case", (
+    dict(low=4), dict(world={"lastCompletedEncounter": ""}), dict(world={"activeCombatEncounter": "F"}),
+    dict(world={"lastCompletedEncounter": "gone"})))
+def test_a_start_without_that_evidence_wakes_nobody(after_a_fight, case):
+    from core.combat.sleeper import wake_party_after_fight
+
+    lay, read = after_a_fight
+    sheets = lay(**case)
+    assert wake_party_after_fight() == [] and all(read(name) == sheets[name] for name in sheets)
+
+
+def test_a_fault_at_the_start_does_not_stop_the_game(after_a_fight):
+    from core.combat.sleeper import wake_party_after_fight
+
+    after_a_fight[0]()
+    Path("modules/encounters/encounter_E.json").write_text("{")
+    assert wake_party_after_fight() == []
+
+
+def test_the_game_loop_frees_them_before_anything_is_read(after_a_fight, monkeypatch):
+    import main
+    from core.combat import sleeper
+
+    class Reached(Exception):
+        pass
+
+    def reached():
+        raise Reached
+
+    monkeypatch.setattr(sleeper, "wake_party_after_fight", reached)
+    after_a_fight[0]()
+    with pytest.raises(Reached):
+        main._main_game_loop(None, None)
+
+
+@pytest.mark.parametrize("kind, effect, hp, awake", (
+    ("long", None, 9, True), ("long", None, 0, True), ("long", "Sleep", 9, False), ("short", None, 9, False)))
+def test_a_long_rest_wakes_whoever_has_hit_points(kind, effect, hp, awake):
+    """Without any evidence of a fight; a live effect that states unconscious holds, and a Short Rest wakes nobody."""
+    from core.nql import resources
+
+    sheet = _fallen("Runa", hp, status="unconscious", condition="unconscious", condition_affected=["poisoned", "unconscious"])
+    if effect:
+        sheet["temporaryEffects"] = [{"effectId": "EFF-s", "name": effect, "conditions": ["unconscious"]}]
+    before = deepcopy(sheet)
+    outcome = resources.rest([sheet], kind)
+    assert outcome.ok and sheet == before
+    rested, = outcome.sheets
+    assert "poisoned" in rested["condition_affected"]
+    assert ("unconscious" not in rested["condition_affected"]) is awake
+    if not effect:
+        assert (rested["status"] == "alive") is awake
