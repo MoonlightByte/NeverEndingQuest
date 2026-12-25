@@ -196,6 +196,16 @@ def _effect_note(sheet, stat, prefix="", *, stored=True):
         return ""
 
 
+def gone(sheet, receipt):
+    """Whether the thing of the adventure that this receipt is for is on the sheet no more: given away, used up or
+    laid down. Its receipt was read as if the character still had it (#2577). The rows of such a thing always have its
+    catalog id; what the standard catalog sells may lie in a row without one, so those receipts stay."""
+    thing = receipt.get("catalogId")
+    return (isinstance(thing, str) and thing.startswith("itemdef:module/") and not any(
+        isinstance(row, dict) and row.get("catalog_id") == thing and row.get("quantity", 1) != 0
+        for rows in (sheet.get("equipment"), sheet.get("ammunition")) if isinstance(rows, list) for row in rows))
+
+
 def compact_sheet(sheet):
     from core.nql.stats import movement
 
@@ -301,7 +311,7 @@ def compact_sheet(sheet):
         out.append("CONC=%s; targets %s; ends %s" % (one_line(c["name"]), joined(c.get("targets")),
                                                    val(c.get("expiration")) if c.get("expiration") else "unrecorded"))
     for a in s.get("acquisitions") or []:
-        if isinstance(a, dict):
+        if isinstance(a, dict) and not gone(s, a):
             out.append("ACQUIRED=%s" % one_line(a.get("message")))
     for k, label in (("personality_traits", "TRAITS"), ("ideals", "IDEALS"), ("bonds", "BONDS"), ("flaws", "FLAWS")):
         if s.get(k):
