@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When an adventure is over and you take on the next job that somebody told you about, the game now makes that adventure. Until now the storyteller sometimes tried to travel to it, and you were told that the place cannot be reached yet (#2577).
-- The journal tells the truth about how a step ended: what you did is told as done even when an earlier step was still open, a lost roll is told as an attempt, and it says what became of the enemy. Until now it could say that you went another way, or that you got past an enemy whom you had killed (#2577).
+- The journal tells the truth about how a step ended: what you did is told as done even when an earlier step was still open, and it says what became of the enemy. Until now it could say that you went another way, or that you got past an enemy whom you had killed (#2577).
 
 ## [1.2.56] - 2026-12-25
 
