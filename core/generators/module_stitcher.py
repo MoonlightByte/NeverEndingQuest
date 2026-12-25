@@ -1290,6 +1290,7 @@ class ModuleStitcher:
             and isinstance(area_data.get("module"), str)
             and area_data.get("module") != module_name
         }
+        existing_module_names.update(registry_snapshot.get("installedModules", ()))
         for existing_name in sorted(existing_module_names):
             existing_path = self._target_module_path(existing_name)
             if existing_path is None:
@@ -2617,6 +2618,12 @@ Create atmospheric travel narration that leads into this adventure."""
         the caller owns ``module_refresh_lock``; never rewrite the live registry
         as part of discovery. ``exclude_module`` leaves out the live tree that
         a managed import is about to replace (its own old identities).
+
+        Adventures that wait to be joined may hold the same ids as each other
+        or as a joined one, until a start of the game renumbers them. That is
+        no reason to refuse this candidate: it avoids the ids of them all, so
+        ``installedModules`` names every tree read here, also one whose areas
+        all belong to an earlier one.
         """
         from utils.module_refresh_lock import assert_module_refresh_lock_owned
 
@@ -2625,6 +2632,7 @@ Create atmospheric travel narration that leads into this adventure."""
         conflict_areas = conflict_registry.get("areas")
         if not isinstance(conflict_areas, dict):
             raise ValueError("World registry shape is invalid")
+        installed = conflict_registry["installedModules"] = []
 
         support_roots = {
             "backups",
@@ -2667,18 +2675,20 @@ Create atmospheric travel narration that leads into this adventure."""
                 self._module_identity_sets_for_conflict_scan(module_path)
             )
             if area_ids is None:
-                raise ValueError(
-                    f"Live module identities could not be inspected: {reason}"
-                )
-            for area_id in area_ids:
-                owner = conflict_areas.get(area_id)
-                if owner is None:
-                    conflict_areas[area_id] = {"module": module_name}
-                    continue
-                if not isinstance(owner, dict) or owner.get("module") != module_name:
+                if self.is_joined_registry_module(registry, module_name):
                     raise ValueError(
-                        f"Found duplicate live area identity: {area_id}"
+                        f"Live module identities could not be inspected: {reason}"
                     )
+                # It cannot be joined as it is, and is checked again if it is mended.
+                warning(
+                    f"The ids of {module_name}, which is not joined, are left out of "
+                    f"account: {reason}",
+                    category="module_integration",
+                )
+                continue
+            installed.append(module_name)
+            for area_id in area_ids:
+                conflict_areas.setdefault(area_id, {"module": module_name})
 
         return conflict_registry
 
@@ -3799,6 +3809,7 @@ Create atmospheric travel narration that leads into this adventure."""
             and isinstance(area_info.get("module"), str)
             and area_info.get("module") != module_name
         }
+        existing_module_names.update(registry.get("installedModules", ()))
         for existing_module_name in sorted(existing_module_names):
             existing_path = self._target_module_path(existing_module_name)
             if existing_path is None:
@@ -3906,6 +3917,70 @@ Create atmospheric travel narration that leads into this adventure."""
 
         return conflicts_resolved
     
+    def rename_ids_in_texts(self, module_path, normalization) -> None:
+        """The texts of a candidate name its places by their new ids too.
+
+        The creator writes guidance such as "the trail goes on to B04". The
+        steps before this one rename only values that are an id as a whole.
+        Runs last on the hidden candidate, since they still compare its texts
+        with what was written. Only this adventure's own ids are replaced, as
+        whole words, in values with a space in them (a text, never a key or an
+        id made of another one) and in occupant ids. A name stays a name, by
+        itself and inside a text ("Hound B01"): occupant ids are made of it. A
+        text that cannot be rewritten stays as it is: no adventure is lost
+        over it.
+        """
+        from utils.transient_filesystem import ReadOnlySaveStop
+
+        if not any(normalization or ()):
+            return
+        documents, names = {}, set()
+
+        def collect(value, named=False):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    collect(item, named or key in ("name", "names", "areaName", "moduleName", "module"))
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item, named)
+            elif named and isinstance(value, str) and " " in value:
+                names.add(value)
+
+        for path in sorted(Path(module_path).rglob("*.json")):
+            try:
+                documents[path] = safe_json_load(str(path))
+            except (OSError, ValueError) as exc:
+                warning(f"The texts of {path.name} keep their old place ids: {exc}",
+                        category="module_integration")
+            else:
+                collect(documents[path])
+        renames = []
+        for ids in filter(None, normalization):
+            words = re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, sorted(ids))))
+            kept = sorted(filter(words.search, names), key=len, reverse=True)  # the longest first
+            renames.append((re.compile("|".join([*(r"(?<!\w)%s(?!\w)" % re.escape(name) for name in kept), words.pattern])), ids))
+
+        def renamed(value):
+            if isinstance(value, dict):
+                return {key: renamed(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [renamed(item) for item in value]
+            if isinstance(value, str) and (" " in value or value.startswith("occ:")):
+                for pattern, ids in renames:
+                    value = pattern.sub(lambda match: ids.get(match.group(), match.group()), value)
+            return value
+
+        for path, before in documents.items():
+            try:
+                after = renamed(before)
+                if after != before and safe_write_json(str(path), after, create_backup=False) is not True:
+                    raise OSError("not written")
+            except ReadOnlySaveStop:
+                raise
+            except (OSError, ValueError) as exc:
+                warning(f"The texts of {path.name} keep their old place ids: {exc}",
+                        category="module_integration")
+
     def _recursively_update_ids_in_json(
         self, data: Any, id_mapping: Dict[str, str], exclude_keys: List[str] = None, *, declaration: bool = False,
     ) -> Any:
@@ -4538,9 +4613,11 @@ Respond with JSON:
                 for filename in filenames
             }
             before = self._area_location_ids(str(candidate))
+            normalization = []
             registry_bytes = self.build_publication_registry_bytes(
-                candidate, module_name, replacing_live=True
+                candidate, module_name, replacing_live=True, normalization=normalization
             )
+            self.rename_ids_in_texts(candidate, normalization)
             after = self._area_location_ids(str(candidate))
             # The rewrite's own .bak copies hold intermediate ids; the
             # original stays in the workspace until the swap, so they are
