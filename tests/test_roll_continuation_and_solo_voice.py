@@ -9744,6 +9744,177 @@ def test_a_map_that_no_grid_can_draw_is_not_asked_for_again(tmp_path, monkeypatc
         assert [len(room["connectivity"]) for room in area["locations"]] == [1, 2, 1]
 
 
+def _asked_at(*ways, home="Tolm Ash asks for his hammer here.", scale="site", hook="Tolm Ash has lost his hammer and asks for it.", name="Lean-to", beats=("L01", "L02"), rooms=6, beat=1):
+    """(a map of one area, its outline): the main steps are at ``beats``, and L05 is the place where the smith asks."""
+    outline = _forge_outline(1)
+    outline["sideThreads"][0].update(hook=hook, anchorBeatId="B%03d" % beat)
+    outline["beats"] = outline["beats"][:len(beats)]
+    binding = _drawn_map(_ways(rooms, *ways, row=False))
+    for role in binding["areas"][0]["locationRoles"]:
+        role.update(name="Smithy " + role["roleKey"], storyPurpose="A cold smithy.", sceneScale="site")
+    binding["areas"][0].update(areaName="Upper Town")
+    binding["areas"][0]["locationRoles"][4].update(name=name, storyPurpose=home, sceneScale=scale)
+    binding.update(crossAreaLinks=[], beatAnchors=[dict(beatId="B%03d" % n, areaRoleId="AR001", roleKey=key) for n, key in enumerate(beats, 1)])
+    return binding, outline
+
+
+# L01 - L02 is the way of the main steps; L05 lies beside L01, and L02 has the fork.
+_BESIDE = ((1, 2), (1, 5), (2, 3), (2, 4), (4, 6))
+
+
+@pytest.mark.parametrize("more, moved", [
+    ({}, "L05 between L01 and L02"),
+    (dict(home="A cold smithy.", name="Tolm Ash's Lean-to"), "L05 between L01 and L02"),  # a home that is called after them
+    (dict(beats=("L02", "L01"), beat=2), "L05 between L01 and L02"),
+    (dict(scale="confined"), None),  # nobody walks through a closet
+    (dict(home="A cold smithy."), None),  # nobody says where the smith is
+    (dict(hook="The old forge has lost its hammer."), None),  # nobody asks
+    (dict(hook="The Slag Hound lies on it.", home="The Slag Hound sleeps here."), None),  # the villain asks for nothing
+    (dict(hook="Upper Town waits.", home="All of Upper Town meets here."), None),
+    (dict(hook="The Smithies wait.", home="The Smithies are seen from here."), None),
+    (dict(hook="Somebody has lost it.", home="Nobody has lost it."), None),
+    (dict(beats=("L01", "L05")), None),  # the road ends there already
+])
+def test_the_road_goes_by_the_place_of_the_one_who_asks(more, moved):
+    import copy
+
+    from core.generators.story_first import compilers
+
+    binding, outline = _asked_at(*_BESIDE, **more)
+    before = copy.deepcopy(binding)
+    after, places = compilers.askers_on_the_road(binding, outline)
+    assert binding == before and places == (dict(S001=moved) if moved else {})
+    if not moved:
+        assert after == before
+        return
+    ways = {role["roleKey"]: set(role["connections"]) for role in after["areas"][0]["locationRoles"]}
+    assert ways == dict(L01={"L05"}, L05={"L01", "L02"}, L02={"L05", "L03", "L04"}, L03={"L02"}, L04={"L02", "L06"}, L06={"L04"})
+    assert compilers.askers_on_the_road(after, outline) == (after, {})  # a build that is taken up again changes nothing
+
+
+@pytest.mark.parametrize("ways, beats", [
+    (((1, 2), (1, 5), (1, 3), (2, 4), (4, 6)), ("L01", "L02")),  # L01 is the only fork of the area
+    (((1, 2), (1, 5), (2, 3), (2, 4), (1, 6), (6, 3)), ("L01", "L02")),  # a ring of four would become one of five, which no grid can draw
+    (((1, 2), (1, 3), (1, 4), (4, 6), (4, 5)), ("L01", "L02")),  # too far from the road
+])
+def test_the_road_stays_where_the_area_would_lose_more(ways, beats):
+    from core.generators.story_first import compilers
+
+    binding, outline = _asked_at(*ways, beats=beats)
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_two_who_ask_are_both_on_the_road():
+    """At one place both are met; at two places the second change must not take the road away from the first."""
+    from core.generators.story_first import compilers
+
+    def ask(ways, **homes):
+        binding, outline = _asked_at(*ways)
+        outline["sideThreads"].append(dict(outline["sideThreads"][0], id="S002", hook="Wena Holt asks for a cart."))
+        for role in binding["areas"][0]["locationRoles"]:
+            role["storyPurpose"] = homes.get(role["roleKey"], "A cold smithy.")
+        after, places = compilers.askers_on_the_road(binding, outline)
+        roles = [(row["areaRoleId"], row["roleKey"]) for row in after["beatAnchors"]]
+        ways = {("AR001", role["roleKey"]): {("AR001", key) for key in role["connections"]} for role in after["areas"][0]["locationRoles"]}
+        return places, [key for _, key in compilers._the_road(ways, roles)]
+
+    assert ask(_BESIDE, L05="Tolm Ash and Wena Holt ask here.") == (dict(S001="L05 between L01 and L02"), ["L01", "L05", "L02"])
+    places, road = ask(((1, 2), (1, 5), (2, 3), (2, 4), (2, 6)), L05="Tolm Ash asks here.", L03="Wena Holt asks here.")
+    assert places == dict(S001="L05 between L01 and L02", S002="L03 between L02 and L05") and road == ["L01", "L05", "L03", "L02"]
+
+
+def test_the_road_turns_off_after_the_step_that_the_quest_hangs_on():
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (2, 3), (2, 5), (3, 4), (3, 6)), ("L01", "L02", "L03")
+    for beat, between in ((1, "L05 between L02 and L01"), (2, "L05 between L02 and L03"), (3, "L05 between L02 and L03")):
+        assert compilers.askers_on_the_road(*_asked_at(*ways, beats=beats, beat=beat))[1] == dict(S001=between)
+    binding, outline = _asked_at(*ways, beats=beats)
+    binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash comes by."  # they are met there already
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    binding, outline = _asked_at(*_BESIDE)
+    outline["beats"][1].update(optionalTerminal=True, isCrescendo=False)  # no step of the main story leads to L02
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def _more_areas(binding, *links, home=None):
+    """Two more areas of two places each, and the ways between areas: (area, place, area, place)."""
+    for number in (2, 3):
+        area = _drawn_map(_ways(2))["areas"][0]
+        for role in area["locationRoles"]:
+            role.update(name="Barn " + role["roleKey"], storyPurpose="Tolm Ash sleeps here." if home == (number, role["roleKey"]) else "A barn.", sceneScale="site")
+        binding["areas"].append(dict(area, areaRoleId="AR%03d" % number, areaName="Low Road %d" % number))
+    binding["crossAreaLinks"] = [dict(fromAreaRoleId="AR%03d" % a, fromRoleKey="L%02d" % b, toAreaRoleId="AR%03d" % c, toRoleKey="L%02d" % d) for a, b, c, d in links]
+
+
+def test_only_the_ways_inside_the_area_of_the_quest_change():
+    from core.generators.story_first import compilers
+
+    # The next step lies in the next area, beyond the way out at L01.
+    binding, outline = _asked_at((1, 5), (1, 3), (3, 4), (3, 2), (4, 6))
+    _more_areas(binding, (1, 1, 2, 1), (2, 2, 3, 1))
+    binding["beatAnchors"][1].update(areaRoleId="AR002", roleKey="L01")
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    # They sleep in another area, beside its road; the quest is of this one.
+    binding, outline = _asked_at((1, 2), (2, 3), (2, 4), (4, 6), (3, 5), home="A cold smithy.")
+    _more_areas(binding, (1, 2, 2, 1), (2, 1, 3, 1), home=(3, "L02"))
+    barns = binding["areas"][2]["locationRoles"]
+    barns[0]["connections"].append("L03")
+    for key, ways in (("L03", ["L01", "L04", "L05"]), ("L04", ["L03"]), ("L05", ["L03"])):
+        barns.append(dict(barns[1], roleKey=key, storyPurpose="A barn.", connections=ways))
+    outline["beats"].append(dict(outline["beats"][1], id="B003"))
+    binding["beatAnchors"].append(dict(beatId="B003", areaRoleId="AR003", roleKey="L03"))
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_the_new_road_leads_round_no_step_of_the_story():
+    """The home has a second way out, to L04. By it L03 would be reached without L02."""
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (1, 4), (2, 3), (2, 5), (4, 5)), ("L04", "L02", "L03")
+    binding, outline = _asked_at(*ways, beats=beats, rooms=5)
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    # A step that the story comes back to holds back only what comes after it.
+    places = lambda *keys: [("AR001", key) for key in keys]
+    row = {("AR001", key): {("AR001", other) for other in own} for key, own in _ways(4).items()}
+    assert compilers._held_back(row, places("L01", "L02", "L04", "L02")) == {tuple(places("L02", "L04"))}
+    assert compilers._held_back(row, places("L01", "L04", "L02")) == set()
+
+
+def test_the_road_does_not_leave_a_place_that_it_passed():
+    """L01 - L02 - L03 - L04 is as long as the way through the two other areas; a place more, and the road goes there."""
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (2, 3), (3, 4), (4, 5), (3, 6)), ("L01", "L04", "L06")
+    binding, outline = _asked_at(*ways, beats=beats, beat=2)
+    assert compilers.askers_on_the_road(binding, outline)[1] == dict(S001="L05 between L04 and L03")
+    _more_areas(binding, (1, 1, 2, 1), (2, 1, 3, 1), (3, 1, 1, 4))
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_an_adventure_is_made_with_the_one_who_asks_on_the_road(tmp_path, monkeypatch):
+    """The plot and the rooms are written for the new map, and a build that is taken up again has the same one."""
+    outline = _forge_outline(1, isCrescendo=True)
+    outline["sideThreads"][0].update(hook="Tolm Ash asks: who has seen the hammer of the South Smithy?")
+    from core.generators.story_first.compilers import askers_on_the_road
+
+    asked = []
+    monkeypatch.setattr("core.generators.story_first.stages.area_binding.askers_on_the_road",
+                        lambda binding, story: asked.append(1) or askers_on_the_road(_named(binding), story))
+
+    def _named(binding):
+        binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash asks for his hammer here."
+        binding["crossAreaLinks"][0]["fromRoleKey"] = "L02"  # else the way to the next area leads by L03
+        return binding
+
+    # L02 - L01 - L03: no fork is lost, for there is none.
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=outline)
+    rooms = {room["locationId"]: room["connectivity"] for room in done.areas[0]["locations"]}
+    assert asked == [1] and {key: sorted(own) for key, own in rooms.items()} == dict(A01=["A03"], A02=["A03"], A03=["A01", "A02"])
+    again, sent = _forge_pipeline(tmp_path, monkeypatch, outline=outline)
+    assert not sent and again.areas == done.areas
+
+
 def test_a_person_in_two_places_stays_in_one_and_no_adventure_is_lost(tmp_path, monkeypatch):
     """All three tries of T101 fail: the first place keeps the smith, the climax the villain. The texts stay as they are."""
     def twice(rooms):

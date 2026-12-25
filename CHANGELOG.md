@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When an adventure is over and you take on the next job that somebody told you about, the game now makes that adventure. Until now the storyteller sometimes tried to travel to it, and you were told that the place cannot be reached yet (#2577).
+- New adventures: the way between two steps of the main story now goes by the place where somebody asks you for help, where the map allows it. Until now many of them lived at the end of a side way, and you could finish the adventure without hearing of their side quest (#2577).
 
 ## [1.2.56] - 2026-12-25
 
