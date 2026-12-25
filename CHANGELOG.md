@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a step of a quest is about a foe and you win its Animal Handling, Persuasion or Intimidation check, the game now notes that the foe has calmed down or given in, and you get the XP for it, once (#2577).
 - The journal tells the truth about how a step ended: what you did is told as done even when an earlier step was still open, and it says what became of the enemy. Until now it could say that you went another way, or that you got past an enemy whom you had killed (#2577).
 - When enemies leave after a talk, it is now written down, and you get the experience for it. Until now they were sometimes gone in the story, still there for the game, and paid nothing (#2577).
-- When you have done what a side quest asks and only the storyteller can say so, the game now makes sure that it is written down: the quest closes in your journal and pays its XP, once. Until now it could stay open for good (#2577).
+- When you have done what a side quest asks and only the storyteller can say so, the game now checks for it, one open quest each turn, so that the quest closes in your journal and pays its XP, once. Until now it could stay open for good (#2577).
 
 ## [1.2.56] - 2026-12-25
 

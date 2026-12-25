@@ -240,14 +240,24 @@ def still_here(foes, actions, named) -> Optional[str]:
     return _STILL_HERE % _sentence(told) if told else None
 
 
-def left_open(module, actions, *, root=".") -> Optional[str]:
-    """The reviewer's note on the quests here that only the storyteller can end (quest_record.left_to_the_story) and that
-    this draft does not end, or None."""
-    told = quests.left_to_the_story(module, root=root)
-    ended = {quests._named_quest(action["parameters"], module, dict(told)) for action in actions if isinstance(action, dict)
-             and action.get("action") == "updatePlot" and isinstance(action.get("parameters"), dict)
-             and quests.ends_quest(action["parameters"])} if told else ()
-    return " ".join(_LEFT_OPEN % (title, ident, ident) for ident, title in told if ident not in ended) or None
+def quest_to_ask(module, *, root=".") -> Optional[str]:
+    """The one quest that this player turn's reviews ask about, or None: those here that only the storyteller can end
+    (quest_record.left_to_the_story) take turns, as two such notes in one review misled it (checks_state.next_to_ask)."""
+    from core.managers import checks_state
+
+    told = {quests.quest_id(module, ident): ident for ident, _ in quests.left_to_the_story(module, root=root)}
+    return told.get(checks_state.next_to_ask(list(told))) if told else None
+
+
+def left_open(module, ident, actions, *, root=".") -> Optional[str]:
+    """The reviewer's note on this quest (quest_to_ask), or None where it is over or this draft ends it."""
+    title = dict(quests.left_to_the_story(module, root=root)).get(ident)
+    if title is None or any(
+            isinstance(action, dict) and action.get("action") == "updatePlot" and isinstance(action.get("parameters"), dict)
+            and quests.ends_quest(action["parameters"])
+            and quests._named_quest(action["parameters"], module, {ident: title}) == ident for action in actions):
+        return None
+    return _LEFT_OPEN % (title, ident, ident)
 
 
 def with_parts(notes, told):

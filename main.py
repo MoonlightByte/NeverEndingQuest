@@ -15696,12 +15696,20 @@ def _foes_still_here(draft, event_origin):
         event_origin.hostile, json.loads(draft)["actions"], action_handler.named_occupants(draft)))
 
 
-def _quests_left_open(draft, party):
-    """#2577: the reviewer's note on the quests here that only the storyteller can end and this draft does not, or None."""
+def _quest_to_ask(party):
+    """#2577: the one quest whose end this player turn's reviews ask about, or None."""
     from utils import quest_leads
 
-    return _optional_turn_note("Quests open", lambda: quest_leads.left_open(
-        str(party.get("module") or "").replace(" ", "_"), json.loads(draft)["actions"]))
+    return _optional_turn_note("Quest to ask", lambda: quest_leads.quest_to_ask(
+        str(party.get("module") or "").replace(" ", "_")))
+
+
+def _quest_left_open(quest, draft, party):
+    """#2577: the reviewer's note on this quest, which only the storyteller can end and this draft does not, or None."""
+    from utils import quest_leads
+
+    return _optional_turn_note("Quest open", lambda: quest_leads.left_open(
+        str(party.get("module") or "").replace(" ", "_"), quest, json.loads(draft)["actions"]))
 
 
 def _spent_check_refusal(actions, party, told, last_attempt):
@@ -15816,6 +15824,12 @@ def _review_dm_candidate_body(
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
+    # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
+    quest_asked = None
+    if player_turn and live_turn_scope is not None:
+        if live_turn_scope.quest_asked is None:
+            live_turn_scope.quest_asked = _quest_to_ask(party)
+        quest_asked = live_turn_scope.quest_asked
     # #2577: kept on the turn's scope, so a second review of the same turn still knows them.
     named_ends = getattr(scope, "named_ends", set())
     trip_judged = getattr(scope, "trip_judged", set())
@@ -17024,8 +17038,8 @@ def _review_dm_candidate_body(
             # Who is told to have left and is not recorded would stand here for ever, unpaid. It reads the
             # draft, so each one gets its own; it stands behind the turn's other notes for the reviewer.
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
-            quests_open = _quests_left_open(ai_response_content, party) if player_turn else None
-            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quests_open)))
+            quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open)))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,

@@ -572,6 +572,8 @@ class LiveTurnScope:
     # #2577: (the storyteller's note, its reviewer's note) with this player turn's
     # leads, frozen before the first draft so every retry tells the same, or None.
     lead_notes: tuple = None
+    # #2577: the one open quest that every review of this player turn asks about, or None.
+    quest_asked: str = None
     # #2577: the places a reviewed draft of this turn named as its trip's own end.
     named_ends: set = field(default_factory=set)
     # #2577: who came along and which goal a reviewer has already seen in a draft of this
