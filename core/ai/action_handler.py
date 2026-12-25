@@ -3594,6 +3594,27 @@ def plan_after_settlement(approved_plan):
     return replace(approved_plan, evidence_identity=evidence)
 
 
+def won_over_before_leaving(approved_plan, actions, party_tracker_data):
+    """#2577: whoever this trip's reply makes a friend or takes along is settled where they stand, before the party
+    leaves: afterwards they are not here. Returns the plan, renewed when a foe was won over."""
+    from core.nql import event_xp
+
+    ids = [str(action["parameters"].get("occupantId") or "").strip() for action in actions
+           if event_xp.befriends(action) and not event_xp.undecided(actions)]
+    ids += event_xp.joiners(actions)
+    if not ids:
+        return approved_plan
+    try:
+        valid, _ = verify_approved_transition_plan(
+            approved_plan, party_tracker_data=safe_json_load("party_tracker.json") or party_tracker_data,
+            destination_location_id=(actions[0].get("parameters") or {}).get("newLocation"), location_graph=None)
+    except OSError:
+        valid = False
+    if not valid:
+        return approved_plan  # the move is found stale before anybody is settled
+    return plan_after_settlement(approved_plan) if any([event_xp.win_over(oid) for oid in ids]) else approved_plan
+
+
 def carry_on_past_known_stop(plan, actions, party_tracker_data):
     """#2577: an accepted trip that ends short of its goal, at a place the party knows
     and where the engine has no reason to stop it, goes on to the goal or to the first
@@ -8205,8 +8226,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 )
         # The companion's occupant follows the roster (P4-e) by the planned
         # lines, for every outcome. Best effort; never undoes the roster.
+        from core.nql import event_xp
         from core.nql import occupants as _occupants
 
+        if _party_outcome["kind"] == "join" and _party_outcome["engine_lines"]:
+            # #2577: a foe who joins has stood down, and that is paid while they still stand here.
+            event_xp.win_over(_party_outcome["occupant_id"], joined=True)
         _occupants.party_change(
             _party_outcome["engine_lines"],
             _request_id,
@@ -9574,6 +9599,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             # A companion's person is not moved or returned here: they part
             # ways through updatePartyNPCs. An unreadable roster refuses nothing.
             _roster = party_tracker_data.get("partyNPCs")
+            from core.nql import event_xp
+
+            if (event_xp.befriends({"action": _occupant_action, "parameters": _occupant_parameters})
+                    and not event_xp.undecided((action_context or {}).get("actions") or [])):
+                # #2577: a foe who becomes a friend where the reply had no room for a settlement.
+                event_xp.win_over(str(_occupant_parameters.get("occupantId") or "").strip())
             _outcome = _occupants.apply_dm_action(
                 _occupant_action,
                 _occupant_parameters,

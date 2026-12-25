@@ -494,6 +494,24 @@ def standing(module, *, root=".") -> List[Tuple[str, str, List[Dict[str, Any]]]]
             if ident in titles and str((view.get(ident) or {}).get("status")) == "started"]
 
 
+def aimed_at(won, *, root=".") -> List[str]:
+    """The occupant ids at whom this won check was aimed: an open part has it among its ways, beside the end of a foe of
+    the same place. Not a check made without the thing that it needs. ``won``: its typed record."""
+    module, place = won["place"][0].replace(" ", "_"), won["place"][1]
+    seen, out = Seen(module, (), root=root), []
+    for _, _, rows in standing(module, root=root):
+        for row in rows:
+            way = ways(row["part"])
+            if row["state"] != "open" or not any(
+                    (check["locationId"], check["stat"], check["dc"]) == (place, won["stat"], won["dc"])
+                    and seen.ready(check) is not False for check in way.get("checks", ())):
+                continue
+            for foe in way.get("resolved", ()):
+                if foe["locationId"] == place:
+                    out += ["occ:%s/%s/%s" % (module, place, foe["occupant"]), seen.people.get((place, foe["occupant"]))]
+    return [oid for oid in dict.fromkeys(out) if oid]
+
+
 def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:
     """{entry id: [{"label", "state"}]} for the player's journal. A single deed is the quest itself."""
     return {ident: [{"label": row["label"], "state": row["state"]} for row in rows]
