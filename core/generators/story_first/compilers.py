@@ -11,6 +11,7 @@ import re
 from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
+from core.combat.boss_budget import rating_for
 from core.generators.location_prefixes import location_prefix
 from utils.xp import normalize_authored_cr
 
@@ -524,6 +525,26 @@ def settle_foes(outline: Dict[str, Any], level: int) -> None:
             foe["beatId"] = ids[int(number[1]) - 1]
         if area_of.get(foe["beatId"]) != area["roleId"]:
             foe["beatId"] = ""
+
+
+def set_strength(outline: Dict[str, Any], level: int, heroes: int) -> None:
+    """The targetCR of each creature brief by the place where it is met, for the party as it begins: the story had a foe
+    of CR 1 at the first corner, where a hero alone lost more often than won (#2577). The foe of an area gets the rating
+    of its fight, the higher one only at the beat that ends the story; one that stands in several areas the lowest of
+    them. Whoever else has a brief is never above that. In place."""
+    easy, hard = (rating_for(level, heroes, last) for last in (False, True))
+    if easy is None:
+        return
+    end = the_end(beat for beat in outline["beats"] if not _may_be_left_out(beat))
+    met: Dict[str, List[float]] = {}
+    for area in outline["areas"]:
+        met.setdefault(area["foe"]["creature"], []).append(hard if area["foe"]["beatId"] == end else easy)
+    against = outline["opposition"]["name"].strip().casefold()
+    for brief in outline["creatureBriefs"]:
+        if brief["name"] in met:
+            brief["targetCR"] = min(met[brief["name"]])
+        else:
+            brief["targetCR"] = min(brief["targetCR"], hard if brief["name"].strip().casefold() == against else easy)
 
 
 def foe_places(outline: Mapping[str, Any], areas: Iterable[Mapping[str, Any]], beat_locations: Mapping[str, str]) -> Dict[str, Dict[str, Any]]:

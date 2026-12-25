@@ -9,6 +9,7 @@ import copy
 import json
 import re
 import unicodedata
+from math import isqrt, sqrt
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 import jsonschema
@@ -90,7 +91,8 @@ class RoomRules:
     one slip cost the whole adventure. Now T026 is told `issues` with the one repair that it has anyway; what the game
     knows by itself is put right without a word (`settle`), and what is still wrong at the end is left out (`drop`).
 
-    foes: {locationId: the creature that must be there}. level: that of the area, for the numbers of its creatures."""
+    foes: {locationId: the creature that must be there}. level: the party's at the start, for the numbers of the
+    creatures: a hero who did nearly everything in an adventure for levels 1 to 3 was still of level 1 at its end."""
 
     def __init__(self, outline: Mapping[str, Any], seed: Mapping[str, Any], level: Optional[int] = None, foes: Optional[Mapping[str, str]] = None):
         self.briefed = [brief["name"].strip() for brief in outline["creatureBriefs"]]
@@ -101,7 +103,7 @@ class RoomRules:
         # Two for each person of the party: more is no fight that anybody wants to play, however weak they are.
         self.crowd = 2 * heroes
         # The most of one kind alone, by the budget and the crowd; what T026 is told, and what `settle` keeps to.
-        self.most = {name: max(1, min(self.crowd, self.budget // self.xp[name.casefold()]) if self.budget and self.xp.get(name.casefold()) else self.crowd)
+        self.most = {name: max(1, min(self.crowd, isqrt(self.budget // self.xp[name.casefold()])) if self.budget and self.xp.get(name.casefold()) else self.crowd)
                      for name in self.briefed}
         self.party = {_plain(str(name)).strip().casefold() for name in seed.get("campaignContext", {}).get("partyNames", ())}
 
@@ -125,8 +127,8 @@ class RoomRules:
 
     def _within_the_budget(self, location: Dict[str, Any]) -> None:
         """No more creatures at one place than two for each person of the party, and than its High budget allows
-        (SRD 5.2.1, p. 202) by the challenge ratings of the outline. One of each kind stays, whatever it costs: the
-        story put it there."""
+        (SRD 5.2.1, p. 202) by the challenge ratings of the outline. Two together are as hard as four times one of them:
+        each fights until the first is down. One of each kind stays, whatever it costs: the story put it there."""
         most_of = {name.casefold(): number for name, number in self.most.items()}
         rows, before = [], []
         for _, row in self._rows(location, "monsters"):
@@ -139,7 +141,7 @@ class RoomRules:
             return
         while any(number["max"] > 1 for number, _ in rows) and (
                 sum(number["max"] for number, _ in rows) > self.crowd
-                or self.budget and sum(number["max"] * xp for number, xp in rows) > self.budget):
+                or self.budget and sum(number["max"] * sqrt(xp) for number, xp in rows) ** 2 > self.budget + 1e-6):
             most, _ = max((pair for pair in rows if pair[0]["max"] > 1), key=lambda pair: pair[0]["max"] * pair[1])
             most["max"] -= 1
         for number, _ in rows:
@@ -335,7 +337,7 @@ def run(
         area = mutable_copy(frozen_area)
         finale_options = ({"finale_location_id": finale_id}
                           if any(loc["locationId"] == finale_id for loc in area["locations"]) else {})
-        rules = RoomRules(outline_value, seed_value, area["recommendedLevel"], {place: foe["creature"] for place, foe in foes.items()})
+        rules = RoomRules(outline_value, seed_value, seed_value["moduleControls"]["levelMin"], {place: foe["creature"] for place, foe in foes.items()})
         result = generate_batch(
             area_data=area,
             plot_data=plot_value,
