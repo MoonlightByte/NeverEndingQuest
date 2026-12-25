@@ -74,13 +74,9 @@ def add_pending(entry: Dict[str, Any], place: Any = None) -> bool:
     rolled once. What a failure of the waiting one costs stays with it, but not when the party stands at
     another ``place`` by now: nothing would score that roll there, so it is a plain one from here on."""
     state = load_checks_state()
-    left = False
-    for waiting in state["pending"]:
-        kept = state.get("damageChecks", {}).get(waiting.get("damageCheckId")) if _same_check(waiting, entry) else None
-        if kept and place and kept["place"] != list(place):
-            _close_damage(kept, "left")
-            del waiting["damageCheckId"]
-            left = True
+    left = _left_behind(state, entry, place)
+    for waiting in left:
+        del waiting["damageCheckId"]
     at = _waiting(state, entry)
     if at is None:
         if left:
@@ -93,6 +89,17 @@ def add_pending(entry: Dict[str, Any], place: Any = None) -> bool:
     state["pending"][at:at + 1] = [entry]
     write_checks_state(state)
     return True
+
+
+def _left_behind(state: Dict[str, Any], entry: Dict[str, Any], place: Any) -> List[Dict[str, Any]]:
+    """The waiting rolls of the same check whose hazard is at another place than ``place``. Their damage is closed here."""
+    left = []
+    for waiting in state["pending"]:
+        kept = state.get("damageChecks", {}).get(waiting.get("damageCheckId")) if _same_check(waiting, entry) else None
+        if kept and place and kept["place"] != list(place):
+            _close_damage(kept, "left")
+            left.append(waiting)
+    return left
 
 
 def _same_check(waiting: Any, entry: Dict[str, Any]) -> bool:
@@ -272,8 +279,13 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
 def arm_damage(check_id, record):
     state = load_checks_state()
     if record["waits"]:
+        # #2577: a hazard's roll that the party left behind goes; the one of the hazard here is asked for.
+        left = _left_behind(state, record["entry"], record.get("place"))
+        state["pending"] = [waiting for waiting in state["pending"] if waiting not in left]
         at = _waiting(state, record["entry"], record.get("hazardId"))
         if at is None:
+            if left:
+                write_checks_state(state)
             return False
         for replaced in state["pending"][at:at + 1]:  # as in add_pending; its own draw is not made any more
             kept = state.get("damageChecks", {}).get(replaced.get("damageCheckId"))

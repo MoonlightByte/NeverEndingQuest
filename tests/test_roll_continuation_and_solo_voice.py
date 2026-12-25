@@ -6976,6 +6976,32 @@ def test_a_hazards_roll_asked_again_elsewhere_is_scored(won_world, monkeypatch, 
     assert checks_state.pending_checks() == [] and len(checks_state.consume_results(2)) == 1
 
 
+@pytest.mark.parametrize("mode, again", [(None, None), (None, "advantage"), ("advantage", None), ("advantage", "advantage")])
+@pytest.mark.parametrize("hazard", ["spikes", "thorns"])
+def test_a_hazards_roll_left_behind_does_not_swallow_the_next_hazards(won_world, monkeypatch, hazard, mode, again):
+    """The party goes on without rolling, and a hazard there asks for the same check: that one is scored, once (#2577)."""
+    from core.managers import check_damage
+
+    def arm(check_id, place, hazard_id, mode):
+        entry = dict(characterName="Pip", stat="save:dexterity", dc=13, mode=mode, netMode="normal", faces=1, sources=[],
+                     reason="crossing", damageCheckId=check_id)
+        return checks_state.arm_damage(check_id, dict(
+            stage="armed", waits=True, actor=check_damage.target("Pip")[0], place=["Old_World", place], entry=entry,
+            stakes=dict(count=1, sides=4, damageType="piercing"), hazardId=hazard_id))
+    assert arm("d1", "R01", "spikes", mode)
+    won_world.go("R02")
+    assert arm("d2", "R02", hazard, again)
+    waiting, = checks_state.pending_checks()
+    old, new = (checks_state.load_checks_state()["damageChecks"][k] for k in ("d1", "d2"))
+    assert (waiting["damageCheckId"], waiting["mode"]) == ("d2", again)
+    assert (old["stage"], old["dropReason"], new["stage"]) == ("closed", "left", "armed")
+    checks = checks_runtime.checks
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, "Pip", faces=[9], kept=9, bonus=5, margin=1, total=14, dc=13, success=True))
+    assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+    assert checks_state.pending_checks() == [] and len(checks_state.consume_results(1)) == 1
+
+
 def test_two_won_checks_are_two_sentences(won_world):
     won_world.roll(who="Scout Kira", typed=False, total=16)
     won_world.roll(total=3)
