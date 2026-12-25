@@ -723,6 +723,86 @@ def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, 
     assert message == "The dice stand. What next?" and card is None and len(calls) == (4 if copied else 2)
 
 
+@pytest.mark.parametrize("line,replies,shown,calls_made,ruled", [
+    # A question: the planner answers it and asks for the same dice again. That goes to the player, with the card.
+    ("What does that song do again?", [("ask", None)], "It mends the anvil's keeper. Roll 2d8.", 1, None),
+    ("What does that song do again?", [("ask", [])], "It mends the anvil's keeper. Roll 2d8.", 1, None),
+    # The planner overlooks dice that were given in words: they are asked for once more, and the turn is kept.
+    ("I rolled a 5 and a 4", [("ask", None)], "It mends the anvil's keeper. Roll 2d8.", 1, None),
+    ("I rolled a 5 and a 4", [("rule", [[5, 4]])], "The dice stand. What next?", 1, [[5, 4]]),
+    # Dice came in: asked for again, the planner is told to rule from them, as before.
+    ("5 4", [("ask", None), ("rule", [[5, 4]])], "The dice stand. What next?", 2, [[5, 4]]),
+    ("I rolled a 5 on a d8 and a 4 on a d8.", [("ask", None), ("rule", [[5, 4]])], "The dice stand. What next?", 2, [[5, 4]]),
+    ("roll", [("ask", None), ("rule", None)], "The dice stand. What next?", 2, "game"),
+    # The planner read the dice and forgot the inner brackets: it is told so, and the dice are kept.
+    ("I rolled a 5 and a 4", [("next", [5, 4]), ("rule", [[5, 4]])], "The dice stand. What next?", 2, [[5, 4]]),
+    # Dice that did not fit, then a question: the request is still open.
+    (("9 9", "What does that song do again?"), [("rule", [[9, 9]]), ("ask", None), ("ask", None)],
+     "It mends the anvil's keeper. Roll 2d8.", 3, None),
+])
+def test_an_asked_roll_is_answered_only_when_dice_came_in(tmp_path, line, replies, shown, calls_made, ruled):
+    """Three smithies, and a keeper hurt at the second: a line without dice leaves the request for them open."""
+    import json
+    from core.managers import combat_orchestrator as co
+
+    keeper = {"name": "Oda Ironhand", "type": "player", "combatantId": "a", "currentHitPoints": 3, "maxHitPoints": 20,
+              "status": "alive", "initiative": 15, "faction": "party"}
+    foe = dict(keeper, name="Slag Hound", type="enemy", combatantId="b", initiative=8, faction="hostile")
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps({"encounterId": "e", "round": 1, "creatures": [keeper, foe],
+                                "combatState": {"pipelineMode": "agentic"}}))
+    calls, told, script = [], [], [("ask", None)]
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        what, faces = script.pop(0)
+        calls.append(player_input)
+        told.append(kwargs.get("correction"))
+        mine = {"actorId": "a", "mode": "adjudicated", "action": "improvise", "targets": [], "resources": [], "effects": []}
+        if faces is not None:
+            mine["playerRoll"] = {"phase": "healing", "faces": faces}
+        mine["requiresPlayerInput"] = (
+            {"kind": "roll", "phase": "healing", "die": "2d8", "prompt": "It mends the anvil's keeper. Roll 2d8."}
+            if what == "ask" else {"kind": "roll", "phase": "check", "die": "1d20", "prompt": "Now a check."}
+            if what == "next" else {"kind": "choice", "prompt": "The dice stand. What next?"})
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            mine, {"actorId": "b", "mode": "known", "action": "defend"}]}
+
+    def submit(text):
+        with pytest.raises(co.CombatTurnPaused) as pause:
+            co.execute_agentic_turn(str(path), ["a", "b"], {}, {}, text, intent_provider=scripted,
+                                    narrator=lambda *args: pytest.fail("Unexpected narration"))
+        pending = json.loads(path.read_text())["combatState"]["pendingTurn"]
+        return pause.value.player_message, co.open_roll_request(pending), pending
+
+    _message, card, _pending = submit("I sing the mending song.")
+    calls.clear(), told.clear()
+    script[:] = list(replies)
+    lines = [line] if isinstance(line, str) else list(line)
+    for line in lines:
+        message, again, pending = submit(line)
+    assert (message, len(calls)) == (shown, calls_made)
+    assert again == (card if ruled is None else None)
+    if len(lines) == 1:
+        assert [x is not None for x in told] == [False, True][:calls_made]
+    else:
+        # One call words the re-ask of the dice that did not fit; the question itself is never sent back.
+        assert [list(x or ()) for x in told] == [[], ["openRollReply"], []]
+    answered = co._answered_rolls(pending)
+    if ruled is None:
+        assert answered == []
+        # The dice go on from there, and nothing of the turn was lost.
+        script[:] = [("rule", [[5, 4]])]
+        message, again, pending = submit("5 4")
+        assert (message, again, len(calls)) == ("The dice stand. What next?", None, calls_made + 1)
+        assert [x["playerInput"] for x in pending["playerExchanges"]] == ["I sing the mending song.", *lines, "5 4"]
+        answered = co._answered_rolls(pending)
+    assert [(x["requestedRoll"], x["source"]) for x in answered] == [("2d8", "game" if ruled == "game" else "player")]
+    # The answer still counts when the turn goes on to its next request.
+    script[:] = [("next", None)]
+    message, _card, pending = submit("I sing on.")
+    assert message == "Now a check." and [x["requestedRoll"] for x in co._answered_rolls(pending)] == ["2d8"]
+
+
 @pytest.mark.parametrize("choice_kind", ["choice", "check"])
 @pytest.mark.parametrize("ability,skill,label", [
     ("strength", "athletics", "Strength (Athletics)"),
