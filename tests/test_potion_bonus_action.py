@@ -732,6 +732,16 @@ def test_heal_items2_sheet_views_show_typed_heal_dice():
     assert "heal=2d4+2" in item_line(rows[1]) and "heal=" not in item_line(rows[3])
 
 
+def test_the_reviewer_reads_what_is_in_a_pack():
+    """A rope in an explorer's pack is on the sheet; no other plain thing is described."""
+    from core.validation.compact_evidence import LEGEND, item_line
+    row = {"item_name": "Explorer's Pack", "item_type": "equipment", "item_subtype": "other", "quantity": 1,
+           "catalog_id": "itemdef:srd/explorers-pack", "description": "Backpack, Rope and Waterskin."}
+    assert item_line(row).endswith(": Backpack, Rope and Waterskin.") and "items, and for packs. SLOTS" in LEGEND
+    for other in ("itemdef:srd/backpack", "itemdef:module/keep_of_doom/smugglers-pack", None):
+        assert "Backpack, Rope" not in item_line({**row, "catalog_id": other})
+
+
 def test_heal_items2_set_dice_need_a_typed_consumable_with_some_left():
     from core.managers import item_use_runtime as u
     from core.nql import item_catalog

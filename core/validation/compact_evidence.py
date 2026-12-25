@@ -88,11 +88,17 @@ def keyed(mapping):
     return ", ".join("%s:%s" % (k, val(v)) for k, v in (mapping or {}).items())
 
 
+def is_pack(row):
+    """An SRD equipment pack: what is in it stands in its description alone."""
+    ident = str(row.get("catalog_id") or "")
+    return ident.startswith("itemdef:srd/") and ident.endswith("-pack")
+
+
 def described(row):
     """D2: does this equipment row keep its description?"""
     return bool(row.get("magical") is True or row.get("effects") or row.get("charges") is not None
                 or row.get("consumable") is True or row.get("item_type") == "consumable"
-                or row.get("item_subtype") in DESCRIBED_SUBTYPES)
+                or row.get("item_subtype") in DESCRIBED_SUBTYPES or is_pack(row))
 
 
 def effect_text(effect):
@@ -308,7 +314,7 @@ def compact_sheet(sheet):
 
 LEGEND = ("Compact sheet format: one KEY=value line per fact; ITEM lines are name xquantity [type/subtype], "
           "equipped or unequipped when recorded, catalog id, typed armor and effects; an item description follows a colon "
-          "only for magical, effect-bearing, charged or consumable items. SLOTS are level:current/max. "
+          "only for magical, effect-bearing, charged or consumable items, and for packs. SLOTS are level:current/max. "
           "EFFECT lines give how each effect ends. Values are the stored sheet's. A note after HP, AC or SPD names "
           "the effects already inside that value (includes) and those applied on top of it (plus).")
 
