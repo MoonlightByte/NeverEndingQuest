@@ -5816,6 +5816,118 @@ def smithies(forges):
     return game
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_thing_is_given_to_a_person_who_is_here(smithies):
+    """Seat 45: six right drafts gave a quest's bell to the one who asked for it, and each was refused, for they are not of the party."""
+    import json
+    import main
+    from core.managers import item_transfer
+
+    game = smithies
+    game.begin([{"id": "hide", "label": "Bring the smith a hide", "done": {"handedOver": [{"itemKey": "hide", "locationId": "RO03"}]}},
+                {"id": "coke", "label": "Bring the smith two sacks of coke", "done": {"handedOver": [{"itemKey": "coke", "locationId": "RO03"}]}}])
+    game.tell("SQ001", "in progress")
+    game.go("RO04"), game.take("Mara", "coke", 3), game.go("RO05"), game.take("Mara", "hide")
+    party = lambda: json.loads((game.root / "party_tracker.json").read_text())  # noqa: E731
+    sheet = lambda name: json.loads((game.root / "characters" / (name + ".json")).read_text())  # noqa: E731
+    pack = lambda name: {row["item_name"]: row["quantity"] for row in sheet(name).get("equipment", [])}  # noqa: E731
+
+    def give(who, item="Ox hide", count=1, first=()):
+        """The reply's way: the check of its names, the look before the review, then the act."""
+        actions = [*first, {"action": "transferItem", "parameters": {"fromCharacter": "Mara", "toCharacter": who, "itemName": item, "quantity": count}}]
+        reply, wrong = main.normalize_character_names_in_response(json.dumps({"narration": "Here.", "actions": actions}), party())
+        if reply is None:
+            return wrong
+        refused = main._transfer_refusal(actions, party(), False)
+        if refused:
+            return refused
+        history = []
+        main.process_ai_response(reply, party(), {}, history, player_input="Here.")
+        return [row["content"] for row in history if row["content"].startswith("Transfer")]
+
+    files = sorted(path.name for path in (game.root / "characters").iterdir())
+    assert "'Merchant Orrin' not in party tracker" in give("Merchant Orrin")  # they are somewhere else
+    assert item_transfer.execute_transfer("Mara", "Merchant Orrin", "Ox hide", 1, party()) == {
+        "success": False, "error": "no character sheet for receiver 'Merchant Orrin'"}
+    game.go("RO03")
+    for nobody in ("Orrin", "Merchant", "Scout Neris"):  # never by a part of the name
+        assert "'%s' not in party tracker" % nobody in give(nobody)
+    assert "only 1 'Ox hide' available, requested 2" in give("Merchant Orrin", count=2)
+    assert "'Bellows' is not on the giver's sheet" in give("Merchant Orrin", "Bellows")
+    before = sheet("mara")
+    assert before["equipment"] and game.done() == [] and pack("mara") == {"Sack of coke": 3, "Ox hide": 1}
+
+    assert give("merchant_orrin") == ["Transfer: Mara gave 1 Ox hide to Merchant Orrin"]
+    assert pack("mara") == {"Sack of coke": 3} and pack("hilda") == {}
+    assert {key: value for key, value in sheet("mara").items() if key != "equipment"} == {key: value for key, value in before.items() if key != "equipment"}
+    assert sorted(path.name for path in (game.root / "characters").iterdir()) == files  # nobody gets a sheet by it
+    game.look()
+    assert game.done() == ["hide"] and game.where("hide") == {("last", "RO03")}
+
+    leaves = {"action": "resolveOccupant", "parameters": {"occupantId": "occ:%s/RO03/merchant_orrin" % game.module, "outcome": "departed", "reason": "goes home with it"}}
+    assert give("Merchant Orrin", "Sack of coke", 2, first=[leaves]) == ["Transfer: Mara gave 2 Sack of coke to Merchant Orrin"]  # as they leave
+    assert pack("mara") == {"Sack of coke": 1}
+    assert "'Merchant Orrin' not in party tracker" in give("Merchant Orrin", "Sack of coke")
+    assert give("Hilda", "Sack of coke")[0].startswith("Transfer: Mara gave 1 Sack of coke to Hilda") and pack("hilda") == {"Sack of coke": 1}  # as ever
+    assert item_transfer.execute_transfer("Hilda", "Trader Sila", "Sack of coke", 1, party())["success"] and pack("hilda") == {}
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_gift_waits_for_the_join_and_nobody_defeated_gets_one(smithies):
+    """Who joins gets a new sheet, and a thing given before that would not be on it. Who falls in a reply takes nothing after it."""
+    import json
+    import main
+    from core.managers import item_transfer
+
+    game = smithies
+    game.go("RO05"), game.take("Mara", "hide"), game.go("RO03")
+    party = json.loads((game.root / "party_tracker.json").read_text())
+    orrin, sila = ("occ:%s/RO03/%s" % (game.module, who) for who in ("merchant_orrin", "trader_sila"))
+    gift = lambda who: {"action": "transferItem", "parameters": {"fromCharacter": "Mara", "toCharacter": who, "itemName": "Ox hide", "quantity": 1}}  # noqa: E731
+    change = lambda operation, name, **more: {"action": "updatePartyNPCs", "parameters": dict({"operation": operation, "npc": {"name": name, "class": "Fighter"}}, **more)}  # noqa: E731
+    asked = lambda *actions: main._transfer_refusal(list(actions), party, False)  # noqa: E731
+    first = ('transferItem "Ox hide": Merchant Orrin joins the party later in this reply, '
+             'so the updatePartyNPCs add must come before the transferItem')
+
+    for join in (change("add", "Orrin", occupantId=orrin), change("add", "Merchant Orrin"), change("add", "merchant_orrin", occupantId="new")):
+        assert asked(gift("Merchant Orrin"), {"action": "updateTime", "parameters": {"timeEstimate": 5}}, join) == first
+        assert asked(gift("merchant_orrin"), join) == first
+        assert asked(join, gift("Merchant Orrin")) is None  # the join comes first
+        assert asked(gift("Trader Sila"), join) is None and asked(gift("Hilda"), join) is None  # another one joins
+    assert asked(gift("Merchant Orrin"), change("remove", "Merchant Orrin", occupantId=orrin)) is None
+    assert asked(gift("Merchant Orrin"), {"action": "updatePartyNPCs", "parameters": None}, "x") is None
+    (game.root / "characters" / "merchant_orrin.json").write_text(json.dumps({"name": "Merchant Orrin", "equipment": []}))
+    assert asked(gift("Merchant Orrin"), change("add", "Merchant Orrin", occupantId=orrin)) is None  # their sheet stays theirs
+
+    from core.nql import occupants
+    place = "loc:%s/RO03" % game.module
+    line, wrong = occupants.dm_action_line("resolveOccupant", {"occupantId": sila, "outcome": "defeated", "reason": "falls"}, game.module)
+    assert not wrong and occupants.request(line, "test:falls", view=(place,))["ok"]
+    assert item_transfer.execute_transfer("Mara", "Trader Sila", "Ox hide", 1, party) == {
+        "success": False, "error": "no character sheet for receiver 'Trader Sila'"}
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_give_that_cannot_be_written_moves_nothing(smithies, monkeypatch):
+    import json
+    from core.managers import item_transfer
+
+    game = smithies
+    game.go("RO05"), game.take("Mara", "hide"), game.go("RO03")
+    path = game.root / "characters" / "mara.json"
+    before, party = path.read_bytes(), json.loads((game.root / "party_tracker.json").read_text())
+    worn = dict(json.loads(before), armorClass=11)
+    worn["equipment"].append(dict(item_name="Leather Armor", item_type="armor", quantity=1, equipped=True, armor_category="light", ac_base=11, ac_bonus=0))
+    path.write_text(json.dumps(worn))
+    done = item_transfer.execute_transfer("Mara", "Trader Sila", "Leather Armor", 1, party)
+    assert done == {"success": True, "message": "Mara gave 1 Leather Armor to Trader Sila (Leather Armor was unequipped for the handoff). Armor class now: Mara 10"}
+    path.write_bytes(before)
+    monkeypatch.setattr(item_transfer, "safe_write_json", lambda *_: False)
+    assert item_transfer.execute_transfer("Mara", "Trader Sila", "Ox hide", 1, party) == {
+        "success": False, "error": "failed to write the giver's sheet; both sheets restored"}
+    assert path.read_bytes() == before and not list((game.root / "characters").glob("*transfer_backup*"))
+
+
 SMITHIES = [{"id": "hide", "label": "Find an ox hide", "done": {"found": ["hide"]}},
             {"id": "bellows", "label": "Bring the hide to the gate smithy", "after": ["hide"],
              "done": {"handedOver": [{"itemKey": "hide", "locationId": "RO06"}]}},
