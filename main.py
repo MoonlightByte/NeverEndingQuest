@@ -3990,6 +3990,9 @@ def _publish_transition_narration(checkpoint, scope, publish, publication):
                 publication["published_here"] = True
             narration["status"] = "published"
             action_handler._write_location_transition_checkpoint(checkpoint)
+            from core.managers.checks_runtime import return_levelup_offer
+
+            return_levelup_offer()
         if narration.get("check_damage_receipts") and narration.get("status") == "published":
             _check_live_authority(scope)
             acknowledge_damage_ids(narration["check_damage_receipts"])
@@ -9103,7 +9106,9 @@ def process_ai_response(
                 display_dm_narration(sanitize_text(departure_narration))
                 if str(departure_narration or "").strip():
                     from core.managers.check_damage import acknowledge_publication
+                    from core.managers.checks_runtime import levelup_offer_seen
                     acknowledge_publication()
+                    levelup_offer_seen()
                 finish_taken(prepared)
                 response = json.dumps(parsed_response)
                 approved_transition_plan = action_handler.plan_after_settlement(approved_transition_plan)
@@ -9122,6 +9127,7 @@ def process_ai_response(
                 if not plan_valid:
                     return precommit_stale_result("transition_plan_stale", error=plan_error)
                 from core.managers.check_damage import acknowledge_publication
+                from core.managers.checks_runtime import levelup_offer_seen
 
                 conversation_history.append({
                     "role": "assistant",
@@ -9130,6 +9136,7 @@ def process_ai_response(
                 _strictly_persist_conversation_history(conversation_history)
                 display_dm_narration(sanitize_text(departure_narration))
                 acknowledge_publication()
+                levelup_offer_seen()
                 departure_settled = needs_conversation_history_update = True
 
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")

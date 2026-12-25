@@ -1404,6 +1404,78 @@ def test_a_fight_that_opens_ends_the_checks_won_before_it(group_game, monkeypatc
     assert checks_state.won_before_turn(4) == ([] if built else [won])
 
 
+@pytest.mark.parametrize("turn", ["ordinary", "travel", "fight", "no fight", "player's dice", "companion's dice"])
+def test_an_offer_to_advance_counts_only_where_the_player_could_see_it(group_game, monkeypatch, tmp_path, turn):
+    """#2577: each through the game's own step; only the screen and the builder's child process are stood in for."""
+    import json
+    import main
+    from core.ai import action_handler
+    from core.managers import checks_runtime, checks_state
+    from utils import child_process
+    from utils.capture import live_provider_call
+
+    hero = dict(name="Mara", level=1, levelUpsPending=1, hitPoints=9)
+    monkeypatch.setattr(checks_runtime, "_levelup_player", lambda party: hero)
+    monkeypatch.setattr(checks_runtime, "LAST_LEVELUP_OFFER", None)
+
+    def offered(marker, quiet=True):
+        return "ADVANCEMENT" in checks_runtime.levelup_offer_note(group_game.party, marker, quiet=quiet)
+
+    def play():
+        if turn == "travel":
+            monkeypatch.setattr(live_provider_call, "_check_live_authority", lambda scope: None)
+            monkeypatch.setattr(main, "display_dm_narration", lambda text, message_id=None: None)
+            monkeypatch.setattr(action_handler, "_write_location_transition_checkpoint", lambda checkpoint: None)
+            trip = dict(operation_id="t1", narration=dict(status="retained", text="You arrive.", message_id="m1"))
+            assert main._publish_transition_narration(trip, None, True, None)
+        elif "fight" in turn:
+            folder = tmp_path / "modules" / "encounters"
+            folder.mkdir(exist_ok=True)
+            (folder / "encounter_RO06-E1.json").write_text(json.dumps({"encounterId": "RO06-E1"}))
+
+            def child(argv, **kwargs):
+                with open(argv[argv.index("--result-file") + 1], "w") as result:
+                    json.dump(dict(version=1, status="saved" if turn == "fight" else "failed", encounterId="RO06-E1"), result)
+                return 0, "", ""
+
+            monkeypatch.setattr(child_process, "run_fenced", child)
+            action_handler.process_action({"action": "createEncounter", "parameters": {
+                "encounterSummary": "They strike.", "player": "Mara", "npcs": [], "monsters": ["Bandit"]}},
+                group_game.party, {}, [])
+        elif "dice" in turn:
+            told = dict(resolved="Kira: succeeds") if "companion" in turn else dict(pending=dict(characterName="Mara"))
+            monkeypatch.setattr(checks_runtime, "stage_roll_check", lambda parameters: told)
+            action_handler.process_action({"action": "rollCheck", "parameters": {
+                "characterName": "Mara", "stat": "skill:perception", "dc": 12}}, group_game.party, {}, [])
+
+    unseen = turn in ("travel", "fight", "player's dice")
+    assert offered(5) and offered(5)  # a turn built again has the same offer, counted once
+    assert checks_state.levelup_offer()["issues"] == 1
+    checks_state.set_levelup_offer(dict(checks_state.levelup_offer(), issues=2))  # one was seen before
+    for _ in range(2):  # never taken back twice
+        play()
+        assert checks_state.levelup_offer()["issues"] == (1 if unseen else 2)
+    assert not offered(6, quiet=False)
+    assert offered(7) is unseen
+    assert checks_state.levelup_offer()["issues"] == 2
+    # A turn without an offer takes none back, and neither does a game loaded since.
+    assert not offered(8)
+    play()
+    assert checks_state.levelup_offer()["issues"] == 2
+    checks_state.set_levelup_offer(dict(checks_state.levelup_offer(), lastTurn=3, seen=0))
+    monkeypatch.setattr(checks_runtime, "LAST_LEVELUP_OFFER", dict(
+        name="Mara", characterId=checks_state.levelup_offer()["characterId"], targetLevel=2, turn=7))
+    play()
+    assert checks_state.levelup_offer()["issues"] == 2
+    # An old save with its three spent keeps them: nothing says whether they were seen, and nobody is pressed.
+    checks_state.set_levelup_offer(dict(checks_state.levelup_offer(), issues=3, seen=0, lastTurn=8))
+    assert not any(offered(marker) for marker in range(9, 30))
+    play()
+    assert checks_state.levelup_offer()["issues"] == 3
+    hero.update(level=2)
+    assert offered(30)  # the next level starts anew
+
+
 def stand_down(oid, attitude="indifferent", method="standDown", **more):
     return {"action": "setOccupantAttitude", "parameters": {
         "occupantId": oid, "attitude": attitude, **({"resolutionMethod": method} if method else {}), **more}}
@@ -3672,6 +3744,47 @@ def test_an_accepted_trip_is_carried_on_only_when_nothing_was_settled_before_it(
         review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
     timed = {"action": "updateTime", "parameters": {"timeEstimate": 75}}
     assert seen == [(far, whole, [timed]) if beside == "nothing" else (move, short, [clock])]
+
+
+@pytest.mark.parametrize("beside,counted", [("nothing", 0), ("a peace", 1), ("a check with damage", 1)])
+def test_an_offer_shown_before_the_move_stays_counted(bargain, monkeypatch, beside, counted):
+    """#2577: the travel text hides the reply's words, but not those that were shown before the party left."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.managers import check_damage, checks_runtime, checks_state
+    from utils.capture import live_provider_call
+
+    game = bargain
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    reply = json.dumps({"narration": "Do you want to advance now?", "actions": [game.action(2), move] if beside == "a peace" else [move]})
+
+    def travel(*args, **kwargs):
+        trip = dict(operation_id="t1", narration=dict(status="retained", text="You arrive.", message_id="m1"))
+        assert main._publish_transition_narration(trip, None, True, None)
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    shown = []
+    monkeypatch.setattr(main, "display_dm_narration", lambda text, *a, **k: shown.append(text))
+    monkeypatch.setattr(live_provider_call, "_check_live_authority", lambda *a: None)
+    monkeypatch.setattr(main.action_handler, "_write_location_transition_checkpoint", lambda checkpoint: None)
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (True, None))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plan)
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, rows, party: (plan, rows))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    if beside == "a check with damage":
+        monkeypatch.setattr(check_damage, "live_packet", lambda: {"rows": [{"checkId": "check-1"}], "T067": True, "T065": True})
+    monkeypatch.setattr(checks_runtime, "LAST_LEVELUP_OFFER", None)
+    monkeypatch.setattr(checks_runtime, "_levelup_player", lambda party: dict(name="Mara", level=1, levelUpsPending=1, hitPoints=9))
+    assert "ADVANCEMENT" in checks_runtime.levelup_offer_note(game.party, 5, quiet=True)
+    main.process_ai_response(
+        reply, game.party, {}, [{"role": "user", "content": "Player: Then go."}], player_input="Then go.",
+        approved_transition_plan=SimpleNamespace(travel_minutes=8),
+        review_context={"candidate": reply, "player_line": "Then go.", "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    assert shown == ["Do you want to advance now?"][:counted] + ["You arrive."]
+    assert checks_state.levelup_offer()["issues"] == counted
+    assert bool(checks_runtime.levelup_offer_note(game.party, 6, quiet=True)) is not bool(counted)
 
 
 @pytest.mark.parametrize("plan_ok", [True, False])
