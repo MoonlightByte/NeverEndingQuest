@@ -8893,6 +8893,8 @@ def test_a_side_story_that_is_told_twice_stays_once(change, threads, gone, at):
     ([(1, 1, "", ""), (2, 1, "1", ""), (3, 2, "2", "H"), (4, 1, "1", "?"), (5, 1, "2", "?")], "45", 3),  # two at once
     ([(1, 1, "", ""), (3, 2, "2", "H"), (2, 1, "1", "")], "", 3),  # the height is listed before a step that leads to it
     ([(1, 1, "", ""), (4, 1, "1", "?H"), (2, 1, "1", "H"), (3, 2, "2", "")], "", 3),  # a side scene that is called a height is not the end
+    ([(1, 1, "", ""), (2, 1, "1", "H"), (3, 2, "2", ""), (4, 1, "1", "?")], "4", 3),  # nor is one that is only listed last
+    ([(1, 1, "", ""), (3, 2, "2", ""), (2, 1, "1", "H")], "", 3),  # nor a height that the story goes on from
 ])
 def test_no_form_of_a_right_outline_is_refused_for_its_side_scenes(rows, gone, end):
     import copy

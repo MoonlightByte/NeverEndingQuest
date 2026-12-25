@@ -550,11 +550,13 @@ def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
 
 def the_end(beats: Iterable[Mapping[str, Any]]) -> str:
     """The beat that ends the story: the height that none of these beats follows, wherever it is listed, else the last
-    of them. What may be left out was often listed after the height, and a right story was refused (#2577)."""
+    of them that nothing follows. What may be left out was often listed after the height, and a right story was refused
+    (#2577)."""
     beats = list(beats)
     leads_on = {before for beat in beats for before in beat["prerequisites"]}
-    heights = [beat for beat in beats if beat["isCrescendo"] and not beat["optionalTerminal"] and beat["id"] not in leads_on]
-    return (heights or beats)[-1]["id"]
+    last = [beat for beat in beats if not beat["optionalTerminal"] and beat["id"] not in leads_on]
+    heights = [beat for beat in last if beat["isCrescendo"]]
+    return (heights or last or beats)[-1]["id"]
 
 
 def loose_ends(beats: Iterable[Mapping[str, Any]]) -> Set[str]:
