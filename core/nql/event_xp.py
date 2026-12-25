@@ -1685,19 +1685,22 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
             raise SettlementChanged("Puzzle eligibility changed")
 
         request = "puzzle-xp:" + uuid.uuid4().hex
-        parts = []
+        parts, price = [], puzzle.price
         if puzzle.linked_id:
             target = occupants.world_occupant(live, puzzle.linked_id)
-            if target is None or target.get("count") != 1 or target.get("tally"):
+            over = target is not None and target.get("count") == 0 and target.get("tally")
+            if over and occupant_index is None:
+                price = 0  # they are gone from here already: the puzzle is solved, and pays nothing for them (#2577)
+            elif target is None or target.get("count") != 1 or target.get("tally"):
                 raise SettlementChanged("Puzzle target is no longer present")
             if occupant_index is not None and not occupants.joined_in_name_only(
                     target, actions[occupant_index]["parameters"]):
                 after = _stage_terminal(root, live, origin, actions[occupant_index]["parameters"], request)
                 parts.append(_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after))
-            if puzzle.price:
-                ledger["subjects"][puzzle.linked_id] = {"source": "settlement", "xp": puzzle.price, "method": "puzzle"}
-        share = puzzle.price // len(origin.puzzle_members)
-        receipt = {"source": "puzzle", "xp": puzzle.price, "location": origin.place,
+            if price:
+                ledger["subjects"][puzzle.linked_id] = {"source": "settlement", "xp": price, "method": "puzzle"}
+        share = price // len(origin.puzzle_members)
+        receipt = {"source": "puzzle", "xp": price, "location": origin.place,
                    "recipients": [{"characterId": cid, "xp": share} for _, cid in origin.puzzle_members]}
         if puzzle.linked_id:
             receipt.update(linkedOccupantId=puzzle.linked_id, resolution=puzzle.resolution)

@@ -4831,6 +4831,108 @@ def forges(quest_game, monkeypatch):
     return game
 
 
+def _with_a_guard(game):
+    """The Rival at RO06 guards the upper forge, and lets the party pass who answers a riddle."""
+    import json
+
+    path = game.root / "modules" / game.module / "module_declaration.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["puzzles"] = [{"id": "riddle", "locationId": "RO06", "label": "The riddle",
+                            "rewardOccupant": {"id": "rival", "resolution": "standDown"}}]
+    path.write_text(json.dumps(declared), encoding="utf-8")
+
+    def solve():
+        act = {"action": "resolvePuzzle", "parameters": {"puzzleId": "riddle"}}
+        origin, reply = game.xp.freeze(game.party), json.dumps({"narration": "Well said.", "actions": [act]})
+        assert game.xp.problem([act], origin) is None
+        game.xp.commit_puzzle(reply, 0, game.xp.Approval(reply, origin), current=lambda: None)
+
+    return solve
+
+
+GUARD = {"resolved": [{"locationId": "RO06", "occupant": "rival"}]}
+RIVAL = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
+
+
+@RIVAL
+@pytest.mark.parametrize("done", [GUARD, {"solved": ["riddle"]}], ids=["foe", "puzzle"])
+@pytest.mark.parametrize("way", ["fight", "departed", "riddle", "fled", "fight, then riddle", "fled, then riddle"])
+def test_a_foe_and_its_puzzle_are_one_deed_of_a_quest(forges, done, way):
+    """Kit 189: the last fight won, the last quest stayed open, for only the puzzle was its deed; and the puzzle was
+    refused, for the foe was gone. Whoever fled can come back: that is the storyteller's to say. Paid once."""
+    game, solve = forges, _with_a_guard(forges)
+    game.begin([{"id": "upper", "label": "Reach the upper forge", "done": done}])
+    game.tell("SQ001", "in progress")
+    before, paid = game.each(), 0
+    if way.startswith("fight"):
+        paid = game.fight(1, 1)
+    elif way.startswith("departed"):
+        assert game.settle() is None
+    elif way.startswith("fled"):
+        assert game.settle(None, "fled", None) is None
+    if way.endswith("riddle"):
+        solve()
+        assert "riddle" in game.xp.solved_puzzles(game.module)
+    game.look()
+    assert game.states() == {"upper": "unstarted" if way == "fled" else "completed"}
+    assert paid * 2 + sum(game.each()) - sum(before) in (24, 25)  # one bandit, whatever was done, and never twice
+
+
+@RIVAL
+def test_a_foe_and_its_puzzle_stay_two_deeds_where_the_author_wrote_two(forges):
+    """One step ends with the riddle and another with the guard: neither does the other."""
+    game, solve = forges, _with_a_guard(forges)
+    game.begin([{"id": "words", "label": "Answer the riddle", "done": {"solved": ["riddle"]}},
+                {"id": "guard", "label": "Be rid of the guard", "done": GUARD}])
+    game.tell("SQ001", "in progress")
+    solve()
+    game.look()
+    assert game.states() == {"words": "completed", "guard": "unstarted"}
+    game.fight(1, 1)
+    game.look()
+    assert game.states() == {"words": "completed", "guard": "completed"}
+
+
+@RIVAL
+def test_the_puzzle_of_a_foe_who_went_unpaid_pays_nothing(forges):
+    """The record has them gone and nobody was paid for it: the riddle is solved, and is no way to the pay."""
+    game, solve = forges, _with_a_guard(forges)
+    before = game.each()
+    game.engine('resolve occupant "%s" as departed because "gone";')
+    solve()
+    assert "riddle" in game.xp.solved_puzzles(game.module) and game.each() == before
+
+
+@RIVAL
+def test_a_foe_whom_two_main_steps_meet_is_not_over_with_the_puzzle(forges):
+    from utils import quest_record
+
+    _with_a_guard(forges)
+    step = lambda ident: dict(id=ident, title=ident, completion=dict(GUARD, version=1))  # noqa: E731
+    pairs = lambda *idents: quest_record._puzzles_of_foes({"plotPoints": [step(i) for i in idents]}, forges.module, ".")  # noqa: E731
+    assert pairs("PP001") == [("riddle", "RO06", "rival")] and pairs("PP001", "PP002") == []
+
+
+@RIVAL
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_step_that_names_only_a_foe_ends_with_the_puzzle_of_that_foe(forges, linked):
+    """The same for `completion`, the form of a step without parts; without the link nothing changes."""
+    import json
+    from utils import quest_record
+
+    game, solve = forges, _with_a_guard(forges)
+    path = game.root / "modules" / game.module / "module_declaration.json"
+    if not linked:
+        declared = json.loads(path.read_text(encoding="utf-8"))
+        declared["puzzles"][0].pop("rewardOccupant")
+        declared["puzzles"][0]["xpTier"] = "minor"
+        path.write_text(json.dumps(declared), encoding="utf-8")
+    game.begin([], completion={"version": 1, "impact": "The way is free.", **GUARD})
+    game.tell("SQ001", "in progress")
+    solve()
+    assert game.look() == (["SQ001"] if linked else [])
+
+
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_a_quest_with_parts_closes_with_its_last_one(forges):
     """Three forges to mend. The engine keeps one entry for each; the quest is completed, and paid once, when the
