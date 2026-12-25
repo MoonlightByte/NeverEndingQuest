@@ -194,7 +194,7 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if net.dice:
         # #889: an added die (Guidance, Bless) is the game's to roll.
         entry["dice"] = [{"name": d["name"], "count": d["count"], "sides": d["sides"]} for d in net.dice]
-    if not checks_state.add_pending(entry):
+    if not checks_state.add_pending(entry, current_place()):
         # #1118 item 4: a check persists across turns; asking for it again stages nothing new.
         line = f"{resolved} {checks.label(stat)}: not resolved (already waiting for the player's roll; not staged again)"
         checks_state.add_result(line)

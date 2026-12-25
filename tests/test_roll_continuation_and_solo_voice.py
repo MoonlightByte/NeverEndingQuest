@@ -6949,6 +6949,33 @@ def test_only_the_partys_own_won_checks_are_told(won_world):
     assert won_world.line(1) == "" and won_world.line(2) == ""
 
 
+@pytest.mark.parametrize("waits, again, rolled", [
+    (None, "advantage", "advantage"), ("advantage", None, "advantage"), ("advantage", "advantage", "advantage"),
+    ("advantage", "disadvantage", "disadvantage"), (None, None, None)])
+@pytest.mark.parametrize("moves", [True, False])
+def test_a_hazards_roll_asked_again_elsewhere_is_scored(won_world, monkeypatch, moves, waits, again, rolled):
+    """A hazard's damage is bound to its place, and there nobody is any more: the roll itself must not be lost (#2577)."""
+    from core.managers import check_damage
+
+    ask = dict(characterName="Pip", stat="check:strength", dc=13, reason="lifting the beam")
+    entry = dict(ask, mode=waits, netMode="normal", faces=1, sources=[], damageCheckId="d1")
+    assert checks_state.arm_damage("d1", dict(
+        stage="armed", waits=True, actor=check_damage.target("Pip")[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="spikes"))
+    if moves:
+        won_world.go("R02")
+    checks_runtime.stage_roll_check(dict(ask, **({"mode": again} if again else {})))
+    checks_state.consume_results(1)
+    waiting, = checks_state.pending_checks()
+    assert waiting["mode"] == rolled and ("damageCheckId" in waiting) is not moves
+    assert checks_state.load_checks_state()["damageChecks"]["d1"]["stage"] == ("closed" if moves else "armed")
+    checks = checks_runtime.checks
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, "Pip", faces=[9], kept=9, bonus=5, margin=1, total=14, dc=13, success=True))
+    assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+    assert checks_state.pending_checks() == [] and len(checks_state.consume_results(2)) == 1
+
+
 def test_two_won_checks_are_two_sentences(won_world):
     won_world.roll(who="Scout Kira", typed=False, total=16)
     won_world.roll(total=3)
