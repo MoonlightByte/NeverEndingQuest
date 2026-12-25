@@ -753,6 +753,14 @@ def solved_puzzles(module, root="."):
             if key.startswith(prefix) and row.get("source") == "puzzle"}
 
 
+def stood_down(root="."):
+    """The ids of the foes whose standing down is on record: paid, or `owed` where nobody knows their worth. It stays
+    there when they turn hostile again."""
+    ledger = _on_record(root)
+    return {key.split("#", 1)[0] for key, row in ledger["subjects"].items()
+            if row.get("source") == "settlement" and row.get("method") == STAND_DOWN} | set(ledger.get("owed", ()))
+
+
 def _puzzle_members(tracker, members):
     from core.nql.party_helpers import tagged
 

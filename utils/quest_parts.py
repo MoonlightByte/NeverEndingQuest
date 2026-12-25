@@ -13,7 +13,7 @@ what the game can see for itself; any one way is enough:
 - checks: a check won there with that skill and DC ("missedToo": a missed one too);
 - handedOver: the party had the item, and has it no more, at that place;
 - found: the party took the item;
-- resolved, visited: as in `completion`;
+- resolved, visited: as in `completion`; with `standsDown` a foe who stood down on record is resolved too;
 - solved: the module's puzzle is on record as solved.
 
 A puzzle by which a foe lets the party pass and the end of that foe do the same part.
@@ -384,7 +384,7 @@ def met(part, seen: Seen, completion_met, after=NOT_BY_CHECK) -> Optional[int]:
     state = {key: way[key] for key in ("visited", "resolved") if key in way}
     if "resolved" in state:
         state["resolved"] = [{**row, "home": seen.people.get((row["locationId"], row["occupant"]))} for row in way["resolved"]]
-    if (state and completion_met(state, seen.module, seen.places)
+    if (state and completion_met(state, seen.module, seen.places, seen.root)
             or any(seen.handed_over(row) for row in way.get("handedOver", ()))
             or any(seen.found(key) for key in way.get("found", ()))
             or any(key in seen.solved for key in way.get("solved", ()))):

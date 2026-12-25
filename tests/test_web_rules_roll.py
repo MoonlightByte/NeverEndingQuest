@@ -5050,6 +5050,7 @@ def _with_a_guard(game):
 
 
 GUARD = {"resolved": [{"locationId": "RO06", "occupant": "rival"}]}
+TALKED_DOWN = {"resolved": [{"locationId": "RO06", "occupant": "rival", "standsDown": True}]}
 RIVAL = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
 
 
@@ -5092,6 +5093,105 @@ def test_a_foe_and_its_puzzle_stay_two_deeds_where_the_author_wrote_two(forges):
     assert game.states() == {"words": "completed", "guard": "completed"}
 
 
+@pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", number, number)) for number in (1, 2)], indirect=True)
+@pytest.mark.parametrize("form", ["parts", "completion"])
+@pytest.mark.parametrize("attitude", ["indifferent", "friendly"])
+def test_a_foe_who_stands_down_ends_the_step_once_and_for_good(forges, attitude, form):
+    """The owner wants trouble settled by talk to count: it was paid, and the quest stayed open. Read from the engine's
+    own record of the settlement; an attitude alone is none."""
+    from utils import quest_record
+
+    game = forges
+    if form == "parts":
+        game.begin([{"id": "upper", "label": "Reach the upper forge", "done": TALKED_DOWN}])
+    else:
+        game.begin([], completion={"version": 1, "impact": "The way is free.", **TALKED_DOWN})
+    game.tell("SQ001", "in progress")
+    state = lambda: quest_record.quest_view(game.module)["SQ001"]["status"]  # noqa: E731
+    before = game.each()
+    game.engine('set occupant "%s" attitude friendly;')  # no settlement: the word of nobody who was paid for it
+    game.look()
+    assert state() == "started" and game.each() == before
+    game.engine('set occupant "%s" attitude hostile;')
+    assert commit_all(game, [stand_down(game.oid, attitude)]) is None
+    game.engine('set occupant "%s" attitude hostile;')  # hostile again before the game looks, and after
+    game.look()
+    assert state() == "completed" and sum(game.each()) - sum(before) in (24, 25, 50)  # one bandit, or two
+    game.quests.settle()  # and the quest's own pay
+    paid = game.each()
+    game.engine('set occupant "%s" attitude friendly;')
+    game.engine('set occupant "%s" attitude hostile;')
+    game.look(), game.quests.settle()
+    assert state() == "completed" and game.each() == paid
+
+
+@RIVAL
+def test_a_foe_whose_worth_nobody_knows_ends_the_step_by_standing_down(forges):
+    """Nothing is paid then, and the record of it is another one."""
+    game = forges
+    (game.root / "modules" / game.module / "monsters" / "rival.json").unlink()
+    game.begin([{"id": "upper", "label": "Reach the upper forge", "done": TALKED_DOWN}])
+    game.tell("SQ001", "in progress")
+    assert commit_all(game, [stand_down(game.oid)]) is None and "subjects" in game.ledger() and game.ledger()["owed"] == [game.oid]
+    game.look()
+    assert game.states() == {"upper": "completed"}
+
+
+@RIVAL
+@pytest.mark.parametrize("link", [None, "terminal", "standDown"])
+@pytest.mark.parametrize("form", ["foe", "puzzle", "completion"])
+def test_a_truce_ends_only_a_step_whose_author_says_so(forges, form, link):
+    """A truce with the villain is not "Defeat the villain", and his author wrote no more than his name. Only the mark
+    says that it is enough. A puzzle that makes him stand down does not: there are old adventures with such puzzles."""
+    import json
+    from utils import quest_record
+
+    game = forges
+    if link:
+        _with_a_guard(game)
+        path = game.root / "modules" / game.module / "module_declaration.json"
+        declared = json.loads(path.read_text(encoding="utf-8"))
+        declared["puzzles"][0]["rewardOccupant"]["resolution"] = link
+        path.write_text(json.dumps(declared), encoding="utf-8")
+    if form == "completion":
+        game.begin([], completion={"version": 1, "impact": "The way is free.", **GUARD})
+    else:
+        game.begin([{"id": "upper", "label": "Reach the upper forge", "done": GUARD if form == "foe" else {"solved": ["riddle"]}}])
+    game.tell("SQ001", "in progress")
+    assert commit_all(game, [stand_down(game.oid)]) is None
+    game.look()
+    assert quest_record.quest_view(game.module)["SQ001"]["status"] == ("started")
+
+
+@pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 2, 2))], indirect=True)
+def test_one_of_two_foes_talked_into_leaving_is_no_truce_with_the_other(forges):
+    game = forges
+    game.begin([{"id": "upper", "label": "Reach the upper forge", "done": TALKED_DOWN}])
+    game.tell("SQ001", "in progress")
+    assert game.settle(1) is None and game.each() != [0, 0]
+    game.look()
+    assert game.states() == {"upper": "unstarted"}
+    assert commit_all(game, [stand_down(game.oid)]) is None
+    game.look()
+    assert game.states() == {"upper": "completed"}
+
+
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW05")], indirect=True)
+def test_no_shipped_step_ends_with_a_truce(quest_game):
+    """Whatever an adventure of ours asks for by the name of a foe, it asks for the end of them."""
+    import json
+    import pathlib
+    from utils import quest_parts, quest_record
+
+    for module in ("The_Thornwood_Watch", "Keep_of_Doom"):
+        folder = pathlib.Path(__file__).resolve().parents[1]
+        plot = json.loads((folder / "modules" / module / "module_plot_BU.json").read_text(encoding="utf-8"))
+        rows = [row for _, block in quest_record._played_blocks(plot, module, folder) for row in block.get("resolved") or []]
+        rows += [row for own in quest_record.played_parts(folder, module).values() for part in own.values()
+                 for row in quest_parts.ways(part).get("resolved", ())]
+        assert rows and not any("standsDown" in row for row in rows)
+
+
 @RIVAL
 @pytest.mark.parametrize("done", [GUARD, {"solved": ["riddle"]}, None], ids=["foe", "puzzle", "completion"])
 def test_a_won_fight_ends_the_step_though_the_xp_record_cannot_be_read(forges, done):
@@ -5112,6 +5212,7 @@ def test_a_won_fight_ends_the_step_though_the_xp_record_cannot_be_read(forges, d
 
 @RIVAL
 @pytest.mark.parametrize("done, how, shown", [
+    (TALKED_DOWN, "truce", False), (TALKED_DOWN, "word", True),
     (GUARD, "riddle", False), ({"solved": ["riddle"], **GUARD}, "riddle", False), (GUARD, "fight", True), (GUARD, "word", True),
     ({"solved": ["riddle"]}, "riddle", True),  # its writer was not told of the foe
     ({"checks": [{"locationId": "RO06", "stat": "skill:athletics", "dc": 12}], **GUARD}, "riddle", True)])  # told that they may be here
@@ -5127,7 +5228,7 @@ def test_no_finished_text_tells_of_a_foe_as_gone_who_stands_there(forges, done, 
         completed_scenes.no_places(), places=[dict(locationId="RO06", after=["SQ001.upper"], description=text, dmInstructions="All is done here.")])), encoding="utf-8")
     see = lambda: completed_scenes.project(game.module, dict(locationId="RO06", description="Somebody bars the forge.", dmInstructions="They ask a riddle."))["description"]  # noqa: E731
     assert see() != text
-    dict(riddle=solve, fight=lambda: game.fight(1, 1), word=lambda: game.tell("SQ001.upper", "completed"))[how]()
+    dict(truce=lambda: commit_all(game, [stand_down(game.oid)]), riddle=solve, fight=lambda: game.fight(1, 1), word=lambda: game.tell("SQ001.upper", "completed"))[how]()
     game.look()
     assert game.states() == {"upper": "completed"} and (see() == text) is shown
     game.engine('resolve occupant "%s" as departed because "gone";') if how != "fight" else None
@@ -5149,9 +5250,13 @@ def test_a_foe_whom_two_main_steps_meet_is_not_over_with_the_puzzle(forges):
     from utils import quest_record
 
     _with_a_guard(forges)
-    step = lambda ident: dict(id=ident, title=ident, completion=dict(GUARD, version=1))  # noqa: E731
+    step = lambda ident, form="completion": dict(id=ident, title=ident, **(  # noqa: E731
+        dict(completion=dict(GUARD, version=1)) if form == "completion" else dict(parts=[dict(id="d1", label="Pass the guard", done=GUARD)])))
     pairs = lambda *idents: quest_record._puzzles_of_foes({"plotPoints": [step(i) for i in idents]}, forges.module, ".")  # noqa: E731
     assert pairs("PP001") == [("riddle", "RO06", "rival")] and pairs("PP001", "PP002") == []
+    for forms in (("parts", "completion"), ("parts", "parts")):
+        plot = {"plotPoints": [step(ident, form) for ident, form in zip(("PP001", "PP002"), forms)]}
+        assert quest_record._puzzles_of_foes(plot, forges.module, ".") == []
 
 
 @RIVAL
