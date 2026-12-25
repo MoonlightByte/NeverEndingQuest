@@ -524,15 +524,15 @@ def _heads(tracker):
     return max(1, len(tracker.get("partyMembers") or []) + len(tracker.get("partyNPCs") or []))
 
 
-def _price(seed, root, heads=1, row=None):
-    """What a settlement with them is worth, by whatever way. ``row``: who they are on the record."""
+def _price(seed, root, heads=1):
+    """What a settlement with them is worth, by whatever way."""
     try:
         with open(_sheet_path(seed, root), encoding="utf-8") as stream:
             cr = json.load(stream).get("challengeRating")
         xp = get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
     except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
         xp = 0
-    return xp or get_xp_for_cr(_own_or_place_rating(seed, root, heads, row))
+    return xp or get_xp_for_cr(_own_or_place_rating(seed, root, heads))
 
 
 def _person_rating(seed, root):
@@ -557,17 +557,16 @@ def _person_rating(seed, root):
     return None
 
 
-def _own_or_place_rating(seed, root, heads, row=None):
+def _own_or_place_rating(seed, root, heads):
     own = _person_rating(seed, root)
-    return _place_rating(seed, root, heads, row) if own is None else own
+    return _place_rating(seed, root, heads) if own is None else own
 
 
-def _place_rating(seed, root, heads, row=None):
+def _place_rating(seed, root, heads):
     """An enemy whom nobody rated is worth what a foe of their place would be, or None (#2577). `_subjects` lists an
     unrated person only when the module calls them hostile. Several at one place share that worth, so a crowd is worth
-    no more than a fight there. Whoever is hostile no more on the record has made their peace, in an old save without
-    pay: that is over."""
-    if seed.kind != "person" or row is not None and row.get("attitude") != "hostile":
+    no more than a fight there."""
+    if seed.kind != "person":
         return None
     from core.combat.boss_budget import rating_for
 
@@ -932,7 +931,7 @@ def _origin(root, tracker, live, paid, owed=()):
         if seed.kind == "creatures" and (
                 row.get("type") != seed.monster_key() or local_types[seed.monster_key()] != 1):
             continue
-        xp = UNRATED if _unrated(seed, root) else _price(seed, root, heads, row)
+        xp = UNRATED if _unrated(seed, root) else _price(seed, root, heads)
         if xp:
             eligible[oid] = xp
     if eligible:

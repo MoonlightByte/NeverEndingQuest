@@ -2027,7 +2027,23 @@ def test_companions_count_as_heads_and_the_neighbours_do_not_share(barred_smithy
 
 
 @THIRD_SMITHY
-@pytest.mark.parametrize("ended", ["friendly", "indifferent", "departed", "beaten"])
+@pytest.mark.parametrize("later", ["indifferent", "friendly", "parley", "departed", "surrendered", "fled"])
+def test_an_enemy_calmed_first_and_settled_a_turn_later_pays_once(barred_smithy, later):
+    """The storyteller calms him in one reply without calling it a truce, and says in the next how it ended."""
+    game = barred_smithy
+    oid, = game.people("Brannoc")
+    assert commit_all(game, [stand_down(oid, method=None)]) is None and game.earned() == 0
+    assert game.occupants.request('set occupant "%s" attitude indifferent;' % oid, "calmed", view=(game.place,))["ok"]
+    act = stand_down(oid, later) if later in ("indifferent", "friendly") else GOES(
+        oid, "departed" if later == "parley" else later, "parley" if later == "parley" else None)
+    assert game.worth() == {oid: 100}
+    assert commit_all(game, [act]) is None and game.earned() == 50
+    commit_all(game, [act])  # said again, taken or refused
+    assert game.worth() == {} and game.earned() == 50 and game.beat(oid) == 0
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("ended", ["friendly", "departed", "beaten"])
 def test_a_peace_from_an_old_save_is_paid_no_more(barred_smithy, ended):
     """It was made when such a person was worth nothing, so there is no receipt: the record alone says that it is over."""
     import json
@@ -2043,7 +2059,7 @@ def test_a_peace_from_an_old_save_is_paid_no_more(barred_smithy, ended):
         line = 'resolve occupant "%s" as departed because "gone";' if ended == "departed" else 'set occupant "%%s" attitude %s;' % ended
         assert game.occupants.request(line % oid, "old", view=(game.place,))["ok"]
     assert game.worth() == {}
-    if ended in ("friendly", "indifferent"):
+    if ended == "friendly":
         assert commit_all(game, [stand_down(oid)]) is None
     assert game.earned() == 0
 
