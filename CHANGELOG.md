@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When a quest asks you to give away a thing that you do not have, the journal and the storyteller now lead you to the place where it lies. New adventures: the main story itself finds every thing that one of its steps gives away, so nobody has to do a side quest to reach the end (#2577).
+
 ## [1.2.55] - 2026-12-25
 
 ### Added

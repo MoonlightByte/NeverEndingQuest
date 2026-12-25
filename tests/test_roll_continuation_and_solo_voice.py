@@ -10309,6 +10309,74 @@ def test_a_thing_to_bring_lies_where_the_party_can_go(tmp_path, way):
     assert said == ([] if way else ["deed \"d1\": nobody can get 'iron_ring': no way leads from the start to A02"])
 
 
+@pytest.mark.parametrize("case", ["side", "nobody", "new", "same", "before", "later", "other way", "away"])
+def test_a_thing_that_a_main_step_gives_away_is_found_by_the_main_story(tmp_path, case):
+    """Three smithies: the last step gives a thing away. Only the main story has to be played to reach the end."""
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path, ring=True), _forge_answer()
+    take = _forge_deed("take", "Take the ring from Tolm's bench", "A02", found=["iron_ring"])
+    give = _forge_deed("give", "Lay the ring on the old hearth", "B01", handedOver=["iron_ring"])
+    if case == "side":
+        answer["SQ001"]["deeds"].append(take)
+    if case == "before":
+        answer["PP001"]["deeds"].append(take)
+    if case == "new":  # the side quest is over when the valve is found
+        give["handedOver"] = ["brass_bellows_valve"]
+        answer["SQ001"]["deeds"].pop()
+    if case == "later":
+        answer["PP001"]["deeds"].append(dict(give, label="Show the ring at the old smithy"))
+        answer["PP002"]["deeds"].insert(0, take)
+    elif case == "same":
+        answer["PP001"]["deeds"] += [take, dict(give, label="Lay the ring in the oven", locationId="A03")]
+    elif case == "other way":
+        answer["PP001"]["deeds"].append(dict(give, label="Open the oven or pay the ring", locationId="A03", solved=["P1"]))
+    else:
+        answer["PP002"]["deeds"].insert(0, give)
+    good = w.usable(adv, w.joined(adv, [(list(answer), list(answer.values()))]))
+    if case == "away":
+        adv.lies["iron_ring"] = ["Z09"]
+    before, whole = str(good), w.with_needed_things(adv, good)
+    assert str(good) == before
+    if case in ("same", "before", "other way", "away"):
+        assert whole == good
+        return
+    ident = "PP001" if case == "later" else "PP002"
+    old, new = ({q["id"]: q for q in answer["quests"]} for answer in (good, whole))
+    assert [key for key in new if new[key] != old[key]] == [ident]  # a side quest keeps its deed
+    added = [deed for deed in new[ident]["deeds"] if deed["id"] not in [deed["id"] for deed in old[ident]["deeds"]]]
+    key, name = ("brass_bellows_valve", "Brass bellows valve") if case == "new" else ("iron_ring", adv.items["iron_ring"])
+    assert [(d["label"], d["locationId"], d["found"]) for d in added] == [("Find: " + name, "A02", [key])]
+    order = [deed["label"] for deed in new[ident]["deeds"]]
+    giver = next(deed for deed in new[ident]["deeds"] if deed.get("handedOver"))
+    assert order.index(added[0]["label"]) + 1 == order.index(giver["label"]) and added[0]["id"] in giver["after"]
+    assert w.with_needed_things(adv, whole) == whole
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_published_quests_find_what_the_main_story_needs(forge_writer, monkeypatch, refused):
+    """As it is written: the last step wants the valve that only the side quest finds. Refused by the game, it is left out."""
+    answer = _forge_answer()
+    answer["PP002"]["deeds"].insert(0, _forge_deed("fit", "Fit the valve in the old smithy", "B01", handedOver=["brass_bellows_valve"]))
+    answer["SQ001"]["deeds"].pop()
+    forge_writer.plan(answer)
+    refuse, asked = forge_writer.w._refused, []
+    if refused:  # the game takes the quests, and not the added deed
+        monkeypatch.setattr(forge_writer.w, "_refused", lambda folder, adv, module, whole, only: refuse(folder, adv, module, whole, only) or (
+            ["no"] if asked.append(1) or "Find: " in str(whole) else []))
+    folder, written = forge_writer.publish()
+    first, last = _forge_read(folder, "module_plot.json")["plotPoints"]
+    assert written == ["PP001", "SQ001", "PP002"]
+    if refused:
+        assert asked and [part["id"] for part in last["parts"]] == ["d1", "d2"]
+        return
+    assert last["parts"][:2] == [
+        dict(id="d3", label="Find: Brass bellows valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
+        dict(id="d1", label="Fit the valve in the old smithy", locationId="B01", after=["d3"],
+             done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="B01")]))]
+    assert first["sideQuests"][0]["parts"][0]["done"] == dict(found=["brass_bellows_valve"])  # taking it does both
+
+
 def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path):
     from core.generators import quest_writer as w
 

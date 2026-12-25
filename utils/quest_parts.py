@@ -136,6 +136,18 @@ def rooms(part) -> set:
     return named or {part["locationId"]} if _said(part.get("locationId"), str) else named
 
 
+def lies_at(part, seen) -> set:
+    """Where the thing lies that this part gives away, when that is its only way and the party has no such thing;
+    else nothing. ``seen``: the records (Seen)."""
+    way = ways(part)
+    if set(way) != {"handedOver"}:
+        return set()
+    items = [seen.item(row["itemKey"]) for row in way["handedOver"]]
+    if any(map(seen.is_held, items)):
+        return set()
+    return {room for item in items for kind, room in seen.things.get(item, ()) if kind == "lies"}
+
+
 def declared(plot) -> Dict[str, Dict[str, Dict[str, Any]]]:
     """{entry id: {part's full id: part}} in authored order."""
     from utils.quest_record import entries

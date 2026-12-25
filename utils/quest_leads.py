@@ -805,7 +805,9 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
     person the engine still has on record, there or at their home (on_record), unless they let
     the party pass (lets_pass). A step that has parts leads to those that are open, what they
-    need first, is named by them once begun, and is never passed. A step not begun begins where
+    need first, is named by them once begun, and is never passed. An open part of a begun quest that
+    gives away a thing which the party has not leads to where the thing lies, whichever quest finds
+    it, by the quest's title. A step not begun begins where
     the party stands, when that is one of its places, a part that is open there waits for no
     other one, and the party has not left it for this step before. A begun step, or one that
     lets the party pass, with nothing left counts as passed, as the engine has it (_offer_next,
@@ -833,6 +835,7 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     open_way = {key for key in later & deeds.keys() if quests.lets_pass({"resolved": deeds[key]}, atlas.module, known, root)}
     parts = {key: own for key, own in quests.played_parts(root, atlas.module).items() if key in texts}
     still = {part for own in parts.values() for part in own if (view.get(part) or {}).get("status") in ("unstarted", "started")}
+    seen = quest_parts.Seen(atlas.module, (), root=root)
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
     roads = {start: {end for end in atlas.snapshot["edges"].get(start, ())
                      if end in nodes and not _secret(nodes, marks, walked, start, end)} for start in nodes}
@@ -848,12 +851,18 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
 
     near = reached()
 
+    def missing(key, part):
+        """The places where the thing lies that this part of a begun quest gives away and the party has not."""
+        begun = (view.get(key) or {}).get("status") == "started"
+        return quest_parts.lies_at(parts[key][part], seen) & near if begun else set()
+
     def places(key, since):
         """(the quest's typed places, those of them still to go to)."""
         own = parts.get(key, {})
         if own:
-            rooms, ahead = ([end for part in own if part in some for end in sorted(quest_parts.rooms(own[part])) if end in near]
-                            for some in (own, {part for part in still & own.keys() if not quest_parts.needs(own, part, still)}))
+            open_now = [part for part in own if part in still and not quest_parts.needs(own, part, still)]
+            rooms = [end for part in own for end in sorted(quest_parts.rooms(own[part])) if end in near]
+            ahead = [end for part in open_now for end in sorted(missing(key, part) or quest_parts.rooms(own[part])) if end in near]
             return rooms, sorted(ahead, key=lambda end: end != here)
         block = texts[key].get("completion")
         block = block if isinstance(block, dict) and block.get("version") == quests.COMPLETION_VERSION else {}
@@ -903,7 +912,7 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         of them since this tick, or to the place itself; the storyteller has written something down since, which
         may be the way; or nobody is left to tell it, or no open road leads there. A search always leads on."""
         rooms, noted = quest_parts.tellers(texts[key]), quests._last(view.get(key) or {}, "note")
-        if (not rooms or atlas.been(end) or not atlas.open or owed(rooms, since) != rooms
+        if (not rooms or end not in quest_parts.goals(texts[key]) or atlas.been(end) or not atlas.open or owed(rooms, since) != rooms
                 or noted is not None and noted >= since):
             return None
         open_to = reached(without=end)
