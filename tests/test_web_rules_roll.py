@@ -2681,6 +2681,177 @@ def test_one_of_a_group_that_nobody_counted_may_go(bargain, tmp_path):
     assert game.fight(1, 2) == 50 // 2 and game.row()["count"] == 0
 
 
+# #2577: the words of kits 231 and 233, byte for byte.
+_STILL = (
+    "Engine note for this review. The game's record still has these foes standing here: %s. An order or an agreement to leave "
+    "in an earlier reply recorded nothing. If this draft tells that any of them have left this place, its actions need "
+    "resolveOccupant for them: reject it when that is missing. If they are still here in this draft, even getting ready to go, "
+    "it needs none: do not reject it for that.")
+
+
+@pytest.fixture
+def told_turn(bargain, monkeypatch):
+    """Whole reviews of a player's turn: the drafts come from the test, and so does the reviewer's verdict on each.
+    `reads` keeps the reviewer's requests, `asks` what the storyteller was sent."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    game = bargain
+    game.reads, game.asks = [], []
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **k: None)
+
+    def turn(*drafts, verdicts=(True,), leads=("S", "R"), player_turn=True):
+        left, answers, scope = [json.dumps({"narration": "They go.", "actions": d}) for d in drafts], list(verdicts), LiveTurnScope()
+        scope.lead_notes = leads
+
+        def write(history, **told):
+            game.asks.append(json.dumps([history, told.get("lead_note")], default=str))
+            return left.pop(0)
+
+        def judge(task, *args, **told):
+            assert task == "T065"
+            game.reads.append(told["messages"])
+            verdict = dict(valid=True, reason="Good.", category="none") if answers.pop(0) else dict(
+                valid=False, reason="They leave, and no resolveOccupant records it.", category="missing_action")
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(verdict)))])
+
+        monkeypatch.setattr(main, "_get_live_ai_response", write)
+        monkeypatch.setattr(main, "capture_and_fanout", judge)
+        result = main._review_dm_candidate(
+            None, accepted_history=[], player_input="Then go.", party=game.party, validation_prompt="Validate",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None, location_graph=None,
+            campaign_end=False, player_turn=player_turn, module_snapshot=build_active_module_snapshot(game.module, roster=False))
+        assert result["status"] == "accepted" and not left and not answers
+        return result
+
+    game.turn = turn
+    return game
+
+
+@SMITHS
+def test_foes_told_gone_go_back_once_are_recorded_and_paid_once(told_turn):
+    """In one of four such turns the foes were gone in the story, stood here for the game, and paid nothing. The whole way,
+    in an adventure nobody ships: a draft that only tells it, the refusal, the draft that records it, the pay."""
+    import json
+    import main
+
+    game = told_turn
+    result = game.turn([], [game.action(3)], verdicts=(False, True))
+    first, second = game.reads
+    # The words end the engine's last note, right before the player's line and the draft.
+    assert first[-3] == {"role": "system", "content": "R " + _STILL % ("Smiths [%s]" % game.oid)}
+    assert first[-2]["content"] == "Then go." and json.loads(first[-1]["content"])["actions"] == []
+    # The draft that records them gets no such words.
+    assert second[-3] == {"role": "system", "content": "R"} and json.loads(second[-1]["content"])["actions"] == [game.action(3)]
+    # The storyteller hears the reviewer's reason and never this note.
+    assert "no resolveOccupant records it" in game.asks[1] and not any("still has these foes" in ask for ask in game.asks)
+    main.process_ai_response(result["candidate"], game.party, {}, [{"role": "user", "content": "Player: Then go."}],
+                             player_input="Then go.", review_context={
+                                 "candidate": result["candidate"], "event_xp_approval": result["event_xp_approval"]})
+    assert game.each() == [3 * 25 // 2] * 2 and game.row()["count"] == 0
+    # Told again the next turn: nobody is on record here, so there is nothing to say and nothing to pay.
+    game.turn([])
+    assert game.reads[2][-3] == {"role": "system", "content": "R"} and game.each() == [3 * 25 // 2] * 2
+
+
+@SMITHS
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 5, None])
+def test_the_reviewer_reads_the_number_that_the_draft_wrote(told_turn, number):
+    """Seat 38: one of "2 to 4" left in the story and the draft recorded two. Only the number let the reviewer see it, also
+    where it settles the same members as none would."""
+    import json
+
+    game = told_turn
+    result = game.turn([game.action(number)])
+    for draft in (game.reads[0][-1]["content"], result["candidate"]):
+        assert json.loads(draft)["actions"] == [game.action(number)]
+
+
+@SMITHS
+def test_the_note_stands_alone_where_the_turn_has_no_other(told_turn):
+    game = told_turn
+    game.turn([], leads=None)
+    assert game.reads[0][-3] == {"role": "system", "content": _STILL % ("Smiths [%s]" % game.oid)}
+    # A review that is no turn of the player's has none.
+    game.turn([], player_turn=False)
+    assert "still has these foes" not in str(game.reads[1])
+
+
+@pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Boar", 1, 1))], indirect=True)
+def test_a_beast_is_named_like_any_other_foe(told_turn):
+    game = told_turn
+    game.turn([])
+    assert game.reads[0][-3]["content"] == "R " + _STILL % ("Boar [%s]" % game.oid)
+
+
+@SMITHS
+@pytest.mark.parametrize("case", ["recorded", "moved", "at peace", "joins", "a fight opens", "a fight is on", "all gone",
+                                  "no foe", "unread", "unusable"])
+def test_without_a_foe_left_to_name_the_request_is_what_it_was(told_turn, monkeypatch, tmp_path, case):
+    """Byte for byte. A record that cannot be read costs the note and never the turn."""
+    import json
+    import main
+    from utils import quest_leads
+
+    game, acts = told_turn, []
+    if case == "recorded":
+        acts = [game.action()]
+    elif case == "moved":
+        acts = [{"action": "moveOccupant", "parameters": {"occupantId": game.oid, "locationId": "RO03"}}]
+    elif case == "at peace":
+        acts = [stand_down(game.oid)]
+    elif case == "a fight is on":
+        game.party["worldConditions"]["activeCombatEncounter"] = "RO06-E1"
+    elif case == "all gone":
+        game.settle()
+    elif case == "no foe":
+        assert game.occupants.apply_dm_action(
+            "setOccupantAttitude", {"occupantId": game.oid, "attitude": "indifferent"}, "dm:1", game.module, "RO06")["ok"]
+    elif case == "unread":
+        (tmp_path / "live_state.json").write_text("{")
+    elif case == "unusable":
+        monkeypatch.setattr(quest_leads, "_crowd", lambda row: 1 / 0)
+    if case in ("joins", "a fight opens"):  # what such a draft needs beside it is another check's business
+        draft = {"joins": {"action": "updatePartyNPCs", "parameters": {"operation": "add", "npc": {"occupantId": game.oid}}},
+                 "a fight opens": {"action": "createEncounter", "parameters": {"occupantIds": {"monster:0": "occ:x"}}}}[case]
+        origin, text = game.xp.freeze(game.party), json.dumps({"narration": "So be it.", "actions": [draft]})
+        assert origin.hostile and main._foes_still_here(text, origin) is None
+        return
+    game.turn(acts)
+    monkeypatch.setattr(main, "_foes_still_here", lambda *a: None)
+    game.turn(acts)
+    assert game.reads[0] == game.reads[1] and game.reads[0][-3] == {"role": "system", "content": "R"}
+
+
+@CAMP
+def test_only_those_whom_the_draft_leaves_out_are_named(group_game):
+    """The camp of kits 231 and 233: the men go and are recorded, their captain stays."""
+    import json
+    import main
+
+    game = group_game
+    origin = game.xp.freeze(game.party)
+    where = "occ:%s/TW05/" % game.module
+    told = {name: "%s [%s]" % (name, where + key) for name, key in (
+        ("Bandit Captain Gorvek", "bandit_captain_gorvek"), ("Bandit Sentries", "bandit_sentry"), ("Bandit Warriors", "bandit_warrior"))}
+
+    def note(*gone):
+        return main._foes_still_here(json.dumps({"narration": "They go.", "actions": [
+            {"action": "resolveOccupant", "parameters": {"occupantId": where + key, "outcome": "departed", "reason": "left"}}
+            for key in gone]}), origin)
+
+    captain, sentries, warriors = told.values()
+    assert note() == _STILL % ("%s, %s and %s" % (captain, sentries, warriors))
+    assert note("bandit_sentry", "bandit_warrior") == _STILL % captain
+    assert note("bandit_captain_gorvek", "bandit_sentry") == _STILL % warriors
+    assert note("bandit_captain_gorvek") == _STILL % ("%s and %s" % (sentries, warriors))
+    assert note("bandit_captain_gorvek", "bandit_sentry", "bandit_warrior") is None
+
+
 @SMITHS
 @pytest.mark.parametrize("gone, left", [(1, 2), (2, 1), (3, 0), (4, 0), (5, 0), (None, 0)])
 @pytest.mark.parametrize("paid", [True, False])
