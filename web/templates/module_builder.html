@@ -485,9 +485,10 @@
                     </div>
                     
                     <label for="ai-narrative">Module Concept (AI Narrative Prompt)</label>
-                    <textarea id="ai-narrative" name="ai-narrative" class="game-input" rows="8" 
+                    <textarea id="ai-narrative" name="ai-narrative" class="game-input" rows="8" aria-describedby="build-level"
                               placeholder="Describe your module concept in detail. Include themes, settings, key NPCs, plot hooks, and any specific elements you want included..."
                               required></textarea>
+                    <small id="build-level" aria-live="polite" style="display:block; margin:6px 0 18px; line-height:1.45"></small>
                     
                     <label for="map-art">Map artwork for this adventure</label>
                     <select id="map-art" class="game-input" autocomplete="off" aria-describedby="map-art-help">
@@ -587,6 +588,16 @@
         const statusText = document.getElementById('status-text');
         const statusDot = document.querySelector('.status-dot');
         const modulesListContainer = document.getElementById('modules-list');
+        
+        // For which level the adventure will be made: the party of the loaded game can have changed since.
+        function showBuildLevel() {
+            fetch('/api/toolkit/build-level')
+                .then(response => response.ok ? response.json() : null)
+                .then(level => { if (level) document.getElementById('build-level').textContent = level.text; })
+                .catch(() => {});
+        }
+        document.getElementById('ai-narrative').addEventListener('focus', showBuildLevel);
+        showBuildLevel();
         
         // Connection status
         socket.on('connect', () => {

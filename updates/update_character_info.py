@@ -1699,14 +1699,17 @@ def _split_ammunition_quantity_deltas(character_data, updates, model_authored):
 def _engine_ammunition_stock(character_data, pending, character_name):
     """AM-b: each pending ammunition change through the engine on the before sheet.
 
-    Returns ({stored name: engine quantity}, refusal reason or None). A short
+    Returns ({stored name: engine quantity}, typed refusal or None). A short
     stock (E_QUANTITY) is the refusal; an unavailable engine keeps today's
     addition with a warning so play never stops.
     """
+    from core.managers.refusal_lines import NOT_ENOUGH
     from core.nql import ammunition as nql_ammunition
 
     stock = {}
     for name, delta in pending.items():
+        row = nql_ammunition.row_of(character_data, name)
+        before = row.get('quantity', 0) if isinstance(row, dict) and type(row.get('quantity')) is int else 0
         if delta < 0:
             outcome = nql_ammunition.spend(character_data, name, -delta, recoverable=False)
         else:
@@ -1716,9 +1719,7 @@ def _engine_ammunition_stock(character_data, pending, character_name):
             info(f"AM: {character_name} {name} {delta:+d} -> {stock[name]} [engine]", category="character_updates")
             continue
         if (outcome.fault or {}).get('code') == 'E_QUANTITY':
-            return stock, outcome.reason
-        row = nql_ammunition.row_of(character_data, name)
-        before = row.get('quantity', 0) if isinstance(row, dict) and type(row.get('quantity')) is int else 0
+            return stock, {'reason': outcome.reason, 'code': NOT_ENOUGH, 'itemName': name, 'held': before}
         stock[name] = max(0, before + delta)
         warning(f"AM: {character_name} {name} {delta:+d} -> {stock[name]} by arithmetic; engine unavailable ({outcome.reason})",
                 category="character_updates")
@@ -1840,8 +1841,9 @@ def prepare_character_delta(character_data, updates, character_role, schema,
         if ammo_refusal:
             return updates, character_data, {
                 'critical_warnings': [], 'removed_fields': [], 'schema_valid': False,
-                'error_message': f"the ammunition change was refused by the rules engine: {ammo_refusal}",
-                'engine_refusal': ammo_refusal,
+                'error_message': f"the ammunition change was refused by the rules engine: {ammo_refusal['reason']}",
+                'engine_refusal': ammo_refusal['reason'],
+                'refusal': dict(ammo_refusal, character=character_data.get('name')),
             }
     if 'hitPoints' in updates and updates['hitPoints'] < 0:
         updates['hitPoints'] = 0
@@ -1868,6 +1870,8 @@ def prepare_character_delta(character_data, updates, character_role, schema,
                 'critical_warnings': [], 'removed_fields': [], 'schema_valid': False,
                 'error_message': f"the currency change was refused by the rules engine: {outcome.reason}",
                 'engine_refusal': outcome.reason,
+                'refusal': {'code': 'cannot_pay', 'character': character_data.get('name')}
+                if (outcome.fault or {}).get('code') == 'E_INSUFFICIENT_RESOURCE' else {},
             }
         updates['currency'] = dict(outcome.sheets[0]['currency'])
         for gap in outcome.gaps:
@@ -1992,6 +1996,8 @@ def prepare_character_delta(character_data, updates, character_role, schema,
                 # Not enough stock, or no free hand or slot: a restated delta
                 # cannot fix it, the DM must (#1135).
                 checks['engine_refusal'] = outcome.reason
+                if outcome.short:
+                    checks['refusal'] = {'code': 'not_enough', 'character': character_data.get('name'), **outcome.short}
             return updates, updated_data, checks
         updated_data['equipment'] = outcome.equipment
         for gap in outcome.gaps:
@@ -2020,9 +2026,10 @@ class EngineRefusedChange(Exception):
     """The rules engine refused the requested change and the model could not
     restate it (E6): the update did not happen and the caller reports why."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, typed=None):
         super().__init__(reason)
         self.reason = reason
+        self.typed = typed or {}  # the player's line is made from it (core/managers/refusal_lines.py)
 
 
 class PostCombatReplayRefused(EngineRefusedChange):
@@ -2444,6 +2451,32 @@ def read_sheet_waiting(path, name=None, scope=None, load=None):
                             _sheet_wait_line(path, name))
 
 
+def _nothing_to_count(operation):
+    """Whether an added effect has nothing the engine counts: no modifier, no change on apply or remove,
+    not invisible. It only says in words that the spell runs."""
+    effect = operation.get("effect") if isinstance(operation, dict) and operation.get("op") == "add" else None
+    return isinstance(effect, dict) and not (
+        effect.get("modifiers") or effect.get("onApply") or effect.get("onRemove")
+        or "invisible" in (effect.get("conditions") or []))
+
+
+def _only_a_feature_use(sheet, updates, operations):
+    """The stored name of the one feature this change uses, when nothing on the
+    sheet would show that it was used, or None: no other change, no effect the
+    engine counts, and not a feature whose effect the engine owns. Such an
+    effect starts at once: while it runs the fight cannot charge it again."""
+    from core.effects.features import owned
+    from core.nql.resources import USE_DELTA, resolve_feature
+
+    uses = updates.get(USE_DELTA)
+    if set(updates) != {USE_DELTA} or not isinstance(uses, dict) or not all(map(_nothing_to_count, operations)):
+        return None
+    used = {resolve_feature(sheet, name)[0] if type(amount) is int and amount < 0 else None
+            for name, amount in uses.items()}
+    name = used.pop() if len(used) == 1 else None
+    return None if name is None or owned(sheet, name) else name
+
+
 def _effect_operations(operation):
     """A managed effect operation as a list: one dict, a list of dicts, or none."""
     if isinstance(operation, dict):
@@ -2668,7 +2701,7 @@ def _update_character_info_unlocked(
             pass
     debug(f"STATE_CHANGE: Updating character info for: {character_name}", category="character_updates")
     
-    payment = None
+    payment = feature_used = None
     if casting_resource is not None:
         from core.nql.resources import casting_resource_delta
         try:
@@ -2717,6 +2750,9 @@ def _update_character_info_unlocked(
             casting_resource_delta(casting_resource, character_data)
         except ValueError as exc:
             raise EngineRefusedChange(str(exc)) from exc
+        from core.nql.resources import feature_use_delta, feature_use_paid
+
+        feature_used = feature_use_paid(casting_resource, character_data)
     
     # A sheet whose armor projection is already outside the frozen schema would
     # be refused by the whole-sheet gate below on every ordinary update that
@@ -3149,7 +3185,7 @@ Character Role: {character_role}
         {"role": "user", "content": f"Changes to make: {changes}"}
     ]
     
-    if payment is not None:
+    if payment is not None and not feature_used:  # a feature's use reads as one stated in words
         messages.insert(-1, {"role": "user", "content":
             "Typed castingResource: " + json.dumps(casting_resource) +
             ". The host owns this payment" + (" and the spell slots it regains" if "regainsSlots" in casting_resource
@@ -3246,7 +3282,7 @@ Character Role: {character_role}
     # An engine refusal that the model then abandons with {} (or that outlasts
     # the attempt bound) is reported to the caller as a refusal, not accepted
     # as "no change".
-    last_engine_refusal = None
+    last_engine_refusal = last_refusal = None
     # A required travel proposal (structural_reissue) gets the same bounded
     # tries; its caller then drops it and the travel goes on (#855).
     while bounded_failure_count < bounded_failure_limit:
@@ -3384,7 +3420,7 @@ Character Role: {character_role}
                 )
             if updates == {}:
                 if last_engine_refusal:
-                    raise EngineRefusedChange(last_engine_refusal)
+                    raise EngineRefusedChange(last_engine_refusal, last_refusal)
                 if not engine_owned_change:
                     # D-COST-6 (#193): the first {} is the typed "no change" answer; it is no
                     # longer re-asked for confirmation.
@@ -3413,10 +3449,15 @@ Character Role: {character_role}
 
             if payment is not None:
                 # The accepted typed choice owns payment, never the updater's prose interpretation.
-                updates.pop("spellSlotDelta", None)
+                if feature_used:
+                    payment = feature_use_delta(
+                        character_data, feature_used, casting_resource, updates.get("featureUseDelta"))
+                else:
+                    updates.pop("spellSlotDelta", None)
                 updates.pop("featureUseDelta", None)
                 updates.update(payment)
-            elif isinstance(updates.get("spellSlotDelta"), dict) and any(
+            # A feature's use reads as one stated in words: a slot that the change spends stays spent.
+            if (payment is None or feature_used) and isinstance(updates.get("spellSlotDelta"), dict) and any(
                     type(amount) is int and amount > 0 for amount in updates["spellSlotDelta"].values()):
                 # #1680: outside a rest a slot comes back only through what
                 # regains it, typed: a feature use or an item charge.
@@ -3465,18 +3506,33 @@ Character Role: {character_role}
             if opening_hold is not None:
                 # #1827: a declared opening cast pays at the cast, by its own
                 # turn's resource row, as any in-fight cast does. Held only when
-                # the payment bought nothing yet: no other change, no effect.
-                opening_hold["held"] = (bool(casting_resource.get("spell")) and updates == payment
-                                        and not managed_effect_operation)
-                if opening_hold["held"]:
+                # the payment bought nothing yet: no other change, and no effect
+                # or (#2577) only effects the engine has nothing to count in.
+                # The use of a class feature waits in the same way, typed or in words.
+                early = _effect_operations(managed_effect_operation)
+                held = waits = None
+                if payment is not None and not feature_used:
+                    if casting_resource.get("spell") and updates == payment and all(map(_nothing_to_count, early)):
+                        held, waits = casting_resource["spell"], payment
+                elif opening_hold.get("feature"):
+                    held = _only_a_feature_use(character_data, updates, early)
+                    waits = updates
+                opening_hold["held"] = bool(held)
+                opening_hold["name"] = held
+                if held:
                     # A payment the pool cannot cover still stops the fight (#1731).
                     refusal = prepare_character_delta(
-                        character_data, updates, character_role, schema, character_name,
+                        character_data, waits, character_role, schema, character_name,
                         model_authored=True, reserved_ids=reserved_ids,
                     )[2].get("engine_refusal")
                     if refusal:
                         raise EngineRefusedChange(refusal)
+                    info("OPENING_HOLD: %s: %s is not paid before the fight; held for the cast: %s%s" % (
+                        character_name, held, json.dumps(waits),
+                        "; effect left out: %s" % ", ".join(str(item["effect"].get("name")) for item in early)
+                        if early else ""), category="character_updates")
                     updates = {}
+                    managed_effect_operation = None
 
             # Update debug data with parsed updates
             debug_data["parsed_updates"] = updates
@@ -3587,6 +3643,7 @@ Character Role: {character_role}
             is_valid = preparation_checks['schema_valid']
             error_msg = preparation_checks['error_message']
             last_engine_refusal = preparation_checks.get('engine_refusal') if not is_valid else None
+            last_refusal = preparation_checks.get('refusal')
             # print(f"[DEBUG] Schema validation completed. Valid: {is_valid}, Error: {error_msg}")
             
             # Update debug data with validation results
@@ -3604,7 +3661,7 @@ Character Role: {character_role}
                     # reinterpret the amount: a retry that sees the refusal
                     # clamps it to what the sheet holds (observed live). The
                     # DM decides what happens instead; nothing was written.
-                    raise EngineRefusedChange(last_engine_refusal)
+                    raise EngineRefusedChange(last_engine_refusal, last_refusal)
                 bounded_failure_count += 1
                 
                 # Add validation error feedback to the prompt for next attempt
@@ -3925,7 +3982,7 @@ Character Role: {character_role}
         time.sleep(1)
     
     if last_engine_refusal:
-        raise EngineRefusedChange(last_engine_refusal)
+        raise EngineRefusedChange(last_engine_refusal, last_refusal)
 
     # Log failure state
     if 'debug_data' in locals():

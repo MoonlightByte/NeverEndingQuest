@@ -4456,6 +4456,31 @@ def _wake_seated_sleepers(json_file_path, encounter_data, combat_state, path_man
     return encounter_data, combat_state
 
 
+def _wake_healed(json_file_path, encounter_data, path_manager):
+    """Free whoever was healed in this fight and still reads unconscious (a save
+    of an earlier version), on load and at each loop top. Returns the encounter
+    as it is on file then. A fault is logged and the fight goes on as it was."""
+    from core.combat import sleeper
+
+    try:
+        if encounter_data is None:
+            encounter_data = safe_json_load(json_file_path)
+        if not sleeper.healed_rows(encounter_data):
+            return encounter_data
+        paths, _sheets = _agentic_combat_context(encounter_data, path_manager, {})
+        woken = sleeper.wake_healed_rows(json_file_path, paths)
+        fresh = safe_json_load(json_file_path) if woken else None
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        raise
+    except Exception as exc:
+        error("FAILURE: the healed could not be woken now; the next loop top tries again",
+              exception=exc, category="combat_events")
+        return encounter_data
+    if woken:
+        info("Healed and conscious again: %s" % ", ".join(woken), category="combat_events")
+    return fresh if isinstance(fresh, dict) else encounter_data
+
+
 def _unseat_sleepers(json_file_path, encounter_data, invocation_claim):
     """#1900 S2: the wake failed. Drop every ``sleeperWake`` marker so no later
     wake adds a one-round effect mid-fight, save the encounter best-effort, and
@@ -4565,6 +4590,8 @@ def _run_combat_simulation(
            if combat_state["phase"] == "initializing" and is_resuming:
                combat_state["phase"] = "awaiting_actor"
            save_json_file(json_file_path, encounter_data)
+       encounter_data = _wake_healed(json_file_path, encounter_data, path_manager)
+       combat_state = ensure_combat_state(encounter_data)
        print(f"[COMBAT_MANAGER] Encounter loaded: {len(encounter_data.get('creatures', []))} creatures")
    except ReadOnlySaveStop:
        raise
@@ -5518,6 +5545,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            error(f"FAILURE: Failed to reload encounter file {json_file_path}", category="file_operations")
            return None, None
        sync_active_encounter()
+       _wake_healed(json_file_path, None, path_manager)
        
        # REFRESH CONVERSATION HISTORY WITH LATEST DATA
        debug("STATE_CHANGE: Refreshing conversation history with latest character data...", category="combat_events")

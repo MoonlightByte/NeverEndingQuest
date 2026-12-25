@@ -219,6 +219,8 @@ def _parse_generated_field_value(
                 stage.pop("completedScenes", None)  # author-only, never from T031
                 stage.pop("publicLead", None)
                 stage.pop("parts", None)
+                stage.pop("doneWhen", None)
+                stage.pop("tells", None)
     try:
         jsonschema.validate(value, schema_info)
     except jsonschema.ValidationError as exc:
@@ -1345,9 +1347,15 @@ def _retain_committed_puzzle_item_links(path, module, declaration, requests):
         declaration["puzzleRewardItems"] = links
 
 
-def _stage_typed_loot(path, module, sidecar, normalization, declaration, requests, pack_path):
+def item_pack(module):
+    """The empty list of things of a created module."""
     from hashlib import sha256
 
+    namespace = "creator_" + sha256(module.casefold().encode("utf-8")).hexdigest()[:24]
+    return {"format": "neq-module-items", "version": 1, "namespace": namespace, "items": []}
+
+
+def _stage_typed_loot(path, module, sidecar, normalization, declaration, requests, pack_path):
     from core.nql import item_catalog
     from core.validation.module_hazards import DECLARATION
     from core.validation.module_items import accepted_items, item_keys, pack_namespaces
@@ -1357,8 +1365,8 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     if not batches:
         _puzzle_item_links(module, declaration, requests, lambda *_: False)
         return False
-    namespace = "creator_" + sha256(module.casefold().encode("utf-8")).hexdigest()[:24]
-    pack = {"format": "neq-module-items", "version": 1, "namespace": namespace, "items": []}
+    pack = item_pack(module)
+    namespace = pack["namespace"]
     if namespace in pack_namespaces(Path("modules"), except_directory=path):
         for area_id, _ in batches:
             _loot_advisory(area_id, "namespace_collision", namespace)
@@ -1693,14 +1701,16 @@ class CreatorCasting:
             self.selected, self.status = _creator_answer(answer, self.positions)
 
     def _variant(self, path, module, base, normalization):
-        from utils import quest_record, roster_conversion as roster
+        from utils import quest_parts, quest_record, roster_conversion as roster
 
         final = _creator_roster(path)
         by_location = {loc["locationId"]: loc for locations in final.values() for loc in locations}
         plot = json.loads((Path(path) / "module_plot.json").read_bytes())
+        endings = [block for _, block in quest_record._typed_blocks(plot, module)]
+        endings += [quest_parts.ways(part) for own in quest_parts.declared(plot).values() for part in own.values()]
         referenced = {
             f"occ:{module}/{row['locationId']}/{row['occupant']}"
-            for _, block in quest_record._typed_blocks(plot, module) for row in block.get("resolved") or []
+            for block in endings for row in block.get("resolved") or []
         }
         game = roster.Game(path, [module], paths={module: path}, tracker={}, declarations={module: base})
         if set(game.masters[module]) != set(by_location):

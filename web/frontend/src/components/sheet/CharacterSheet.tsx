@@ -22,6 +22,7 @@ import {
   capitalize,
   capitalizeWords,
   currencyOf,
+  damageText,
   formatModifier,
   hpPercent,
   hpTone,
@@ -169,7 +170,7 @@ export function CharacterSheet({ expanded = false, hideIdentity = false }: { exp
   const hpColor = tone === 'low' ? '#e74c3c' : tone === 'medium' ? '#e67e22' : 'var(--accent)'
   const currency = currencyOf(stats)
   const attacks = arr(stats['attacksAndSpellcasting']).map(rec).filter((item): item is Record<string, unknown> => item !== null).map((weapon) => {
-    const damage = str(weapon['damage']) || `${str(weapon['damageDice'], '1d4')}+${num(weapon['damageBonus'])}`
+    const damage = str(weapon['damage']) || damageText(weapon)
     return { name: str(weapon['name'], 'Unknown weapon'), suffix: ` (${damage})`, detail: str(weapon['description']) }
   })
   const ammunition = arr(stats['ammunition']).map(rec).filter((item): item is Record<string, unknown> => item !== null).map((ammo) => ({ name: str(ammo['name'], 'Unknown'), suffix: `×${num(ammo['quantity'])}` }))

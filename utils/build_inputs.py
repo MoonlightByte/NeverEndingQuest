@@ -4,12 +4,12 @@
 """What a module build is built on, taken once when it starts (#2018).
 
 A build reads the provider, the story-first arm, the names of characters in
-other modules and, on Local/Custom, the endpoint's URL and model through the
-readers below. Inside a build they return the values taken at its start, so
-a setting changed while the build runs applies to the next build; outside a
-build they return the live value, as before. A credential stays paired with
-the endpoint it was configured for: the Local/Custom key is taken with its
-URL and model, held in memory only.
+other modules, the party's level and, on Local/Custom, the endpoint's URL and
+model through the readers below. Inside a build they return the values taken
+at its start, so a setting changed while the build runs applies to the next
+build; outside a build they return the live value, as before. A credential
+stays paired with the endpoint it was configured for: the Local/Custom key
+is taken with its URL and model, held in memory only.
 
 Not frozen, on purpose: the build's own output folder (read live by
 get_party_members), the game files the stitcher and publication read
@@ -31,6 +31,7 @@ class BuildInputs:
     provider: str
     story_first: bool
     party_names: tuple
+    party_level: int = 1
     local_base_url: str = None
     local_model: str = None
     # In memory only: never in a repr, log, record or message.
@@ -66,6 +67,14 @@ def _live_story_first():
     return story_first_enabled()
 
 
+def _live_party_level():
+    """The level that fights use; 1 without a party."""
+    from core.generators.combat_builder import _get_party_level
+
+    level = _get_party_level()
+    return min(max(level, 1), 20) if type(level) is int else 1
+
+
 def take_build_inputs():
     import model_config
 
@@ -79,6 +88,7 @@ def take_build_inputs():
         provider=provider,
         story_first=_live_story_first(),
         party_names=tuple(other_module_character_names()),
+        party_level=_live_party_level(),
         local_base_url=base_url,
         local_model=model,
         local_api_key=api_key,
@@ -123,6 +133,22 @@ def build_party_names():
     if inputs is not None:
         return list(inputs.party_names)
     return other_module_character_names()
+
+
+def build_levels():
+    """(lowest, highest) level of an adventure for which nobody names a level: it
+    starts at the party's own. One above would meet the game's own warning that
+    the place is beyond them."""
+    inputs = _current.get()
+    level = inputs.party_level if inputs is not None else _live_party_level()
+    return level, min(level + 2, 20)
+
+
+def build_levels_line():
+    """What a page with a field for the wish says about the level."""
+    low, high = build_levels()
+    made_for = f"levels {low} to {high}" if low < high else f"level {low}"
+    return f"This adventure will be made for {made_for}. If you want another level, name it in the text above."
 
 
 def request_local_endpoint():

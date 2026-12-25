@@ -10,6 +10,8 @@ vi.mock('../../modes/useUiMode', () => ({ useUiMode: () => ({ mode: uiModeMock.m
 
 import { emitC } from '../../services/socket'
 import { HeaderBar } from './HeaderBar'
+import { PlayAllowanceBars } from './PlayAllowanceBars'
+import { useAllowance } from '../../stores/allowance'
 
 const initialSession = useSession.getState()
 const initialWorld = useWorld.getState()
@@ -26,6 +28,25 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+describe('the free-play bars (#2577)', () => {
+  it.each([
+    [0.79, 30, 'plenty', 'Today: about 30 minutes of play left'],
+    [0.8, 12.4, 'low', 'Today: about 12 minutes of play left'],
+    [0.949, 1, 'low', 'Today: about 1 minute of play left'],
+    [0.96, 0, 'last', 'Today: less than a minute of play left'],
+    [0.96, null, 'last', 'Today: 96% of your free play used'],
+    [1, 0, 'last', 'Today: 100% of your free play used'],
+  ])('at %s of the day with %s minutes left', (used_fraction, minutes_left_estimate, level, words) => {
+    const week = { used_fraction: 0.2, minutes_left_estimate: 90, resets_at: null }
+    useAllowance.setState({ value: { limited: true, state: 'ok', day: { used_fraction, minutes_left_estimate, resets_at: null }, week } as never })
+    render(<PlayAllowanceBars />)
+    const bar = screen.getByRole('progressbar', { name: words })
+    expect(bar.parentElement?.dataset.level).toBe(level)
+    expect(screen.getByRole('progressbar', { name: 'This week: about 90 minutes of play left' }).parentElement?.dataset.level).toBe('plenty')
+    useAllowance.getState().clear()
+  })
+})
 
 describe('startup parity', () => {
   it('uses the announced caption without changing the reset action', () => {
@@ -99,6 +120,15 @@ describe('startup parity', () => {
     expect(screen.queryByText('Unknown (Unknown)')).toBeNull()
     expect(screen.queryByText('Time Unknown')).toBeNull()
     expect(screen.getByText('Getting your adventure ready…')).toBeTruthy()
+  })
+
+  it('shows no invented place while a new game stands nowhere yet', () => {
+    useWorld.setState({ location: { currentLocation: '', currentArea: '', currentLocationId: '', currentAreaId: '', time: '', day: '', month: '', year: '' } as never })
+    render(<HeaderBar />)
+
+    expect(screen.getByText('Location Unknown')).toBeTruthy()
+    expect(screen.queryByText('()')).toBeNull()
+    expect(screen.queryByText('Time Unknown')).toBeNull()
   })
 
   it('shows the legacy terminal location fallback after hydration fails', () => {

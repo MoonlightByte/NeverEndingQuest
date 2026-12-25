@@ -153,7 +153,7 @@ def update_character_with_effects(
                 post_combat=post_combat,
                 opening_hold=opening_hold,
             )
-    if success and classifier.cast:
+    if success and classifier.cast and not (opening_hold or {}).get("held"):
         from core.managers.concentration_runtime import record_cast
 
         record_cast(*classifier.cast)

@@ -1925,8 +1925,9 @@ def _wait_for_opening_scene():
     waited on too, and pumps the welcome on the input poll's own 0.5 s cadence,
     so the kickoff lease keeps being renewed. The wait is bounded by the
     worker's own generation kill; a Load unwinds out of the pump as at the
-    input poll.
+    input poll. Returns the opening it saw settle, or None.
     """
+    settled = None
     while True:
         lifecycle = _welcome_lifecycle
         if (
@@ -1934,7 +1935,8 @@ def _wait_for_opening_scene():
             or lifecycle.kind != "opening_scene"
             or lifecycle.is_terminal()
         ):
-            return
+            return settled
+        settled = lifecycle
         lifecycle.player_waiting = True
         service_welcome_lifecycle()
         if lifecycle.is_terminal():
@@ -1943,6 +1945,33 @@ def _wait_for_opening_scene():
             time.sleep(0.5)  # a handback retry (lock contention), at the poll's cadence
         else:
             lifecycle.provider_complete.wait(0.5)
+
+
+def _opening_before_player_turn(history, main_rulebook):
+    """#2577: a new game's opening scene comes before the player's first turn,
+    also when it failed earlier: then it is asked for again here, once per line.
+    False when the provider could not be reached for it: the notice is shown,
+    the line goes back unplayed (a turn now would only wait for the same
+    provider a second time), and the next line asks for the opening again."""
+    from utils.narration_prompt import is_opening_scene
+
+    if not opening_scene_pending():
+        # A terminal (no queue) keeps its one synchronous kickoff.
+        if not hasattr(sys.stdin, "queue") or not is_opening_scene(history):
+            return True
+        if hasattr(sys.stdin, "player_queued"):
+            sys.stdin.player_queued = True  # as for a line sent during the opening
+        party_tracker_data = load_json_file("party_tracker.json")
+        # The kickoff lease refuses an opening that was already told.
+        _spawn_welcome_worker(
+            history, None, party_tracker_data,
+            get_location_data_from_party_tracker(party_tracker_data),
+            recovery=True, main_rulebook=main_rulebook,
+        )
+    settled = _wait_for_opening_scene()
+    return not (settled is not None and settled.disposition == "FAILED"
+                and settled.review_failure_status == "provider_error"
+                and settled.refusal_class is not None)
 
 
 def finalize_welcome_before_player_turn():
@@ -3379,22 +3408,11 @@ def _transition_trip_minutes(checkpoint):
     return None
 
 
-def _transition_clock_text(tick):
-    from core.effects import clock as calendar
-
-    try:
-        fields = calendar.calendar_from_scalar(tick)
-    except calendar.GameTimeError:
-        return None
-    return "%s on day %s of %s, %s" % (
-        str(fields["time"])[:5], fields["day"], fields["month"], fields["year"],
-    )
-
-
 def _transition_previous_visit(checkpoint, party):
     """The party's last time at the destination before this trip, from the
-    engine journal's typed entries at that place (J2), or None when the
-    journal holds none (a first visit, or a save from before J2)."""
+    engine journal's typed entries at that place (J2): the minutes since the
+    party left it (None when unknown), or no dict at all when the journal
+    holds none (a first visit, or a save from before J2)."""
     from core.nql import journal
     from core.nql.game_clock import tracker_seconds
     from utils import travel_map
@@ -3415,23 +3433,34 @@ def _transition_previous_visit(checkpoint, party):
     ]
     if not entries:
         return None
-    visit = {}
-    arrived = [entry for entry in entries if entry.get("kind") == "arrival"]
-    left = [entry for entry in entries if entry.get("kind") == "departure"]
-    if arrived:
-        visit["lastArrivedAt"] = _transition_clock_text(arrived[-1]["tick"])
+    minutes = None
+    # Only when the newest entry is a departure: after a later arrival the party's leaving was never recorded.
+    left = entries[-1:] if entries[-1].get("kind") == "departure" else []
     if left:
-        visit["lastLeftAt"] = _transition_clock_text(left[-1]["tick"])
         now = _transition_trip_arrival_tick(checkpoint)
         if now is None:
             now = tracker_seconds(party)
         if now is not None and now >= left[-1]["tick"]:
-            elapsed_minutes = (now - left[-1]["tick"]) // 60
-            days, remaining_minutes = divmod(elapsed_minutes, 24 * 60)
-            hours, minutes = divmod(remaining_minutes, 60)
-            visit["minutesSinceLeaving"] = elapsed_minutes
-            visit["elapsedSinceLeaving"] = {"days": days, "hours": hours, "minutes": minutes}
-    return {key: value for key, value in visit.items() if value is not None} or None
+            minutes = (now - left[-1]["tick"]) // 60
+    return {"minutesSinceLeaving": minutes}
+
+
+def _transition_last_there(visit, place):
+    """How long ago the party was last at the destination, as one plain line for T013.
+    Told from one day on. Below that, and as a typed fact beside tripMinutes, it was
+    told as the length of the walk (every third text that named it)."""
+    minutes = visit["minutesSinceLeaving"] if visit else None
+    if minutes is None or minutes < 24 * 60:
+        return ""
+    ago = " and ".join(
+        "%d %s%s" % (count, unit, "" if count == 1 else "s")
+        for count, unit in ((minutes // (24 * 60), "day"), (minutes % (24 * 60) // 60, "hour")) if count
+    )
+    return (
+        "\nBefore this trip, the player was last at %s %s ago. This is not how long the "
+        "journey took, and not the time since the player left the origin. Say it once, as "
+        "how long ago the player was last there." % (place, ago)
+    )
 
 
 def _too_hard_arrival_line(checkpoint, party):
@@ -3652,7 +3681,7 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
         facts["tripMinutes"] = minutes
     visit = _transition_previous_visit(checkpoint, party)
     if visit:
-        facts["previousVisit"] = visit
+        facts["previousVisit"] = True
     arrival_time = _transition_trip_arrival_time(checkpoint) or _transition_arrival_time(party)
     if arrival_time:
         facts["arrivalTime"] = arrival_time
@@ -3686,8 +3715,9 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
         "so never write 'the party' or 'we'. When "
         "previousVisit is supplied, or the destination has an "
         "adventureSummary, this is a return: frame it as going back, and say "
-        "that anything has changed only from the supplied facts, such as the "
-        "time since the player left. Otherwise it is a first arrival. Treat "
+        "that anything has changed only from the supplied facts"
+        + ("" if visit else ", such as the time since the player left")
+        + ". Otherwise it is a first arrival. Treat "
         "adventureSummary as already disclosed history from earlier visits: "
         "use it for continuity, but do not replay it as a new current event."
         "\n\nTRIP FACTS:\n"
@@ -3704,6 +3734,7 @@ def _transition_departure_prompt(checkpoint, party, down_rules=None, stayed=None
             "move and stay at the origin: as the player leaves, say once that "
             "they stay behind; they are not travellers."
         )
+    prompt += _transition_last_there(visit, facts["destination"]["name"])
     if down_rules:
         prompt += "\n\n" + down_rules
     return prompt + _transition_narration_action_context(checkpoint)
@@ -3791,6 +3822,9 @@ def _transition_arrival_facts(party, checkpoint=None):
 def _run_transition_chain(checkpoint, party, history):
     """One travel turn's three narration layers from the committed checkpoint
     and the party after the move. Only T064 receives the saved player line."""
+    from core.nql.posted_return import come_to_deeds
+
+    come_to_deeds(checkpoint, party)
     narration = checkpoint.get("narration") or {}
     # #1637: while a party member is down, every layer gets the down-scene rules.
     down_rules = _transition_down_rules(party)
@@ -4665,9 +4699,11 @@ def _offer_lost_words(text):
     """#1960 (OWNER D-1960-1): give back the words of a player turn the game
     could not carry out, exactly as the game received them, by #882's route.
     A frontend (web, headless) gets an input_suggestion: the web composer takes
-    it into an empty draft only, it is never cached (a reload never replays it)
-    and never sent by itself. A terminal has no box: one printed line, and the
-    caller holds the words for the next read only. True when held."""
+    it into an empty draft only and never sends it by itself. The server never
+    caches it; the page's own tab keeps it over a reload until it is sent or
+    cleared, or until a Load, a Reset or a new game (#2577). A terminal has no
+    box: one printed line, and the caller holds the words for the next read
+    only. True when held."""
     from web.shared_state import emit_player_output, has_player_output_sink
 
     if not has_player_output_sink():
@@ -5722,18 +5758,18 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     from core.nql import event_xp
 
     # Pre-validate JSON structure
-    movement, settled_first, unpaid = None, False, False
+    movement, settled_first, tidied = None, False, False
     if event_origin is None and any(word in str(primary_response) for word in ('"resolveOccupant"', '"standDown"')):
         event_origin = event_xp.freeze(party_tracker_data)
 
     def project_move(actions, *, repaired):
-        nonlocal movement, settled_first, unpaid
+        nonlocal movement, settled_first, tidied
         before = list(actions)
-        # Someone who is no threat and leaves in peace just leaves, before
-        # anything below asks what is a settlement.
+        # Someone who is no threat and leaves in peace just leaves, and whoever
+        # runs just runs, before anything below asks what is a settlement.
         # What the record already holds is not entered again.
         actions[:] = event_xp.without_repeats(event_xp.plain_departures(actions, event_origin), event_origin)
-        unpaid = actions != before
+        tidied = actions != before
         # Who is settled here is settled before the party leaves, wherever
         # the reply lists it; the rest is the move as any other.
         settled = event_xp.departure_settlements(
@@ -5768,7 +5804,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         return (False, f"JSON structure error: {structure_message}. Response must be valid JSON with 'narration' and 'actions' fields.")
     
     # Reconciliation is not a JSON repair. Review only the retained turn.
-    if movement or settled_first or unpaid:
+    if movement or settled_first or tidied:
         primary_response = fixed_response
 
     # Use fixed response if structure was auto-corrected
@@ -5815,7 +5851,7 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
         "original_response": primary_response,
         "fixed_response": fixed_response,
         "structure_message": structure_message,
-        "unpaid": unpaid,
+        "tidied": tidied,
     }
 
 
@@ -7502,8 +7538,9 @@ def _module_join_refusal_line(refusal):
     )
 
 
-def _show_module_refusals(refusals):
-    """Remember delivered check notices per installed adventure in this game root."""
+def _show_module_refusals(refusals, playing=""):
+    """Remember delivered check notices per installed adventure in this game root.
+    A check without a verdict only keeps the way in shut: no line for the one being played."""
     from utils.player_notice import MODULE_CHECK_NOTICES, remember_module_notices
 
     changed = False
@@ -7512,6 +7549,8 @@ def _show_module_refusals(refusals):
         module = refusal.get("module")
         if refusal.get("cause") != "check_unavailable" or not isinstance(module, str) or not module:
             show_player_notice(_module_not_joined_line(refusal))
+            continue
+        if module == playing:
             continue
         if delivered is None:
             record = (safe_read_json(MODULE_CHECK_NOTICES, quiet=True)
@@ -7541,8 +7580,8 @@ def _module_not_joined_line(refusal):
         )
     if cause == "check_unavailable":
         return (
-            "We couldn\u2019t check %s. You can keep playing. We\u2019ll try again next time you start."
-            % _module_label(refusal.get("module"))
+            "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start."
+            % _module_display_title(refusal.get("module"))
         )
     if cause == "unproven":
         # Publication was indeterminate (issue #608): the files could not be
@@ -8369,7 +8408,9 @@ def process_ai_response(
     detached_context=None,
     turn_roster=None,
     main_rulebook=None,
+    sent_back=False,
 ):
+    """Apply a reviewed reply. `sent_back`: it answers a refusal of this same player line."""
     global needs_conversation_history_update
     from contextlib import ExitStack
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -9201,6 +9242,8 @@ def process_ai_response(
                             party_tracker_data
                         )
                         if result_status == "needs_response":
+                            if sent_back:
+                                return _refused_again(action, result)
                             followup_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                                 followup_history
                             )
@@ -9220,6 +9263,7 @@ def process_ai_response(
                             detached_context=detached_context,
                             turn_roster=turn_roster,
                             main_rulebook=main_rulebook,
+                            sent_back=result_status == "needs_response",
                         )
                     # Check if we need to generate a DM response (e.g., after module creation)
                     if result.get("needs_dm_response"):
@@ -9312,6 +9356,17 @@ def process_ai_response(
         narration = parsed_response.get("narration", "")
         sanitized_narration = sanitize_text(narration)
         narration_shown = False
+        untold = False
+
+        def tell():
+            nonlocal narration_shown, untold
+            untold = False
+            display_dm_narration(sanitized_narration)
+            narration_shown = bool(str(sanitized_narration or "").strip())
+            if narration_shown:
+                from core.managers.check_damage import acknowledge_publication
+                acknowledge_publication()
+
         # A reply whose only action is createNewModule narrates a module that
         # does not exist yet, so its narration is held, as a transition holds
         # its departure narration (#182). #2021 J1b-2: the build's result
@@ -9342,12 +9397,12 @@ def process_ai_response(
             held_reply = dict(parsed_response, actions=playable_actions)
             held_reply["narration"] = ""
             response = json.dumps(held_reply)
+        elif sent_back and playable_actions:
+            # The answer to a refusal is told once its actions have run: refused
+            # again, it would be the second account of something that never was.
+            untold = True
         else:
-            display_dm_narration(sanitized_narration)
-            narration_shown = bool(str(sanitized_narration or "").strip())
-            if narration_shown:
-                from core.managers.check_damage import acknowledge_publication
-                acknowledge_publication()
+            tell()
 
         actions_processed = False
         
@@ -9431,6 +9486,7 @@ def process_ai_response(
 
         mark_reply_accepted()
         removed_helpers = []
+        booked = False  # a step of this reply changed a sheet or a record; the clock alone does not count
         if party_helpers.tagged(party_tracker_data.get("partyNPCs")):
             result = run_outside_response_fence(party_helpers.release, party_tracker_data)
             removed_helpers.extend(result.removed)
@@ -9476,11 +9532,7 @@ def process_ai_response(
                     response = held_event_reply(action_index + 1)
                 else:
                     response = party_helpers.without_helper_action(unheld_response)
-                    display_dm_narration(sanitized_narration)
-                    narration_shown = bool(str(sanitized_narration or "").strip())
-                    if narration_shown:
-                        from core.managers.check_damage import acknowledge_publication
-                        acknowledge_publication()
+                    tell()
                 finish_taken(prepared)
                 continue
             # Snapshot the history length BEFORE the handler runs: needs_response
@@ -9519,6 +9571,7 @@ def process_ai_response(
                         if encounter_payments and action_index == encounter_payments["encounter_index"]
                         else None
                     ),
+                    opening_hold=action_handler.declared_use_hold(encounter_payments, action_index, party_tracker_data),
                 )
             except (LiveProviderSuperseded, InvocationSupersededError):
                 return {
@@ -9526,6 +9579,8 @@ def process_ai_response(
                     "retryable": False,
                 }
             except ResponseFenceBusy as busy:
+                if untold:
+                    tell()
                 # S8 class 4 (H5): the reply's last action finished and
                 # nothing after it needs the fence, so the turn ends as a
                 # finished one, with no failure line.
@@ -9568,6 +9623,10 @@ def process_ai_response(
             if _is_restore_request(result):
                 return result
             status = result.get("status") if isinstance(result, dict) else None
+            if untold and status != "restart" and status != "needs_response" and (
+                    status != "continue" or result.get("needs_dm_response")
+                    or (result.get("response_data") or {}).get("pending_archive")):
+                tell()  # what follows ends this reply, or tells more
             if isinstance(result, dict):
                 response_data = result.get("response_data") or {}
                 removed_helpers.extend(response_data.get("removed_helpers", ()))
@@ -9768,6 +9827,10 @@ def process_ai_response(
                     # turn makes strict-alternation local templates (Gemma via
                     # LM Studio) emit an immediate empty end-of-turn, killing
                     # the follow-up T067 call (issue #168 class).
+                    if untold and booked:
+                        tell()  # only these words tell of what an earlier step did
+                    if untold:  # stored without the words nobody read, as every held reply is
+                        response = json.dumps(dict(json.loads(response), narration=""))
                     current_response = {"role": "assistant", "content": response}
                     insert_at = min(pre_action_len, len(conversation_history))
                     conversation_history.insert(insert_at, current_response)
@@ -9782,24 +9845,9 @@ def process_ai_response(
                         note["content"] += _SHOWN_NARRATION_FACT
                     save_conversation_history(conversation_history)
 
-                    # #2394 D2/D3 (fail fast): a second take or give the engine refused
-                    # in this turn ends the turn; no further follow-up is asked for. The
-                    # line is the refusal's approved one (D2), else today's fail-forward
-                    # line, the one a follow-up's review exhaustion shows (D3). The
-                    # refusal note stays in the history.
-                    if isinstance(action, dict) and action.get("action") in (
-                        action_handler.ACTION_ACQUIRE_ITEM, action_handler.ACTION_TRANSFER_ITEM,
-                    ) and action_handler.TurnRefusal.repeats(action_handler.turn_key(invocation_claim)):
-                        warning("A take or give was refused twice in one turn; the turn ends.",
-                                category="ai_validation")
-                        repeated_line = action_handler.TurnRefusal.repeated_line(
-                            action_handler.turn_key(invocation_claim)
-                        )
-                        if repeated_line:
-                            return {"status": "review_exhausted", "player_message": repeated_line,
-                                    "refusal_line": repeated_line, "refusal_stop": True}
-                        return {"status": "review_exhausted", "player_message": _dm_fail_forward_line(),
-                                "generic_rejection": True, "refusal_stop": True}
+                    # The refusal note stays in the history.
+                    if sent_back:
+                        return _refused_again(action, result)
 
                     # Now reload and get the new AI response
                     conversation_history = load_json_file("modules/conversation_history/conversation_history.json") or []
@@ -9828,12 +9876,15 @@ def process_ai_response(
                         ),
                         turn_roster=turn_roster,
                         main_rulebook=main_rulebook,
+                        sent_back=True,
                     )
-                if result.get("needs_update"): needs_conversation_history_update = True
+                if result.get("needs_update"): needs_conversation_history_update = booked = True
             elif result == "exit": return "exit"
-            elif isinstance(result, bool) and result: needs_conversation_history_update = True
+            elif isinstance(result, bool) and result: needs_conversation_history_update = booked = True
             if has_settlement and remaining_settlements:
                 response = held_event_reply(action_index + 1)
+        if untold:
+            tell()
 
         if actions_processed:
             party_tracker_data = load_json_file("party_tracker.json")
@@ -12650,6 +12701,10 @@ def _main_game_loop(startup_authority, turn_authority):
 
     finish_interrupted_checks()
 
+    from core.combat.sleeper import wake_party_after_fight
+
+    wake_party_after_fight()
+
     # A Load in the terminal starts this loop anew in the same process.
     from utils.quest_leads import forget_steps_done
 
@@ -13151,7 +13206,8 @@ def _main_game_loop(startup_authority, turn_authority):
                 _queue_library_notice(_module_joined_line(imported))
             for refusal in refresh_result.get("import_required", []):
                 show_player_notice(_module_join_refusal_line(refusal))
-            _show_module_refusals(refresh_result.get("not_joined", []))
+            _show_module_refusals(refresh_result.get("not_joined", []),
+                                  str(party_tracker_data.get("module") or "").replace(" ", "_"))
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as refresh_exc:
@@ -13553,6 +13609,10 @@ def _main_game_loop(startup_authority, turn_authority):
         else:
             print("[DEBUG] About to show basic input prompt")
             input_prompt = "User: "
+        # #2577: while the player reads, a new adventure learns how its places look later.
+        from core.generators import finished_places
+
+        _optional_turn_note("Finished places", lambda: finished_places.start(party_tracker_data.get("module")))
         user_input_text = _read_ordinary_game_line(
             input, input_prompt, companion_advancement, conversation_history
         )
@@ -13604,6 +13664,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # input is processed, so two assistant turns can never interleave.
         # #2306: this turn's memory lock tries share one 5 s budget.
         memory_wait_budget.begin_turn()
+        if not _opening_before_player_turn(conversation_history, main_rulebook):
+            held_offer = user_input_text if _offer_lost_words(user_input_text) else None
+            continue
         conversation_history = _settle_before_player_turn(conversation_history, companion_advancement)
 
         party_tracker_data = load_json_file("party_tracker.json")
@@ -14665,7 +14728,7 @@ def _review_fresh_membership_candidate(
         actions = json.loads(record["candidate"]).get("actions", [])
         requires_origin = any(event_xp.needs_origin(action) for action in actions)
         origin = event_xp.freeze(party) if requires_origin else None
-        require_full_review = record["unpaid"] or bool(event_xp.problem(actions, None)) or any(
+        require_full_review = record["tidied"] or bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
         )
     if not require_full_review and normalized and not membership_proposals(
@@ -14694,11 +14757,28 @@ def _review_fresh_membership_candidate(
     )
 
 
+def _refused_again(action, result):
+    """One player line asks the storyteller again once. What the engine refuses
+    after that ends the turn (#2394 D2/D3, for every refusal): what was booked
+    stays, and one line says what was not, from the refused action and the
+    engine's typed refusal, never from the reply's words."""
+    from core.managers import refusal_lines
+
+    refusal = (result.get("response_data") or {}).get("refusal")
+    warning("%s was refused, and again in the answer to a refusal; the turn ends."
+            % action.get("action"), category="ai_validation")
+    line = refusal_lines.player_line(refusal)
+    if line:
+        return {"status": "review_exhausted", "player_message": line, "refusal_line": line, "refusal_stop": True}
+    return {"status": "review_exhausted", "generic_rejection": True, "refusal_stop": True,
+            "player_message": "%s %s" % (refusal_lines.not_done(action.get("action"), refusal), _KEEP_PLAYING)}
+
+
 def _process_fresh_dm_response(
     response, party_tracker_data, location_data, conversation_history, *,
     invocation_claim=None, player_input=None, detached_context=None,
     authority_check=None, require_full_review=False, turn_roster=None, main_rulebook=None,
-    resume_request: bool = False,
+    resume_request: bool = False, sent_back=False,
 ):
     """Internal handoff after its producer releases the response fence.
 
@@ -14735,6 +14815,7 @@ def _process_fresh_dm_response(
         detached_context=detached_context,
         turn_roster=turn_roster,
         main_rulebook=main_rulebook,
+        sent_back=sent_back,
     )
 
 
@@ -14953,7 +15034,7 @@ def _show_turn_review_failure(status, line, *, no_verdict, replayable, generic_r
 
 def _show_committed_followup_failure(result):
     if result.get("status") == "review_exhausted" and result.get("generic_rejection"):
-        show_player_notice(_KEEP_PLAYING)
+        show_player_notice(result["player_message"] if result.get("refusal_stop") else _KEEP_PLAYING)
     else:
         _show_followup_failure(_followup_failure_message(result), result)
 

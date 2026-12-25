@@ -7004,7 +7004,7 @@
                 html += '<div class="stat-group"><h4>Weapons & Attacks</h4><div class="stat-group-content">';
                 data.attacksAndSpellcasting.forEach(weapon => { 
                     const description = (weapon.description || 'No description available.');
-                    const damageString = weapon.damage || `${weapon.damageDice}+${weapon.damageBonus}`;
+                    const damageString = weapon.damage || (weapon.damageDice === 'flat' ? `${Math.max(0, weapon.damageBonus || 0)}` : `${weapon.damageDice}${weapon.damageBonus > 0 ? '+' : ''}${weapon.damageBonus || ''}`);
                     html += `<div class="feature-item" data-tooltip-title="${escapeLegacyHtml(weapon.name)}" data-tooltip-content="${escapeLegacyHtml(description)}">
                                 <span class="feature-name" style="color: #4CAF50;">${escapeLegacyHtml(weapon.name)} (${escapeLegacyHtml(damageString)})</span>
                              </div>`; 
@@ -7031,9 +7031,10 @@
             if (data.savingThrows && data.savingThrows.length > 0) {
                 html += '<div class="stat-group saving-throws-group" style="margin-top: 3px;"><h4>Saving Throws</h4><div class="stat-group-content">';
                 ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].forEach(save => {
-                    const isProficient = data.savingThrows.includes(save);
+                    const isProficient = data.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                     const abilityMod = data.abilities ? Math.floor((data.abilities[save.toLowerCase()] - 10) / 2) : 0;
-                    const bonus = isProficient ? abilityMod + (data.proficiencyBonus || 2) : abilityMod;
+                    const total = data.savingThrowBonuses?.[save.toLowerCase()];  // the engine's, the one the dice add
+                    const bonus = Number.isFinite(total) ? total : isProficient ? abilityMod + (data.proficiencyBonus || 2) : abilityMod;
                     html += `<div class="save-item"><span class="save-name">${escapeLegacyHtml(save)} ${escapeLegacyHtml(isProficient ? '●' : '○')}</span><span class="save-value">${escapeLegacyHtml(bonus >= 0 ? '+' : '')}${escapeLegacyHtml(bonus)}</span></div>`;
                 });
                 html += '</div></div>';
@@ -7243,9 +7244,10 @@
                 
                 if (npc.savingThrows && npc.savingThrows.length > 0) {
                     const savesData = ['Strength', 'Dexterity', 'Constitution', 'Intelligence', 'Wisdom', 'Charisma'].map(save => {
-                        const isProficient = npc.savingThrows.includes(save);
+                        const isProficient = npc.savingThrows.some(name => String(name).trim().toLowerCase() === save.toLowerCase());
                         const abilityMod = npc.abilities ? Math.floor((npc.abilities[save.toLowerCase()] - 10) / 2) : 0;
-                        const bonus = isProficient ? abilityMod + (npc.proficiencyBonus || 3) : abilityMod;
+                        const total = npc.savingThrowBonuses?.[save.toLowerCase()];
+                        const bonus = Number.isFinite(total) ? total : isProficient ? abilityMod + (npc.proficiencyBonus || 3) : abilityMod;
                         return { name: save, proficient: isProficient, bonus: bonus >= 0 ? `+${bonus}` : `${bonus}` };
                     });
                     html += `<button class="npc-detail-button" onclick="showNPCSaves(${legacyJsonAttribute(npc.name)}, ${legacyJsonAttribute(savesData)})">Saving Throw</button>`;
@@ -7318,6 +7320,11 @@
             }
             if (startupAttaching && !data.currentLocationId) {
                 locationName.textContent = 'Getting your adventure ready…';
+                locationDetails.textContent = '';
+                return;
+            }
+            if (!data.currentLocation) {
+                locationName.textContent = 'Location Unknown';
                 locationDetails.textContent = '';
                 return;
             }

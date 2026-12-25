@@ -32,6 +32,7 @@ from core.combat.bonus_actions import (
     bonus_cast,
     hit_spell_bonus,
     hit_spell_can_follow,
+    hit_spell_line,
     hit_spell_rider,
     item_bonus_owner,
     second_wind_pool,
@@ -1425,6 +1426,13 @@ def _authoritative_requested_die(request):
     return str(request.get("die") or "").strip().lower().split("+", 1)[0].strip() or None
 
 
+_OFFERED_ACTION_NOTE = (
+    "Note: when the original player action only accepts the suggestion "
+    '(such as "send it" or "go ahead"), rule the suggestion. When it says anything else, '
+    "rule what it says alone and leave the suggestion out."
+)
+
+
 def _composed_player_input(pending, fallback):
     """Render the complete retained action/clarification chain for T096."""
     exchanges = pending.get("playerExchanges") if isinstance(pending, dict) else None
@@ -1446,16 +1454,18 @@ def _composed_player_input(pending, fallback):
         if player_text:
             if not lines:
                 label = "Original player action"
-                # #2147: the declared action the game offered back, when the
-                # player answered the offer with typed words (claim_turn).
-                offered_text = str(exchange.get("offeredAction") or "").strip()
-                if offered_text:
-                    lines.append("Declared action offered back to the player: %s" % offered_text)
             elif not live_seen:
                 label = "Player action"
             else:
                 label = "Player follow-up"
             lines.append("%s: %s" % (label, player_text))
+            # #2147: the declared action the game offered back, when the
+            # player answered the offer with typed words (claim_turn). It
+            # stands behind those words, so it never speaks against them.
+            offered_text = str(exchange.get("offeredAction") or "").strip()
+            if offered_text:
+                lines += ["Suggestion the game had shown the player before that: %s" % offered_text,
+                          _OFFERED_ACTION_NOTE]
         if exchange.get("rolledBy") == "game" and isinstance(exchange.get("rolledFaces"), list):
             # #1118: the game's roll is a record beside the player's own words.
             asked = exchanges[index - 1] if index and isinstance(exchanges[index - 1], dict) else {}
@@ -4024,6 +4034,11 @@ def _finish_weapon_roll(encounter, characters, record, entry, phase):
         if not isinstance(record.get("spell"), dict):
             record["greatWeapon"] = player_great_weapon(encounter, characters, record, entry)
         _weapon_attack_prompt(record, entry)
+        line = hit_spell_line(encounter, characters, record)
+        if line:
+            # For the player's eyes only: the card and the ask the models read stay as they are.
+            record["cardShown"] = "%s. %s" % (record["cardShown"].rstrip("."), line)
+            record["hitSpellTold"] = True
         return True
     record["ready"] = True
     for key in ("prompt", "dice", "lead", "card", "cardShown", "cardId"):
@@ -5349,11 +5364,13 @@ def execute_agentic_turn(
                 # Item 3: the player's plain melee swing. Code asks for the
                 # d20 now; the dice, not another model pass, finish the window.
                 record, _entry = takeover
+                roll_lead = _roll_lead(record, "rollLead")
                 written = write_weapon_attack(
                     encounter_path,
                     pending.get("turnId"),
                     record,
                     player_message=record.get("prompt"),
+                    roll_lead=roll_lead if roll_lead == record.get("lead") else None,
                     requested_die=record.get("dice"),
                     npc_voice_intents=immutable_voice_intents,
                     requested_phase=record.get("phase"),

@@ -58,9 +58,11 @@ export function allowanceLine(value: PlayAllowancePayload | null): string | null
   return `You've used today's free play. You can play again at ${clock(time)}.` + SAVED
 }
 
-/** A bar's words: minutes left, or the percent used when there is no estimate. */
+/** A bar's words: minutes left, or the percent used when there is no estimate or nothing is left. */
 export function barLine(period: 'day' | 'week', p: PlayAllowancePeriod): string {
   const when = period === 'day' ? 'Today' : 'This week'
-  if (p.minutes_left_estimate === null) return `${when}: ${Math.round(p.used_fraction * 100)}% of your free play used`
-  return `${when}: about ${Math.round(p.minutes_left_estimate)} minutes of play left`
+  if (p.minutes_left_estimate === null || p.used_fraction >= 1) return `${when}: ${Math.round(p.used_fraction * 100)}% of your free play used`
+  const minutes = Math.round(p.minutes_left_estimate)
+  if (minutes < 1) return `${when}: less than a minute of play left`
+  return `${when}: about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} of play left`
 }

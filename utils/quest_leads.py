@@ -78,6 +78,7 @@ _REVIEWER = (
     "been shown learning them. Do not reject a draft for that. The leads prove nothing else: no check passed, no hidden clue "
     "found, no travel made, no task finished, no fight safe. Judge every other place, road or claim by the usual rules. A "
     "draft that leaves the leads out is not wrong for that.")
+_HEARD = "%s: the way is learned at %s"  # for both, where the goal is still to be found
 _HARD = " (this is beyond the hero's strength for now, so say it may be too hard for them yet)"
 # The same for the main lead when _UNTAKEN stands beside it: they were replayed together.
 _HARD_GO = _HARD[:-1] + "; when the player sets out for it, the party goes: move it in this reply and do not ask again)"
@@ -224,7 +225,7 @@ def with_parts(notes, told):
 
 
 def _joined(notes, own):
-    return tuple("%s %s" % pair for pair in zip(notes, own)) if notes and own else notes or own or None
+    return tuple(" ".join(filter(None, pair)) for pair in zip(notes, own)) if notes and own else notes or own or None
 
 
 def companion_ways(name, listed):
@@ -275,7 +276,7 @@ def _done(module, plot, party, *records):
     if not main:
         return ended, None
     _, entry, way = main[0]
-    place = atlas.waypoint(way)[0] if way else None
+    place = atlas.waypoint(way)[0] if way and "heard" not in way else None
     text = quoted(way["label"] if way else entry["title"]) + (", at %s" % place if place else "")
     return ended, "%s. %s" % (text, TOO_HARD.rstrip(".")) if _too_hard(way or {}, level) else text
 
@@ -301,10 +302,14 @@ def strip(plot):
             if isinstance(point, dict):
                 point.pop(FIELD, None)
                 point.pop(quest_parts.FIELD, None)
+                point.pop(quest_parts.WHEN, None)
+                point.pop(quest_parts.TELLS, None)
                 for side in point["sideQuests"] if isinstance(point.get("sideQuests"), list) else ():
                     if isinstance(side, dict):
                         side.pop(FIELD, None)
                         side.pop(quest_parts.FIELD, None)
+                        side.pop(quest_parts.WHEN, None)
+                        side.pop(quest_parts.TELLS, None)
                         side.pop("xpTier", None)  # D-XP-9: both read by core/nql/quest_xp.py alone
                         side.pop("rewardOccupant", None)
     return plot
@@ -688,7 +693,7 @@ def _told(way, atlas, level, warning) -> Optional[Tuple[str, str]]:
     if not place:
         return None
     hard = _too_hard(way, level)
-    at = "%s at %s" % (way["label"], place)
+    at = (_HEARD if "heard" in way else "%s at %s") % (way["label"], place)
     if here:
         roads = [" The party is there now."] * 2
     else:
@@ -798,12 +803,17 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     Only typed data is read. The label is the step's title. The place is the first of its typed
     places that it still waits for (places_owed in utils/quest_record.py, the rule by which the
     engine ends a step of visits) and that no secret way hides; then one whose typed enemy or
-    person the engine still has on record, there or at their home (on_record). A step that has
-    parts leads to those that are open, what they need first, and is never passed. A step not begun
-    begins where the party stands, when that is one of its places and the party has not left it
-    for this step before. A begun step with nothing left counts as passed, as the engine lets the
-    party pass it (_offer_next in utils/quest_record.py), and the signpost is the next step's.
-    Side quests have none: only their author sends the party to them."""
+    person the engine still has on record, there or at their home (on_record), unless they let
+    the party pass (lets_pass). A step that has parts leads to those that are open, what they
+    need first, is named by them once begun, and is never passed. A step not begun begins where
+    the party stands, when that is one of its places, a part that is open there waits for no
+    other one, and the party has not left it for this step before. A begun step, or one that
+    lets the party pass, with nothing left counts as passed, as the engine has it (_offer_next,
+    lets_pass in utils/quest_record.py), and the signpost is the next step's.
+    A side quest in progress that has parts leads to them as well; to any other one, and to one
+    not begun, only its author sends the party.
+    A quest with `tells` is a search: until the party can know the way to a place where it has
+    never been, the signpost is for one of those that can tell it (heard_at)."""
     from utils.roster_conversion import declared_routes
     from utils.travel_map import edge_ticks
 
@@ -819,16 +829,24 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     view = {row["id"][len(prefix):]: row for row in atlas.live["quests"] if row["id"].startswith(prefix)}
     known = {row.get("id"): row for row in atlas.live.get("occupants") or ()}
     deeds = {key: block.get("resolved") or [] for key, block in quests._played_blocks(authored, atlas.module, root)}
+    later = {before for _, parent, entry, _ in rows if parent is None for before in entry.get("requires") or ()}
+    open_way = {key for key in later & deeds.keys() if quests.lets_pass({"resolved": deeds[key]}, atlas.module, known, root)}
     parts = {key: own for key, own in quests.played_parts(root, atlas.module).items() if key in texts}
     still = {part for own in parts.values() for part in own if (view.get(part) or {}).get("status") in ("unstarted", "started")}
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
     roads = {start: {end for end in atlas.snapshot["edges"].get(start, ())
                      if end in nodes and not _secret(nodes, marks, walked, start, end)} for start in nodes}
-    near, queue = {here}, [here]
-    while queue:
-        fresh = roads.get(queue.pop(), set()) - near
-        near |= fresh
-        queue += fresh
+
+    def reached(without=None):
+        """The places that the party can get to, also without passing through this one."""
+        seen, queue = {here}, [here]
+        while queue:
+            fresh = roads.get(queue.pop(), set()) - seen - {without}
+            seen |= fresh
+            queue += fresh
+        return seen
+
+    near = reached()
 
     def places(key, since):
         """(the quest's typed places, those of them still to go to)."""
@@ -842,7 +860,7 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         foes = [(row["locationId"], quests.on_record(row, atlas.module, known)) for row in deeds.get(key, ())]
         rooms = [end for end in [*(block.get("visited") or ()), *(end for end, _ in foes)] if end in near]
         return rooms, owed(rooms, since) or [
-            end for end, who in foes if end in near and who is not None and who.get("count") != 0]
+            end for end, who in foes if key not in open_way and end in near and who is not None and who.get("count") != 0]
 
     def owed(rooms, since):
         return quests.places_owed(rooms, since, ways, {here})
@@ -863,31 +881,67 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
                      if end in near]
             ahead = owed(rooms, since)
         gone = left.get(here, -1) >= since  # been here for this step already: only passing through
-        if here in rooms and not (begun and (ahead or gone) or ahead and gone):
+        # With parts it is `ahead` that says it, this place first: a deed here may be done, or wait for another one.
+        if here in rooms and not (begun and (ahead or gone) or ahead and (gone or key in parts)):
             return here, None
         if ahead or not rooms:
             return ahead[0] if ahead else None, None
-        return rooms[-1], max(left.get(end, since) for end in rooms) if begun and not still & parts.get(key, {}).keys() else None
+        past = (begun or key in open_way) and not still & parts.get(key, {}).keys()
+        return rooms[-1], max(left.get(end, since) for end in rooms) if past else None
 
-    def waypoint(key, end):
+    def silent(room):
+        """Whether this place has people on record and none of them is left there."""
+        at = "%s/%s" % (atlas.module, room)
+        there = {home: True for (place, _), home in quests.declared_people(atlas.module, root=root).items()
+                 if place == room and home in known}  # somebody of several places
+        there.update({row["id"]: row.get("location") == "loc:" + at for row in known.values()
+                      if row.get("kind") == "person" and row["id"].startswith("occ:%s/" % at)})
+        return bool(there) and not any(here and known[ident].get("count") != 0 for ident, here in there.items())
+
+    def heard_at(key, end, since):
+        """The first of the quest's `tells` where the party can hear of this place, or None: it has been to one
+        of them since this tick, or to the place itself; the storyteller has written something down since, which
+        may be the way; or nobody is left to tell it, or no open road leads there. A search always leads on."""
+        rooms, noted = quest_parts.tellers(texts[key]), quests._last(view.get(key) or {}, "note")
+        if (not rooms or atlas.been(end) or not atlas.open or owed(rooms, since) != rooms
+                or noted is not None and noted >= since):
+            return None
+        open_to = reached(without=end)
+        return next((room for room in rooms if room in open_to and not silent(room)), None)
+
+    def named(key, end):
+        """What the party does there: the first of the open parts at this place that waits for no other one, or
+        the quest's title. A quest not begun has its title only, as in the journal: its deeds are not told yet."""
+        own = parts.get(key, {}) if (view.get(key) or {}).get("status") == "started" else {}
+        ready = [row for part, row in own.items() if part in still and end in quest_parts.rooms(row)
+                 and not quest_parts.needs(own, part, still)]
+        return (ready and _label(ready[0]["label"])) or texts[key]["title"].strip()
+
+    def waypoint(key, end, since=None):
+        told = heard_at(key, end, since) if since is not None else None
+        label, end = (texts[key]["title"].strip(), told) if told else (named(key, end), end)
         road = _quickest(roads, here, end, lambda a, b: edge_ticks(nodes, declared, a, b), one=True) if atlas.open else []
-        way = dict(label=texts[key]["title"].strip().rstrip("."), destinationLocationId=end, road=road)
+        way = dict(label=label.rstrip("."), destinationLocationId=end, road=road, **({"heard": True} if told else {}))
         # A warning only where the ground gets harder: the party is here already.
         level = atlas.area_level(end)
         return dict(way, recommendedLevel=level) if level > atlas.area_level(here) else way
 
-    out, passed, over = {}, {}, {}
+    out, passed, over, errands, begins = {}, {}, {}, {}, {}
     for key, parent, entry, begun in rows:
         if parent is None and set(entry["open"]) <= set(over) and (begun or entry["ready"] or entry["open"]):
-            end, gone = step(key, begun, opened(key, entry))
+            begins[key] = opened(key, entry)
+            end, gone = step(key, begun, begins[key])
             if gone is not None:
                 passed[key], over[key] = end, gone
             elif end:
                 out[key] = end
+        elif parent is not None and begun and not entry["open"] and key in parts:
+            errands.update({key: end for end in places(key, 0)[1][:1]})
+            begins[key] = quests._last(view.get(key) or {}, "started", "reopened") or 0
     behind = set(passed) if out else set()
     if passed and not out and not any(set(entry["open"]) & set(passed) for _, _, entry, _ in rows):
         out = passed  # the last step: back to where it ends
-    return {key: waypoint(key, end) for key, end in out.items()}, behind
+    return {key: waypoint(key, end, begins.get(key)) for key, end in {**out, **errands}.items()}, behind
 
 
 def _secret(nodes, marks, walked, start, end) -> bool:

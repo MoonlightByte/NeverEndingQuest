@@ -3545,19 +3545,23 @@ def player_spell_attack_entry(encounter, characters, intent):
 SPELL_ATTACK_APPLY_ON = ("always", "hit")
 
 
-def _sheet_lists_spell(casting, name):
-    """True when the caster's spellcasting lists the spell (a spells level
-    list or preparedSpells), compared by the roll contracts' canonical key."""
+def _listed_spell(casting, name):
+    """The spell as the caster's spellcasting writes it (a spells level list
+    or preparedSpells), compared by the roll contracts' canonical key; None
+    when it is not listed."""
     from core.ai import srd_roll_contracts
 
     key = srd_roll_contracts._canonical_key(name)
     spells = casting.get("spells") if isinstance(casting.get("spells"), dict) else {}
     lists = [value for value in spells.values() if isinstance(value, list)]
     lists.append(casting.get("preparedSpells") if isinstance(casting.get("preparedSpells"), list) else [])
-    return any(
-        isinstance(entry, str) and srd_roll_contracts._canonical_key(entry) == key
-        for listed in lists for entry in listed
-    )
+    return next((entry for listed in lists for entry in listed
+                 if isinstance(entry, str) and srd_roll_contracts._canonical_key(entry) == key), None)
+
+
+def _sheet_lists_spell(casting, name):
+    """True when the caster's spellcasting lists the spell."""
+    return _listed_spell(casting, name) is not None
 
 
 def _agonizing_blast(sheet, casting, name):
@@ -4142,7 +4146,8 @@ def resolve_player_spell_auto_hit(encounter, characters, intent, record, event_i
     event["intent"]["targets"] = []
     if not event["intent"].get("description"):
         # The ruling's own description is never read, as it could state another
-        # total. The round summary (T042) is the only reader of this line.
+        # total. The round summary (T042) and the storyteller of the fight (T097,
+        # heroAct) read this line.
         caster = combatant_by_id(encounter, record.get("actorId")) or {}
         event["intent"]["description"] = "%s's darts strike %s." % (caster.get("name") or "The caster", record.get("targetName"))
     event["rolls"] = [{"die": spell.get("damageDice"), "value": sum(faces), "faces": list(faces), "purpose": "damage",
@@ -5457,8 +5462,11 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
         try:
             weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
             if weapon is not None:
-                damage, hit, critical = weapon
+                damage, hit, critical, scored = weapon
                 hp_delta = -damage
+                if scored and len(targets) == 1:
+                    # The dice decided it, not the ruling: the event says so, as a scored attack's does.
+                    event["outcome"].update(hit=hit, critical=critical)
                 if hit and critical:
                     riders_for_hit = attack_damage_riders(encounter, characters, proposal["actorId"], target)
                     hit_riders = [critical_rider(r) for r in riders_for_hit]
@@ -6156,14 +6164,15 @@ def _swing_sneak(sheet, record, proposal, native, damage):
 
 
 def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated_hit):
-    """None means there is no weapon formula. A scored miss is zero damage."""
+    """(damage, hit, critical, scored), or None without a weapon formula. A scored
+    miss is zero damage; ``scored`` is False when only the ruling states the hit."""
     if proposal.get("action") != "attack" or not proposal.get("abilityRow"):
         return None
     actor_id = proposal["actorId"]
     actor = combatant_by_id(encounter, actor_id)
     sheet = _raw_combatant_sheet(encounter, characters, actor)
     traits = _raw_combatant_sheet(encounter, characters, target)
-    amount, hit, critical = 0, False, False
+    amount, hit, critical, scored = 0, False, False, True
     for attack, damage in _weapon_answers(proposal, target):
         record = adjudicated_weapon(encounter, characters, proposal, target, attack, rolls if attack else None)
         if record is None:
@@ -6181,6 +6190,7 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
         else:
             native = {}
         event["rolls"].extend(record["faces"].get("bonusDice") or [])
+        scored = scored and "hit" in record
         if not record.get("hit", stated_hit or damage is not None):
             continue
         hit = True
@@ -6220,7 +6230,7 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
                 event["rolls"].append({"die": "%d%s" % (dice, die), "value": sum(extra), "faces": extra,
                                        "purpose": "damage", "combatantId": target["combatantId"],
                                        "onHit": row.get("name"), "damageType": component["damageType"]})
-    return amount, hit, critical
+    return amount, hit, critical, scored
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):
@@ -6390,6 +6400,49 @@ def _refresh_effect_control_flags(encounter, characters):
             creature["effectIncapacitated"] = any(
                 effect_incapacitates(effect) for effect in effects
             )
+
+
+def _wake_healed(event, encounter, characters, new_encounter, new_characters):
+    """The way up from 0 hit points, the one place for every kind of healing.
+
+    Whoever lay at 0 in this event and ends it above 0 is conscious, on the
+    sheet and on the row: a spell, a feature, a potion or another item, by an
+    Action or a Bonus Action, for either side, or an effect that gives hit
+    points and has no target record. The event tells who lay at 0 (its
+    records, or the row and the hit points it left them with), for after a crash
+    the sheet may be written already; hit points above 0 alone never do, a
+    sleeper has them too. Healed and felled again in one event ends at 0 and
+    stays down; temporary hit points are not hit points.
+    """
+    from core.combat.sleeper import UNCONSCIOUS, effect_states_unconscious, free_healed
+
+    bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
+    lay = {record.get("combatantId") for deed in (event, bonus)
+           for record in (deed.get("outcome") or {}).get("targets") or []
+           if isinstance(record, dict) and record.get("hpBefore") == 0}
+    left_with = event.get("characterStateAfter") or {}
+
+    def lay_at_zero(creature):
+        name, combatant_id = creature.get("name"), creature.get("combatantId")
+        if combatant_id in lay or (_sheet_backed_target(characters, creature) or {}).get("hitPoints") == 0:
+            return True
+        changed = name not in new_characters or "hitPoints" in (left_with.get(name) or {})
+        return changed and (combatant_by_id(encounter, combatant_id) or {}).get("currentHitPoints") == 0
+
+    for creature in new_encounter.get("creatures", []) or []:
+        if not isinstance(creature, dict):
+            continue
+        sheet = _sheet_backed_target(new_characters, creature)
+        hp = creature.get("currentHitPoints") if sheet is None else sheet.get("hitPoints")
+        if type(hp) is not int or hp <= 0 or not lay_at_zero(creature):
+            continue
+        if sheet is not None:
+            free_healed(sheet)
+        elif UNCONSCIOUS in (creature.get("conditions") or []) and not effect_states_unconscious(
+                {"temporaryEffects": creature.get("activeEffects")}):
+            creature["conditions"] = [name for name in creature.get("conditions") or [] if name != UNCONSCIOUS]
+        if normalize_status(creature.get("status")) == PLAYER_UNCONSCIOUS:
+            creature["status"] = "alive"
 
 
 def settle_effect_zero_status(encounter, before, characters):
@@ -6635,18 +6688,6 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             sheet["status"] = delta["status"]
 
     bonus = event.get("bonusAction") if isinstance(event.get("bonusAction"), dict) else {}
-    # During staging the potion is its own useItem event. Recovery reads
-    # the same target record nested under the committed action.
-    potion = event if (event.get("intent") or {}).get("action") == "useItem" else bonus
-    if potion is event or potion.get("item"):
-        from core.nql import stats as nql_stats
-
-        for record in (potion.get("outcome") or {}).get("targets") or []:
-            if record["hpBefore"] == 0 and record["hpAfter"] > 0 and record["statusAfter"] == "alive":
-                target = combatant_by_id(new_encounter, record["combatantId"])
-                sheet = _sheet_backed_target(new_characters, target)
-                if sheet is not None:
-                    nql_stats.carry_states({"status": record["statusAfter"]}, sheet)
     hand_over = event.get("handOver") if isinstance(event.get("handOver"), dict) else None
     # R2: the bonus action's spends come first (its absolute 'after' values
     # are already on the sheet when the live path applied it). #145: with a
@@ -6838,6 +6879,7 @@ def apply_resolution(encounter, characters, resolution, *, concentration_owners=
             sheet["temporaryHitPoints"] = max(0, snapshot["temporaryHitPoints"])
         if "status" in snapshot:
             sheet["status"] = snapshot["status"]
+    _wake_healed(event, encounter, characters, new_encounter, new_characters)
     # #1900 C6: a sheet whose sleeper wake effect this event ended (C4's
     # remove, the round-1 tick) reads alive when nothing states unconscious;
     # a function of the event, so the commit replay agrees with the live step.

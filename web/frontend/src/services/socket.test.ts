@@ -494,6 +494,20 @@ describe('a line sent without a connection', () => {
     expect(page.view.queryByText(down)).toBeNull()
   })
 
+  it('says why the box is shut when the player closed that note, until the connection is back', () => {
+    const page = open()
+    const why = () => page.view.queryByText('Waiting for the connection')
+    drop()
+    expect(why()).toBeNull() // the note says it
+    fireEvent.click(page.view.getByLabelText('Dismiss notification'))
+    expect(page.box.disabled).toBe(true)
+    expect(why()).not.toBeNull()
+    attach()
+    expect(why()).toBeNull()
+    drop()
+    expect(why()).toBeNull() // the next loss has its own note
+  })
+
   it('still takes other notes away after eight seconds, and this one after Exit', () => {
     const page = open()
     fire('system_message', { content: 'Reconnected to your game in progress.' })

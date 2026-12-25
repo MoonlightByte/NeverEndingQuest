@@ -177,6 +177,14 @@ def initialize_game_files_from_bu():
     
     return initialized_count
 
+class StartupNewLine(Exception):
+    """After a failed answer the player sent another line than the one that waits for its answer (#2577)."""
+
+    def __init__(self, line):
+        super().__init__("new player line")
+        self.line = line
+
+
 class StartupCancelled(Exception):
     """Intentional input cancellation; retained setup is not a failure."""
 
@@ -961,6 +969,13 @@ def _paused_player_indexes(conversation):
 def _latest_player_index(conversation):
     return next((i for i in range(len(conversation) - 1, -1, -1)
                  if conversation[i].get("role") == "user"), None)
+
+
+def _waiting_line(conversation, opening):
+    """The player's line of this interview that has no published answer yet, or "" (#2577)."""
+    begun = max(i for i, m in enumerate(conversation) if m.get("content") == opening)
+    last = next((m for m in reversed(conversation[begun:]) if m.get("role") in ("user", "assistant")), {})
+    return last["content"] if last.get("role") == "user" else ""
 
 
 def _startup_interview_started(conversation):
@@ -2145,8 +2160,9 @@ def _review_history_item(message):
 
 def _review_startup_response(conversation, proposal, committed_facts, *,
                              authored_proposal, normalization_provenance, live_scope,
-                             attempts=None):
+                             attempts=None, line=None):
     """Return the parsed review; None once `attempts` reviews (when given) had invalid structure.
+    line: see get_ai_response.
 
     Stable content first, one input item per interview message, so a provider's
     prompt cache can reuse the interview from the previous review; the turn's
@@ -2179,7 +2195,7 @@ def _review_startup_response(conversation, proposal, committed_facts, *,
         try:
             raw = get_ai_response(review_messages, {"type": "json_object"},
                                   persist_response=False, live_scope=live_scope,
-                                  startup_phase="startup_review", task_id="T124", on_cut="raise")
+                                  startup_phase="startup_review", task_id="T124", on_cut="raise", line=line)
             try:
                 return parse_startup_review(raw, decision=proposal.get("decision"))
             except RecursionError as exc:
@@ -2563,7 +2579,7 @@ STARTUP_LOCATION_REJECTION_LIMIT = 4
 STARTUP_HANDBACK_NOTICE = "Your last replies could not be used. The choices so far are kept and no character has been saved."
 
 
-def _handback_words(request, scope, sent_by=None):
+def _handback_words(request, scope, sent_by=None, line=None):
     """The guide's one plain reply to a handed-back turn; no block is read from it. A reply in the usual JSON shape
     gives its narration. A reply that opens as JSON is never shown as text (#2090, D-CREATE-VOICE-1): its first
     value is read structurally, and without a narration it is unusable."""
@@ -2571,7 +2587,7 @@ def _handback_words(request, scope, sent_by=None):
     for _ in range(2):  # an empty or unusable reply is asked once more, then nothing is said
         try:
             text = get_ai_response(request, persist_response=False, live_scope=scope, on_cut="raise",
-                                   sent_by=sent_by).strip()
+                                   sent_by=sent_by, line=line).strip()
         except StartupReplyCut:
             unusable += 1
             continue
@@ -2653,6 +2669,7 @@ def ai_character_interview(conversation, module):
             turn["others"] = others if answered != _latest_player_index(conversation) else []
             since = len(correction_context)
             next_request = None
+            waiting = _waiting_line(conversation, opening)
 
             def gear_fault():
                 turn["gear_grant_failed"] = True
@@ -2681,11 +2698,12 @@ def ai_character_interview(conversation, module):
                     while True:
                         try:
                             words = _handback_words(_author_request(conversation, module, turn, len(conversation),
-                                                                    _handback_tail(notice, turn, preview)), scope, sent_by)
+                                                                    _handback_tail(notice, turn, preview)), scope, sent_by,
+                                                    waiting)
                             break
                         except StartupReplyCut:
                             # #2090: both cut: the approved provider notice; the player's next message retries.
-                            _startup_provider_pause(None, scope)
+                            _startup_provider_pause(None, scope, waiting)
                     if words:
                         _say(f"\nDungeon Master: {words}")
                         record = json.loads(conversation[-1]["content"])
@@ -2717,7 +2735,7 @@ def ai_character_interview(conversation, module):
                     replacement = turn.pop("carried_replacement", None)
                     raw = get_ai_response(request, {"type": "json_object"}, persist_response=False, live_scope=scope,
                                           on_cut="raise", local_asked=_asked_last_turn(correction_context),
-                                          sent_by=sent_by)
+                                          sent_by=sent_by, line=waiting)
                 except StartupReplyCut as exc:
                     # #2090: a failed try within the turn's tries; the cut text is never kept.
                     since = asked
@@ -2805,7 +2823,7 @@ def ai_character_interview(conversation, module):
                         review = _review_startup_response(
                             review_request, proposal, facts, authored_proposal=authored_proposal,
                             normalization_provenance=provenance, live_scope=scope,
-                            attempts=STARTUP_TURN_REJECTION_LIMIT - rejected)
+                            attempts=STARTUP_TURN_REJECTION_LIMIT - rejected, line=waiting)
                 except StartupScopeRefusal as exc:
                     rejected += 1
                     rescoped = False
@@ -2900,6 +2918,10 @@ def ai_character_interview(conversation, module):
                 break
         except LiveProviderSuperseded:
             raise
+        except StartupNewLine as new:
+            # The line before it stays above it, as the talk went; nothing of the failed turn is kept.
+            conversation.append({"role": "user", "content": new.line})
+            continue
         finally:
             finish_live_turn_scope(scope)
 
@@ -3675,7 +3697,6 @@ def _startup_configuration_handback(exc, provider, revision, scope):
     message = configuration_required_message(exc)
     if message is None:
         return False
-    scope.outage_line = None  # #2090: the provider answered
     _emit_startup_phase("startup_configuration_required")
     # Web Settings stays usable while the normal command row remains busy.
     # Console mode uses its existing input owner for an explicit retry/cancel.
@@ -3696,11 +3717,13 @@ def _startup_configuration_handback(exc, provider, revision, scope):
     return True
 
 
-def _startup_provider_pause(player_message, scope):
+def _startup_provider_pause(player_message, scope, line=None):
     """The bounded startup attempts all failed (#1267): one plain line, then wait
-    for the player's next input, which retries. The words typed are not read or
-    kept; the setup choices already saved stay as they are. Load, Reset or Exit
-    (web) and Ctrl+C or end of input (console) stop setup as before."""
+    for the player's next input, which retries. The setup choices already saved
+    stay as they are. Load, Reset or Exit (web) and Ctrl+C or end of input
+    (console) stop setup as before. ``line``: the player's line this call was to
+    answer ("" for none yet, None where no talk waits); any other line sent now
+    is raised as StartupNewLine, so the talk answers that one (#2577)."""
     from utils.capture.live_provider_call import LiveProviderSuperseded
 
     from utils.player_notice import show_player_notice
@@ -3710,9 +3733,16 @@ def _startup_provider_pause(player_message, scope):
     show_player_notice((player_message or (
         "The AI provider did not answer, so character setup is waiting.")) +
         " Your setup choices are kept. Send any message to try again.", padded=True)
+    if line:
+        # #2577: the line is back in the box, as after a lost turn; one Send tries it again. A terminal has no box.
+        from web.shared_state import emit_player_output
+
+        emit_player_output({"type": "input_suggestion", "channel": "input_suggestion", "content": line,
+                            "reason": "lost_words"})
     try:
-        while not input("\nYour response: ").strip():
-            pass
+        said = ""
+        while not said:
+            said = input("\nYour response: ").strip()
     except (EOFError, KeyboardInterrupt):
         raise StartupCancelled() from None
     if scope.is_superseded():
@@ -3721,25 +3751,11 @@ def _startup_provider_pause(player_message, scope):
     # does (#1468). Otherwise the pause repeats unsent once the turn's calls
     # are spent.
     scope.renew_generation_budget("startup_pause")
+    if line is not None and said != line:
+        raise StartupNewLine(said)
 
 
-def _startup_outage_wait(line, scope):
-    """#2090: the provider is unavailable: say so in the status line, count down
-    and return for the next try. Load, Reset, Exit and Save work as in any wait."""
-    from utils.capture.live_provider_call import _interruptible_wait, drain_live_saves
-    from utils.provider_errors import PROVIDER_RETRY_MAX_DELAY
-
-    first = int(PROVIDER_RETRY_MAX_DELAY)
-    for left in range(first, 0, -1):
-        drain_live_saves(scope)
-        text = f"{line} The game will retry in {left} second{'' if left == 1 else 's'}."
-        # The web counts down; a console or headless run hears it once.
-        _interruptible_wait(1, scope, text, lambda shown: (
-            web_mode or left == first) and status_manager.update_status(shown, True))
-    status_processing_ai()
-
-
-def _startup_provider_failure(exc, failures, scope, pending, wait=None):
+def _startup_provider_failure(exc, failures, scope, pending, wait=None, line=None):
     """One completed startup provider error (#1267); returns the count to carry.
 
     Transient requests reissue inside the shared transport, so this sees a
@@ -3749,21 +3765,22 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     correction inside the bound; an account refusal (quota, key, model access)
     asks the player at once. At the bound the player is told once and their
     next input retries (0 is returned). ``wait`` ({taskId, provider,
-    startedAt}) lets the web show the retry wait (#1271)."""
+    startedAt}) lets the web show the retry wait (#1271). ``line``: see
+    _startup_provider_pause."""
     from utils.capture.live_provider_call import _interruptible_wait
     from utils.provider_errors import (
         PROVIDER_MAX_FAILURES, _provider_error_chain, _provider_error_status,
         classify_provider_error, connection_give_up_line, outage_line, provider_failure_policy, provider_retry_delay,
     )
 
-    # #2090: the remembered line is for this failure only; every kind forgets it.
-    remembered, scope.outage_line = getattr(scope, "outage_line", None), None
     envelope = getattr(exc, "envelope", None) or {}
     if envelope.get("outage") is True:
-        scope.outage_line = outage_line(envelope.get("connection_class"), envelope.get("provider"))
-        if scope.outage_line:
-            _startup_outage_wait(scope.outage_line, scope)
-            return failures
+        # #2577: every try of this call found the provider unavailable (7 tries, some 27 s with the
+        # count on the page). Another round would lock the box for minutes: say it, give the box back.
+        unavailable = outage_line(envelope.get("connection_class"), envelope.get("provider"))
+        if unavailable:
+            _startup_provider_pause(unavailable, scope, line)
+            return 0
     failures += 1
     classification = classify_provider_error(exc)
     if classification["category"] in ("content_declined", "not_answered"):
@@ -3774,9 +3791,8 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
     decision = provider_failure_policy(classification, failures, True)
     if classification["category"] == "turn_call_ceiling":
         # #2090: an outage that used up the turn's tries ends on its own reason.
-        met = envelope.get("tries_met")
-        line = remembered if met == "none" else outage_line(met, envelope.get("provider"))
-        decision["player_message"] = line or decision["player_message"]
+        decision["player_message"] = (outage_line(envelope.get("tries_met"), envelope.get("provider"))
+                                      or decision["player_message"])
     elif classification["category"] == "reissue_limit" and envelope.get("connection_class") == "no_answer":
         decision["player_message"] = outage_line("no_answer", envelope.get("provider")) or decision["player_message"]
     # Reading diagnostic fields must not change the retry or pause.
@@ -3805,7 +3821,7 @@ def _startup_provider_failure(exc, failures, scope, pending, wait=None):
                 message = pending
                 if reason in ("no_answer", "no_connection"):
                     message = connection_give_up_line(reason, provider)
-        _startup_provider_pause(message, scope)
+        _startup_provider_pause(message, scope, line)
         return 0
     # Every retry waits provider_retry_delay, not decision["delay"]: the play turn
     # waits 0 for an unclassified error, and #1267 is a repeating one.
@@ -3859,12 +3875,13 @@ def _setup_request(scope, *, owned=None):
 
 def get_ai_response(conversation, response_format=None, *, persist_response=True, live_scope=None,
                     startup_phase="startup_interview", task_id="T092", on_cut="pause", local_asked=None,
-                    sent_by=None):
+                    sent_by=None, line=None):
     """Run T092 (author) or T124 (whole review) through shared cancellable transport.
 
     The borrowed scope stays open. local_asked: the typed asks of the last published reply (#2090 RA1), passed on only
     when this attempt's provider is Local/Custom; on any other provider the request is as without it. sent_by: a dict
-    given the provider of the attempt whose reply is returned (#2090: what that one reply came from).
+    given the provider of the attempt whose reply is returned (#2090: what that one reply came from). line: the
+    player's line this call is to answer; another one sent after a failure is raised as StartupNewLine (#2577).
     """
     from utils.capture.live_provider_call import (
         LiveProviderSuperseded, open_live_turn_scope,
@@ -3912,7 +3929,6 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                     **asked,
                     **{k: v for k, v in main_cfg.items() if k != "model"},
                 )
-                scope.outage_line = None  # #2090: the provider answered
                 if getattr(response.choices[0], "finish_reason", None) == "length":
                     # #2090: cut at the provider's limit, by the typed field only; never shown or stored.
                     raise StartupReplyCut("The provider's reply was cut at its length limit")
@@ -3935,7 +3951,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
             except StartupReplyCut:
                 if on_cut == "raise":
                     raise  # the caller counts it among its own tries
-                _startup_provider_pause(None, scope)  # the approved provider notice; the next message retries
+                _startup_provider_pause(None, scope, line)  # the approved provider notice; the next message retries
                 _emit_startup_phase(startup_phase)
                 status_processing_ai()
             except Exception as exc:
@@ -3952,7 +3968,7 @@ def get_ai_response(conversation, response_format=None, *, persist_response=True
                 )}]
                 failures = _startup_provider_failure(
                     exc, failures, scope, "Character setup is still pending; your choices are retained.",
-                    {"taskId": task_id, "provider": provider, "startedAt": started})
+                    {"taskId": task_id, "provider": provider, "startedAt": started}, line)
                 if not failures:
                     _emit_startup_phase(startup_phase)
                     status_processing_ai()
@@ -4081,7 +4097,6 @@ def get_ai_starting_location(module, request_provider=None, *, live_scope=None):
                 )
                 if scope.is_superseded():
                     raise LiveProviderSuperseded("Startup location superseded")
-                scope.outage_line = None  # #2090: the provider answered
                 raw = response.choices[0].message.content or ""
                 try:
                     # #2608: in the form safe_json_load reads, or the saved tracker never reads back equal.

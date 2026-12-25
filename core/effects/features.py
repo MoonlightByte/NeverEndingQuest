@@ -100,6 +100,11 @@ def refusal(sheet, row):
     return None
 
 
+def owned(sheet, name):
+    """Whether the engine puts this feature's effect on its user when it is used."""
+    return _row(sheet, name) is not None
+
+
 def start_refused(sheet, name):
     row = _row(sheet, name)
     return refusal(sheet, row) if row else None

@@ -41,8 +41,11 @@ OUTCOMES = {
     "parley": ("departed", "surrendered"),
     "submission": ("surrendered",),
     "takedown": ("defeated", "died"),
+    "flight": ("fled",),
 }
-DERIVED_METHODS = {"surrendered": "submission", "defeated": "takedown", "died": "takedown"}
+# What became of a foe is the storyteller's to say, how that is booked is the engine's (#2577).
+DERIVED_METHODS = {"departed": "parley", "surrendered": "submission", "defeated": "takedown", "died": "takedown",
+                   "fled": "flight"}
 INCOMPATIBLE = frozenset((
     "transitionLocation", "moveToLocation", "createEncounter", "createNewModule",
     "updatePartyNPCs", "moveOccupant", "returnOccupant", "setOccupantAttitude",
@@ -214,6 +217,10 @@ class Origin:
     # Who is here, payable or not, and who of them stood down for pay.
     standing: tuple = field(default=(), compare=False, repr=False)
     stood_down: tuple = field(default=(), compare=False, repr=False)
+    # Who of the eligible is a foe: a creature, or a person whom the module or the record calls hostile.
+    foes: tuple = field(default=(), compare=False, repr=False)
+    # Who of the foes, still hostile on the record, has never noticed the party: it hides here.
+    unaware: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -552,7 +559,7 @@ def rate(actions, origin):
     and the first request without an answer is the last of this turn."""
     unrated = {oid for oid, price in origin.eligible if price == UNRATED} if origin else set()
     wanted = {_resolution(action["parameters"])[0] for action in actions if unrated and is_settlement(action, origin)
-              and not is_puzzle(action)} & unrated
+              and not is_puzzle(action) and not left_behind(action, actions)} & unrated
     if not wanted:
         return
     from utils.enhanced_logger import game_logger, set_script_name
@@ -816,6 +823,17 @@ def targets_history(actions, origin):
                for action in actions)
 
 
+def _unseen(tracker):
+    """Whether the engine's own record says that the party hides here. In doubt it does not, and a foe pays."""
+    from core.managers import checks_state
+
+    try:
+        return checks_state.unseen_at(tracker.get("module"), (tracker.get("worldConditions") or {}).get("currentLocationId"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        warning("EVENT XP: standing Stealth record not read (%s)" % type(exc).__name__, category="xp_tracking")
+        return False
+
+
 def _origin(root, tracker, live, paid, owed=()):
     module, place = _module_and_place(tracker)
     if (not module or not live or live.get("format") != "nql-live-state"
@@ -879,11 +897,14 @@ def _origin(root, tracker, live, paid, owed=()):
         row = rows[oid]
         if oid not in eligible and oid in listed and _is_group(listed[oid]) and "count" in row:
             groups[oid] = Group(row["count"], 1, row["count"], _gone(row), row["count"] + _gone(row))
+    foes = tuple(oid for oid in eligible if listed[oid].kind == "creatures"
+                 or "hostile" in (listed[oid].attitude, rows[oid].get("attitude")))
+    unaware = tuple(oid for oid in foes if rows[oid].get("attitude") == "hostile") if foes and _unseen(tracker) else ()
     members = _members(tracker, live, place, root) if eligible or puzzles else ()
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, unaware=unaware, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 
@@ -937,6 +958,13 @@ def derived_method(action):
     return DERIVED_METHODS.get(outcome) if isinstance(outcome, str) else None
 
 
+def left_behind(action, actions):
+    """Whether this foe goes, by no method the reply names, in the very reply in which
+    the party leaves. It may only have been walked past, so that pays nothing."""
+    return derived_method(action) == "parley" and any(
+        isinstance(row, dict) and row.get("action") == "transitionLocation" for row in actions)
+
+
 def is_puzzle(action):
     return isinstance(action, dict) and action.get("action") == "resolvePuzzle"
 
@@ -968,30 +996,42 @@ def without_stand_downs(candidate):
 def plain_departures(actions, origin):
     """The reply's rows, where a parley with someone who is no threat and goes in
     peace is the ordinary departure it is: it pays nothing, so it needs no
-    method. So is what becomes later of a single creature that surrendered here:
-    it leaves, or dies; and of members that lie beaten here: they are killed, or
-    set free. Every other row stays as it stands, for `problem` to judge."""
-    yielded = {oid for oid, _, stands, kind in (origin.settled if origin is not None else ())
-               if (stands, kind) == ("surrendered", "creatures")}
+    method. So is what becomes later of a single creature that surrendered here,
+    or of a person who gave up or was beaten here: they leave, or die; and of
+    members that lie beaten here: they are killed, or set free. A flight never needs a method: the storyteller has no word for it,
+    and each reviewer asked for another one (#2577). Nor does any other end of a foe
+    whose named method does not fit it: what became of the foe stands, and the
+    engine books it. Every other row stays as it stands, for `problem` to judge."""
+    held = {oid: stands for oid, _, stands, kind in (origin.settled if origin is not None else ())
+            if stands == "surrendered" or kind == "person" and stands in occupants.RETURNABLE_OUTCOMES}
     lying = dict(origin.beaten) if origin is not None else {}
+    leaving = any(action.get("action") == "transitionLocation" for action in actions if isinstance(action, dict))
 
     def later(oid, outcome, count):
         if oid in lying:
             return outcome in occupants.AFTER_DEFEAT and (
                 count is None or type(count) is int and 1 <= count <= lying[oid])
-        return oid in yielded and outcome in occupants.AFTER_SURRENDER and (count is None or count == 1)
+        return (oid in held and outcome in occupants.AFTER_SURRENDER and outcome != held[oid]
+                and (count is None or count == 1))
 
     def plain(action):
         params = action.get("parameters")
         if (origin is None or action.get("action") != "resolveOccupant" or not isinstance(params, dict)
-                or not isinstance(params.get("resolutionMethod"), str) or not isinstance(params.get("occupantId"), str)):
+                or "resolutionMethod" not in params or not isinstance(params.get("occupantId"), str)):
             return action
-        oid, outcome = params["occupantId"], params.get("outcome")
-        in_peace = (params["resolutionMethod"], outcome) == ("parley", "departed") and oid in origin.bystanders
-        after = later(oid, outcome, params.get("count"))
-        if not in_peace and not after:
+        method, oid, outcome = params["resolutionMethod"], params["occupantId"], params.get("outcome")
+        in_peace = (method, outcome) == ("parley", "departed") and oid in origin.bystanders
+        runs = str(outcome).strip().lower() == "fled" and oid.strip() in origin.standing
+        after = not runs and isinstance(method, str) and later(oid, outcome, params.get("count"))
+        misfit = (isinstance(outcome, str) and outcome in DERIVED_METHODS and oid in origin.foes
+                  and not (isinstance(method, str) and outcome in OUTCOMES.get(method, ())))
+        if not in_peace and not runs and not after and not misfit:
             return action
         rest = {key: value for key, value in params.items() if key != "resolutionMethod"}
+        if (misfit and not after and outcome == "departed" and (oid in origin.unaware or leaving)
+                and isinstance(method, str) and method in OUTCOMES):
+            # Without a method these would count as passed by; one of the engine's own says that they were dealt with.
+            rest["resolutionMethod"] = DERIVED_METHODS[outcome]
         if after and occupants.dm_action_line("resolveOccupant", rest, origin.module)[1]:
             return action
         return dict(action, parameters=rest)
@@ -1001,13 +1041,15 @@ def plain_departures(actions, origin):
 
 def without_repeats(actions, origin):
     """The reply's rows without those that state again what the record already holds: a solved puzzle, or the one
-    outcome of somebody settled here, or of a whole group of which nobody is left. Such a row would pay nothing and
-    change nothing, so the reply goes on without it. It stays where another row names the same occupant, or an open
-    puzzle hangs on them. A person's outcome without a method stays too: the record takes it, with its new reason."""
+    outcome of somebody settled here, or of a whole group of which nobody is left. Whoever lies beaten here and is
+    tied up is said to surrender: that is no news either. Such a row would pay nothing and change nothing, so the
+    reply goes on without it, and what it says beside becomes of them is judged alone. It stays where the same reply
+    brings them back, or an open puzzle hangs on them. A person's outcome without a method stays too: the record
+    takes it, with its new reason."""
     if origin is None:
         return list(actions)
     fates = {oid: (outcome, kind) for oid, _, outcome, kind in origin.settled}
-    cleared = dict(origin.cleared)
+    cleared, lying = dict(origin.cleared), dict(origin.beaten)
     solved = {puzzle.puzzle_id for puzzle in origin.puzzles if puzzle.solved}
     busy = {puzzle.linked_id for puzzle in origin.puzzles if not puzzle.solved}
 
@@ -1021,19 +1063,22 @@ def without_repeats(actions, origin):
         if action.get("action") != "resolveOccupant" or not isinstance(oid, str):
             return False
         count = params.get("count", 1)
-        if oid in cleared:
-            # However many are said to go, nobody of them is here any more.
-            return outcome == cleared[oid] and type(count) is int and count > 0
-        if oid not in fates:
+        if type(count) is not int or count < 1:
             return False
-        stands, kind = fates[oid]
-        return (outcome == stands and ("resolutionMethod" in params or kind == "creatures")
-                and type(count) is int and count == 1)
+        # However many are said to be tied up or to go, nobody of them stands here any more.
+        if oid in lying and outcome == "surrendered":
+            return True
+        if oid in cleared:
+            return outcome == cleared[oid]
+        stands, kind = fates.get(oid, (None, None))
+        if kind == "person" and "resolutionMethod" not in params:
+            return False
+        return stands is not None and count == 1 and (outcome == stands or (stands, outcome) == ("defeated", "surrendered"))
 
     again = [repeats(action) for action in actions]
-    for action, repeat in zip(actions, again):
+    for action in actions:
         params = action.get("parameters")
-        if not repeat and isinstance(params, dict) and isinstance(params.get("occupantId"), str):
+        if action.get("action") == "returnOccupant" and isinstance(params, dict) and isinstance(params.get("occupantId"), str):
             busy.add(params["occupantId"].strip())
     return [action for action, repeat in zip(actions, again)
             if not repeat or not is_puzzle(action) and _resolution(action["parameters"])[0] in busy]
@@ -1051,12 +1096,20 @@ def is_settlement(action, origin=None):
     params = action.get("parameters")
     if not isinstance(params, dict):
         return False
-    return "resolutionMethod" in params or (
-        # A group needs its method: without one its members leave as before, unpaid.
-        origin is not None and derived_method(action) is not None
-        and any(oid == _resolution(params)[0] for oid, _ in origin.eligible)
-        and not any(oid == _resolution(params)[0] for oid, _ in origin.groups)
-    )
+    if "resolutionMethod" in params:
+        return True
+    if origin is None or derived_method(action) is None:
+        return False
+    oid, outcome = _resolution(params)
+    group = dict(origin.groups).get(oid)
+    # Whoever is no foe may just go or run: that is worth something only as the parley the reply says it was.
+    # A foe that goes while the party hides from it has only passed by.
+    # A number or a reason that does not fit is for the engine to name: it says what is wrong.
+    return (any(oid == payable for payable, _ in origin.eligible)
+            and (outcome not in ("departed", "fled") or oid in origin.foes)
+            and (outcome != "departed" or oid not in origin.unaware)
+            and (group is None or group.members(params.get("count")) is not None)
+            and not occupants.dm_action_line("resolveOccupant", params, origin.module)[1])
 
 
 def departure_settlements(actions, party, origin, project):
@@ -1437,7 +1490,8 @@ def _stage_terminal(root, live, origin, params, request, group=None):
         raise SettlementChanged("Engine settlement arguments changed")
     if group is not None and group.present is None:
         line = occupants.count_line(oid, group.size(params["count"])) + line
-    world, _, _ = occupants._world(root, probe_live=live)
+    world, places, _ = occupants._world(root, probe_live=live)
+    world = occupants._with_held_places(world, places, live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
     if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
@@ -1484,7 +1538,12 @@ def _stage_stand_down(root, live, origin, params, request, group=None):
         line += change
     if not line:
         return live
-    world, _, _ = occupants._world(root, probe_live=live)
+    world, places, _ = occupants._world(root, probe_live=live)
+    if origin.place not in places:
+        # Their own room lost its files since the review. Without them nobody here has a price, and
+        # a friend recorded for nothing now could never be paid again.
+        raise SettlementChanged("The place is not declared now, so nobody could be paid")
+    world = occupants._with_held_places(world, places, live)
     reply = occupants._call(world, live, line, request, [origin.place])
     after = reply.get("live_state")
     if (not reply.get("ok") or reply.get("historical") or not isinstance(after, dict)
@@ -1543,7 +1602,8 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
                 raise SettlementChanged("Event target changed")
             if group != dict(approval.origin.groups).get(oid):
                 raise SettlementChanged("Event group changed")
-            unpaid = price == UNRATED  # its stat block could not be made
+            # Its stat block could not be made, or nobody can say that the party sent it away.
+            unpaid = price == UNRATED or left_behind(action, actions)
         # Who stays without that pay may still earn it, even as a friend.
         owed = stands and price == UNRATED and oid not in ledger.get("owed", ())
         if owed:

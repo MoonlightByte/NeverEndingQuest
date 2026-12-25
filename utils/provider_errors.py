@@ -1142,16 +1142,16 @@ def connection_give_up_line(cls, provider):
 
 def outage_line(cls, provider):
     """#2090: a setup call whose every try found the provider unavailable: the
-    line before the retry seconds, or None (a local server keeps its own)."""
+    reason setup's pause names, or None (a local server keeps its own)."""
     if _is_local(provider):
         return None
     if cls == "service_error":
         return _sentence("%s is unavailable because of a problem on its side. "
                          "This is not your fault." % status_provider_name(provider))
     if cls == "no_connection":
-        # The setup line goes on "The game will retry in N seconds.", so the
-        # give-up line's own "then try again" would contradict it (#1981 S3
-        # (c) review N1); the give-up line itself keeps the owner's words.
+        # The pause goes on "Your setup choices are kept." and says itself how
+        # to try again (#2577), so the give-up line's own "then try again"
+        # would say it twice; that line itself keeps the owner's words.
         return (connection_give_up_line(cls, provider).replace(" Wait a few minutes.", "")
                 .replace(", then try again.", "."))
     if cls == "no_answer":

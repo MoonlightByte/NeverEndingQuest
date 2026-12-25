@@ -119,6 +119,30 @@ def _world(root: str, joins: Tuple[Tuple[str, str, int], ...] = (), *, posts=Non
     return world, places, game
 
 
+def _with_held_places(world: str, places: List[str], live: Optional[Dict[str, Any]]) -> str:
+    """The world with every place the document holds and the world does not
+    declare (a module removed, given other place ids, not published, or seeded
+    before #572) declared bare. Without it the engine refuses the document,
+    whatever is asked of it, so each caller that sends `_world` and a document
+    to the engine needs it. A bare place has no seeds and no routes. The
+    document keeps its record and learns nothing about the place, so a module
+    that comes back is declared in full at the next call. An area file that is
+    there but cannot be read never comes this far: `_world` raises."""
+    declared = {p[0] if isinstance(p, tuple) else p for p in places}
+    held = [p for p in (live or {}).get("places") or [] if isinstance(p, str) and p not in declared]
+    if not held:
+        return world
+    by_module: Dict[str, int] = {}
+    for place in held:
+        module = place.partition(":")[2].split("/", 1)[0]
+        by_module[module] = by_module.get(module, 0) + 1
+    info("OCCUPANTS: the document holds %d places the world does not declare (%s); "
+         "declared bare, their record kept" % (
+             len(held), ", ".join("%s %d" % kv for kv in sorted(by_module.items()))),
+         category="location_transitions")
+    return world + "".join('location "%s" named "%s";\n' % (p, p) for p in held)
+
+
 def own_posts(root: str = ".") -> Dict[str, str]:
     """{occupant id: place id} for everybody whom a module declares at a post of
     their own (a being with `recruitable: false`, at its home)."""
@@ -385,22 +409,8 @@ def _request_locked(actions, request_id, *, view, quests, root, create,
                 return None
             _write(root, live)
             created = True
-        # Places the document holds that the world does not declare (a module
-        # not published, or seeded before #572): declared bare in one pass,
-        # as the refusal ladder below would one call at a time. A bare place
-        # has no seeds and no routes; the document keeps its record.
-        declared = {p[0] if isinstance(p, tuple) else p for p in places}
-        held = [p for p in live.get("places") or [] if isinstance(p, str) and p not in declared]
-        if held:
-            by_module: Dict[str, int] = {}
-            for place in held:
-                module = place.partition(":")[2].split("/", 1)[0]
-                by_module[module] = by_module.get(module, 0) + 1
-            info("OCCUPANTS: the document holds %d places the world does not declare (%s); "
-                 "declared bare, their record kept" % (
-                     len(held), ", ".join("%s %d" % kv for kv in sorted(by_module.items()))),
-                 category="location_transitions")
-            world += "".join('location "%s" named "%s";\n' % (p, p) for p in held)
+        # In one pass, as the refusal ladder below would one call at a time.
+        world = _with_held_places(world, places, live)
         if created or "quests" not in live:
             # QS: the switch. A new document, or one from before the quest
             # record (v2), takes the played plot once, before this turn's call.
@@ -1378,6 +1388,20 @@ def _here(root: str, place: str) -> Optional[Dict[str, Any]]:
     return views[0] if views else None
 
 
+def _kept_elsewhere(live, occupant_id: str, module: str, location_id: str, root: str) -> Tuple[str, bool]:
+    """(the id the engine has, whether they still stand at another place) for a person whom the
+    author places here too: the engine keeps them once, at their home (roster_conversion.declared_homes),
+    so the story may call them by that id or by the one that this place would give."""
+    from utils.quest_record import declared_people
+
+    module = (module or "").replace(" ", "_")
+    here = {"occ:%s/%s/%s" % (module, room, name): home
+            for (room, name), home in declared_people(module, root=root).items() if room == location_id}
+    known = occupant_id if world_occupant(live, occupant_id) else here.get(occupant_id, occupant_id)
+    person = world_occupant(live, known) if known in here.values() else None
+    return known, bool(person) and person.get("count") != 0 and person.get("location") != place_id(module, location_id)
+
+
 # #1953: the refusal of a return from defeated on a creature group.
 BEATEN_RETURN_PROBLEM = "%s is a creature group, and members recorded defeated stay beaten and are not brought back"
 
@@ -1408,6 +1432,8 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
         return {"ok": False, "correction": INVALID}
     place = place_id(module, location_id)
     try:
+        from utils.roster_conversion import q
+
         line, problem = dm_action_line(action_type, parameters, module)
         if problem:
             return {"ok": False, "correction": correction(action_type, problem, _here(root, place))}
@@ -1435,7 +1461,16 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
             # own reason, then the DM's resolve: one request. A join goes
             # through updatePartyNPCs; they are one member.
             current = request(view=(place,), root=root)
-            occupant = world_occupant((current or {}).get("live_state"), oid) if current and current.get("ok") else None
+            occupant, bring = None, ""
+            if current and current.get("ok"):
+                known, away = _kept_elsewhere(current.get("live_state"), oid, module, location_id, root)
+                if known != oid:
+                    oid, parameters = known, {**parameters, "occupantId": known}
+                    line = dm_action_line(action_type, parameters, module)[0]
+                occupant = world_occupant(current.get("live_state"), oid)
+                if away:  # the party met them here: here it is recorded, as after a fight or a join
+                    bring = "move occupant %s to %s;" % (q(oid), q(place))
+                    occupant = {**occupant, "location": place}
             entry = returnable_entry(occupant, place)
             if joined_in_name_only(occupant, parameters):
                 info("OCCUPANTS: %s: %s as joined changes nothing; a person joins only through updatePartyNPCs"
@@ -1476,6 +1511,7 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                     and "count" not in occupant and isinstance(occupant.get("range"), dict)):
                 # Counted first: as the least authored, but never as fewer than the DM's number that goes.
                 line = count_line(oid, max(_members(parameters.get("count"))[0] or 0, occupant["range"]["min"])) + line
+            line = bring + line
         if action_type == "moveOccupant":
             current = request(view=(place,), root=root)
             if not current or not current.get("ok"):

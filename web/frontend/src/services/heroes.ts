@@ -14,6 +14,8 @@ declare global {
       subscribe(listener: () => void): () => void
       snapshot(): { canCreate: boolean; heroes: HeroRow[]; active: string | null; screen: Screen; recovery?: string; ready: boolean; blocked: boolean }
       binding(): HeroBinding | undefined
+      /** The server has bound this page to one of this computer's games; never so on hosted. */
+      managed(): boolean
       label(row: HeroRow, index: number): string
       show(screen: Screen): void
       change(target?: string): void

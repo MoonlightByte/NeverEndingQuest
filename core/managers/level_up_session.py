@@ -771,6 +771,8 @@ class LevelUpSession:
             elif kind in ("skill", "other_named"):
                 picks = _pick_names(value)
                 opened_here = new_subclass and point.get("subclass")
+                if point.get("spell_grant") == "book" and not point.get("subclass"):
+                    continue  # the spellbook lists them; the class's own Spellcasting feature is no second record
                 if kind == "skill":
                     for name in picks:
                         skill_times.setdefault(str(name).lower().replace(" ", "_"), 1)

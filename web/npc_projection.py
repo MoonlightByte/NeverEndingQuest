@@ -3,7 +3,7 @@ import copy
 
 SHEET_FIELDS = frozenset({
     'name', 'race', 'class', 'level', 'alignment', 'hitPoints', 'maxHitPoints',
-    'armorClass', 'initiative', 'speed', 'abilities', 'savingThrows', 'skills',
+    'armorClass', 'initiative', 'speed', 'abilities', 'savingThrows', 'savingThrowBonuses', 'skills',
     'proficiencyBonus', 'senses', 'languages', 'proficiencies', 'conditions',
     'classFeatures', 'racialTraits', 'backgroundFeature', 'background',
     'equipment', 'ammunition', 'attacksAndSpellcasting', 'spellcasting', 'currency',

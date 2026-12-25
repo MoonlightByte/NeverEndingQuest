@@ -621,6 +621,7 @@ class SaveGameManager:
                 expected[path] = ('absent', None)
         for path in ('modules/effects_state.json',
                      'modules/checks_state.json',
+                     'modules/things_state.json',
                      'journal.json',
                      'live_state.json',
                      'modules/event_xp.json',
@@ -715,6 +716,8 @@ class SaveGameManager:
             "modules/effects_state.json",
             # Pending checks and unreported check results belong to this save (#940).
             "modules/checks_state.json",
+            # The engine's book of the adventures' things (core/nql/things.py).
+            "modules/things_state.json",
             "modules/default/effects_tracker.json",
         ])
         
@@ -1835,6 +1838,8 @@ class SaveGameManager:
                 # An older save has no check state; never keep the current
                 # game's pending roll or results (#940).
                 "modules/checks_state.json",
+                # A save without a book of things: it is built from that save's sheets.
+                "modules/things_state.json",
                 # A save from before the first departure has no chronicle;
                 # keeping the current one would record a journey not taken.
                 "journal.json",

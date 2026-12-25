@@ -99,6 +99,9 @@ def test_captured_author_replays_through_real_normalization(wizard, authored):
     from core.nql import stats
     totals = stats.totals(engine["status"])
     assert totals["save:constitution"] == candidate["character"]["savingThrowBonuses"]["constitution"]
+    # The page of a companion gets the same finished totals (#2577).
+    from web.npc_projection import npc_sheet_projection
+    assert npc_sheet_projection(candidate["character"])["savingThrowBonuses"] == candidate["character"]["savingThrowBonuses"]
     # #704: the captured Second Wind "usage": null gets its level-1 pool.
     assert _usage(candidate["character"], "Second Wind") == {"current": 2, "max": 2, "refreshOn": "shortRest",
                                                               "shortRestRegain": 1}
@@ -758,6 +761,28 @@ def test_a_level_up_ends_in_plain_words(wizard, authored, monkeypatch, tmp_path,
         f"Magical Cunning. {who} learned the invocations Agonizing Blast and Armor of Shadows. {who} prepared Hex, "
         "Charm Person and Hellish Rebuke.")
     assert any("not typed: species grants at level 2" in line for line in log)  # for the log, not for the player
+
+
+@pytest.mark.parametrize("level, subclass", [(1, None), (4, "Evoker")])
+def test_a_wizards_new_spells_stand_in_the_book_and_not_among_the_class_features(wizard, authored, monkeypatch, tmp_path,
+                                                                                 level, subclass):
+    # The page listed "Spellcasting: Alarm, Burning Hands" as a class feature after a wizard's level-up.
+    sheet = _caster(authored, "Wizard", level, ["Charm Person", "Sleep"])
+    sheet.update(name="Alden", hitPoints=8, maxHitPoints=8, classFeatures=[{"name": "Spellcasting", "description": "x"}])
+    if subclass:
+        sheet["subclass"] = subclass
+    session, _, _, written = _guided(sheet, level + 1, monkeypatch, tmp_path)
+    session._choices = {"spellbook": ["Alarm", "Burning Hands"], "hit_points": {"method": "fixed"}}
+    if subclass:
+        session._choices.update(evocation_savant=["Fireball"])
+    turn = session._commit("")
+    assert turn.kind == "complete" and "You added Alarm and Burning Hands to the spellbook." in turn.narration
+    after, = written
+    assert {"Alarm", "Burning Hands"} <= set(after["spellcasting"]["spells"]["level1"])
+    names = [f["name"] for f in after["classFeatures"]]
+    assert [name for name in names if name.startswith("Spellcasting")] == ["Spellcasting"]
+    # A subclass feature keeps its record: nothing else on the sheet says that this spell came with it.
+    assert ("Evocation Savant: Fireball" in names) == bool(subclass)
 
 
 def test_the_end_of_a_level_up_tells_what_the_sheet_gained(wizard, authored, monkeypatch, tmp_path):
@@ -1502,6 +1527,80 @@ _HARD_3 = ("A new hero starts at level 1, and this adventure is made for heroes 
 def _adventure(name, *levels):
     return dict(name=name, display_name=name.replace("_", " "), description="An adventure.", play_time="Unknown",
                 path="modules/" + name, level_range=dict(zip(("min", "max"), levels)))
+
+
+_FORGES = {"name": "The_Three_Forges"}  # an adventure nobody has written
+_NO_FUNDS = dict(disposition="completed", http_status=429, error_code="insufficient_quota", provider="openai")
+
+
+def _run_failing(wizard, monkeypatch, steps, lines, conversation=None):
+    """The hero talk through the real get_ai_response: a step is the envelope of a failed answer or the answer's text.
+    Returns the history, the player's lines in each request and the notices."""
+    from types import SimpleNamespace as Box
+    from utils import player_notice
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    asked, told, lines = [], [], iter(lines)
+
+    def model(task, *args, messages, **kwargs):
+        asked.append([m["content"] for m in messages if m["role"] == "user"])
+        step = steps.pop(0)
+        if isinstance(step, dict):
+            raise LiveProviderCompletedError(task, step)
+        return Box(choices=[Box(message=Box(content=step), finish_reason="stop")])
+
+    def player(prompt=""):
+        try:
+            return next(lines)
+        except StopIteration:
+            raise EOFError
+
+    monkeypatch.setattr(wizard, "capture_and_fanout", model)
+    monkeypatch.setattr(player_notice, "show_player_notice", lambda text, **kw: told.append(text))
+    monkeypatch.setattr("builtins.input", player)
+    conversation = [] if conversation is None else conversation
+    with pytest.raises(wizard.StartupCancelled):
+        wizard.ai_character_interview(conversation, _FORGES)
+    return conversation, asked, told
+
+
+@pytest.mark.parametrize("sent,then", [
+    ("A smith's daughter, a dwarf cleric.", ["A dwarf.", "A smith's daughter, a dwarf cleric."]),
+    ("A dwarf.", ["A dwarf."]),  # the same line again is not said twice
+])
+def test_the_line_sent_after_a_failed_answer_is_the_one_answered(scoped, monkeypatch, sent, then):
+    steps = [_scoped_turn(SCOPED_BLANK, "Who are you?"), _NO_FUNDS, _scoped_turn(SCOPED_BLANK, "Tell me more.")]
+    conversation, asked, told = _run_failing(scoped, monkeypatch, steps, ["A dwarf.", "", sent])
+    assert not steps and asked == [[], ["A dwarf."], then] and len(told) == 1
+    assert [m["content"] for m in conversation if m["role"] == "user"] == then
+
+
+@pytest.mark.parametrize("cause,said", [
+    ("service_error", "OpenAI is unavailable because of a problem on its side. This is not your fault."),
+    ("no_connection", "Couldn't reach OpenAI. Check your internet connection."),
+])
+def test_an_unavailable_provider_gives_the_box_and_the_line_back_after_one_round(scoped, monkeypatch, cause, said):
+    from web import shared_state
+
+    # One round of the shared transport's own tries, as it reports it. No second round, and no wait before the box.
+    outage = dict(error_code="reissue_limit", disposition="deterministic", provider="openai",
+                  connection_class=cause, outage=True)
+    events = []
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: events.append(event) or True)
+    monkeypatch.setattr(scoped, "_publish_startup_wait", lambda *a: pytest.fail("another round begins by itself"))
+    steps = [_scoped_turn(SCOPED_BLANK, "Who are you?"), outage, outage, _scoped_turn(SCOPED_BLANK, "Tell me more.")]
+    _, asked, told = _run_failing(scoped, monkeypatch, steps, ["A dwarf.", "A dwarf.", "A dwarf."])
+    assert not steps and asked == [[]] + [["A dwarf."]] * 3
+    assert told == [said + " Your setup choices are kept. Send any message to try again."] * 2
+    back = [(e["content"], e["reason"]) for e in events if e["type"] == "input_suggestion"]
+    assert back == [("A dwarf.", "lost_words")] * 2
+
+
+def test_a_line_sent_before_the_guide_could_begin_is_answered_too(scoped, monkeypatch):
+    steps = [_NO_FUNDS, _scoped_turn(SCOPED_BLANK, "Who are you?")]
+    picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]
+    conversation, asked, _ = _run_failing(scoped, monkeypatch, steps, ["I am a dwarf."], picked)
+    assert not steps and asked[1][-1] == "I am a dwarf." and asked[1][:-1] == asked[0]
 
 
 def test_the_menu_warns_of_an_adventure_above_a_new_heros_level(wizard, monkeypatch):

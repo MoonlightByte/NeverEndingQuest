@@ -2240,6 +2240,12 @@ def apply_current_transition_action(operation_id, action_index):
         if deferred["cursor"] >= len(records):
             deferred["status"] = "committed"
         _write_location_transition_checkpoint(checkpoint)
+        if not dropped:
+            # It happened before the party left: what is gone was left there (#2577).
+            from core.nql import things
+
+            things.keep(str(checkpoint.get("module_name") or "").replace(" ", "_"), False,
+                        place=str(checkpoint.get("origin_location_id") or ""))
         if dropped:
             # After the checkpoint write: shown at most once, never again
             # on a resume (the cursor is past this record).
@@ -3906,67 +3912,36 @@ class TurnRoster:
 
 
 class TurnRefusal:
-    """#2394 D: the takes and gives the engine refused at commit in a turn, as
-    one (turn key, last typed refusal, count) entry. The turn's needs_response
-    follow-up shows the last refusal's approved player line when its review
-    gives up; a second refusal in the turn ends the turn with its line (D2,
-    fail fast), or with today's fail-forward line when it has none (D3). A
-    refusal without a typed code leaves no line but counts; a new
-    turn key starts a new count; nothing is kept under an empty key. An
-    accepted draft answers the last refusal and keeps the count."""
+    """#2394 D: the last take or give the engine refused at commit in a turn, as
+    one (turn key, typed refusal) entry. The turn's needs_response follow-up
+    shows its approved player line when its review gives up. A refusal without
+    a typed code leaves no line; nothing is kept under an empty key. An
+    accepted draft answers it."""
 
     _lock = threading.Lock()
     _entry = None
 
     @classmethod
     def record(cls, key, result):
-        """Count one commit refusal of this turn; returns the turn's count (0 without a key)."""
+        """Keep a commit refusal of this turn; returns it typed ({} without a code)."""
         from core.managers.refusal_lines import typed
 
-        refusal = typed(result) or None
+        refusal = typed(result)
         with cls._lock:
-            if not key:
-                cls._entry = None
-                return 0
-            count = cls._entry[2] + 1 if cls._entry is not None and cls._entry[0] == key else 1
-            cls._entry = (key, refusal, count)
-            return count
+            cls._entry = (key, refusal) if key and refusal else None
+        return refusal
 
     @classmethod
     def get(cls, key):
         """The turn's last refusal not yet answered, or None."""
         with cls._lock:
-            if key and cls._entry is not None and cls._entry[0] == key and cls._entry[1]:
+            if key and cls._entry is not None and cls._entry[0] == key:
                 return dict(cls._entry[1])
             return None
 
     @classmethod
-    def repeats(cls, key):
-        """D3: True from this turn's second commit refusal on."""
-        with cls._lock:
-            entry = cls._entry
-        return bool(key) and entry is not None and entry[0] == key and entry[2] >= 2
-
-    @classmethod
-    def repeated_line(cls, key):
-        """D2: the approved line of this turn's second or later commit refusal, or None."""
-        from core.managers.refusal_lines import player_line
-
-        with cls._lock:
-            entry = cls._entry
-        if not key or entry is None or entry[0] != key or entry[2] < 2:
-            return None
-        return player_line(entry[1])
-
-    @classmethod
     def answered(cls):
-        """An accepted draft answers the last refusal; the turn's count stays."""
-        with cls._lock:
-            if cls._entry is not None:
-                cls._entry = (cls._entry[0], None, cls._entry[2])
-
-    @classmethod
-    def clear(cls):
+        """An accepted draft answers the last refusal."""
         with cls._lock:
             cls._entry = None
 
@@ -6385,7 +6360,8 @@ def stage_encounter_payments(actions):
     with a castingResource object before the reply's first createEncounter;
     the turn loop skips them and the encounter runs them after its fight is
     built, before play, so a failed setup spends nothing. ``committed``:
-    every other earlier action, which runs in order as before.
+    every other earlier action, which runs in order as before. ``concentration``:
+    what each staged payer concentrates on now, before any of them has run.
     """
     if not isinstance(actions, list):
         return None
@@ -6403,17 +6379,67 @@ def stage_encounter_payments(actions):
     return {
         "actions": copy.deepcopy(actions),
         "encounter_index": encounter_index,
+        "concentration": {index: _payer_concentration(actions[index]) for index in staged},
         "staged": staged,
         "committed": [index for index in range(encounter_index) if index not in staged],
         "held": [],
+        "holds": {},
         "paid": False,
     }
 
 
-def _payment_label(action):
-    """A staged payment as the notice names it, from its typed fields (#1731)."""
+def _hero_acts_alone(payments, index, party_tracker_data):
+    """Whether this update is the player's hero's, and no earlier action of the
+    reply changes anybody else: then a feature the hero uses has helped nobody yet."""
+    from updates.update_character_info import fuzzy_match_character_name
+
+    heroes = {"partyMembers": (party_tracker_data or {}).get("partyMembers") or []}
+    names = [(action.get("parameters") or {}).get("characterName")
+             for action in payments["actions"][:payments["encounter_index"]]
+             if isinstance(action, dict) and action.get("action") == ACTION_UPDATE_CHARACTER_INFO]
+    found = {fuzzy_match_character_name(name, heroes) for name in names}
+    return len(found) == 1 and None not in found
+
+
+def declared_use_hold(payments, index, party_tracker_data):
+    """The opening_hold for an update the turn loop runs before a reply's fight
+    start, or None. When the fight offers a declared first act, the use of a
+    class feature that the hero states in words is taken by the fight, as a
+    typed payment of it is. Whether the update is only that, its delta says."""
+    if not payments or index not in payments["committed"] or not _offers_opening_action(payments):
+        return None
+    action = payments["actions"][index]
+    if (not isinstance(action, dict) or action.get("action") != ACTION_UPDATE_CHARACTER_INFO
+            or not _hero_acts_alone(payments, index, party_tracker_data)):
+        return None
+    return payments["holds"].setdefault(index, {"feature": True})
+
+
+def _payer_concentration(action):
+    """The concentration record on the sheet of a staged payment's caster, or None."""
+    from core.managers.concentration_runtime import current_record
+
+    return current_record((action.get("parameters") or {}).get("characterName"))
+
+
+def _cast_by_this_reply(payments, index):
+    """Whether an earlier action of this reply already cast the spell that this
+    payment pays for: an effect it laid on a friend wrote the caster's
+    concentration record. A record from before the reply is an older cast."""
+    from core.nql.resources import SPELL_KEYS_BY_NAME
+
+    action = payments["actions"][index]
+    record = _payer_concentration(action)
+    if not record or record == payments["concentration"].get(index):
+        return False
+    return SPELL_KEYS_BY_NAME.get(record.get("name")) == action["parameters"]["castingResource"].get("spell")
+
+
+def _payment_label(action, feature=None):
+    """A staged payment as the notice names it, from its typed fields (#1731).
+    ``feature``: the held use of a feature that the change states in words."""
     parameters = action.get("parameters") or {}
-    choice = parameters.get("castingResource") or {}
+    choice = parameters.get("castingResource") or {"kind": "feature", "featureName": feature}
     if choice.get("kind") == "slot" and type(choice.get("level")) is int:
         resource = "level %d spell slot" % choice["level"]
     elif choice.get("kind") == "feature" and isinstance(choice.get("featureName"), str):
@@ -6435,10 +6461,12 @@ def _action_label(action):
 def _encounter_payment_lines(payments):
     """The exact outcome of a failed fight start's earlier actions (#1731)."""
     staged = [_payment_label(payments["actions"][index]) for index in payments["staged"]]
-    committed = [_action_label(payments["actions"][index]) for index in payments["committed"]]
+    waiting = [index for index, hold in payments["holds"].items() if hold.get("held")]
+    committed = [_action_label(payments["actions"][index]) for index in payments["committed"] if index not in waiting]
     if payments["paid"]:
         committed, staged = committed + staged, []
-    staged += [_payment_label(payments["actions"][index]) for index in payments["held"]]
+    staged += [_payment_label(payments["actions"][index], (payments["holds"].get(index) or {}).get("name"))
+               for index in payments["held"] + waiting]
     lines = []
     if staged:
         lines.append("Not spent: %s (the payment waits for the fight)." % "; ".join(staged))
@@ -6462,13 +6490,16 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
 
     #1827: a payment for a declared opening cast that bought nothing yet is
     held, not spent: the cast pays when it happens, as any in-fight cast does.
+    A spell this reply has already laid on a friend was cast, and is paid.
+    The use of a class feature the hero declares waits for the fight likewise.
 
     Returns None once all are paid, else the first payment's own result (a
     Rules Error or a failure), which ends the turn before the fight starts.
     """
     offers_opening = _offers_opening_action(payments)
     for index in payments["staged"]:
-        opening_hold = {} if offers_opening else None
+        opening_hold = ({"feature": _hero_acts_alone(payments, index, party_tracker_data)}
+                        if offers_opening and not _cast_by_this_reply(payments, index) else None)
         result = process_action(
             payments["actions"][index], party_tracker_data, location_data, conversation_history,
             invocation_claim=invocation_claim,
@@ -6854,7 +6885,7 @@ def process_action(
     ``post_combat_encounter`` (#1730) is set only by the turn loop, for an
     updateCharacterInfo of the automatic post-combat pass: only recovery
     commits, and a refused change returns ``post_combat_refused``.
-    ``opening_hold`` (#1827) is set only by _pay_encounter, for the payment
+    ``opening_hold`` (#1827) is set only by _pay_encounter and declared_use_hold, for the payment
     of a fight that offers a declared opening action; the update records
     whether it held the payment for the cast.
 
@@ -7930,7 +7961,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     "hand before readying another item) or narrate "
                     "why it cannot happen.")})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True,
+                                     response_data={"refusal": refusal.typed})
             except Exception as e:
                 error(f"FAILURE: Exception in character update", exception=e, category="character_updates")
                 # Use print with separate arguments to avoid format string interpretation
@@ -8973,7 +9005,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Transfer failed: {result.get('error')}")
-                TurnRefusal.record(turn_key(invocation_claim), result)
+                refusal = TurnRefusal.record(turn_key(invocation_claim), result)
                 error_message = (
                     f"Transfer Error: {result.get('error', 'the handoff was refused')}. Nothing moved; both sheets are "
                     "unchanged. Later actions from this response have not executed. Do not repeat earlier completed "
@@ -8981,7 +9013,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 )
                 conversation_history.append({"role": "user", "content": error_message})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True, response_data={"refusal": refusal})
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as e:
@@ -9106,7 +9138,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 needs_conversation_history_update = True
             else:
                 print(f"ERROR: Acquisition failed: {result.get('error')}")
-                TurnRefusal.record(turn_key(invocation_claim), result)
+                refusal = TurnRefusal.record(turn_key(invocation_claim), result)
                 if result.get("listing") is not None:
                     # P3a: a catalogId take is refused with its location's listing.
                     from core.managers.item_acquisition import dispatch_refusal
@@ -9121,7 +9153,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     )
                 conversation_history.append({"role": "user", "content": error_message})
                 needs_conversation_history_update = True
-                return create_return(status="needs_response", needs_update=True)
+                return create_return(status="needs_response", needs_update=True, response_data={"refusal": refusal})
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception as e:
@@ -9242,7 +9274,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                         "Tell the player in the story which die is kept and why, without the record's field "
                         "names. Do not state the rest again and do not move the clock.")})
                     needs_conversation_history_update = True
-                    return create_return(status="needs_response", needs_update=True)
+                    return create_return(status="needs_response", needs_update=True,
+                                         response_data={"refusal": {"code": "hit_dice_kept"}})
             else:
                 print(f"ERROR: rest failed: {result.get('error')}")
                 conversation_history.append({"role": "user", "content": (

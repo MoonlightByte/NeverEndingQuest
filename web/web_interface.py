@@ -85,6 +85,7 @@ from uuid import uuid4
 from contextlib import ExitStack, redirect_stdout, redirect_stderr, nullcontext
 from utils.capture.live_provider_call import LiveProviderSuperseded
 from core.ai import api_client
+from core.combat.attacks import damage_text
 from utils.capture.multi_model_capture import capture_and_fanout, register_callsite
 register_callsite("T094", "web/web_interface.py", 1816)
 register_callsite("T095", "web/web_interface.py", 4277)
@@ -1049,7 +1050,8 @@ def _queue_safe_player_output(message, *, commit_guard=None):
                 game_output_queue.put_nowait(payload)
                 return True
         if payload.get("type") == "input_suggestion" or payload.get("session_only") is True:
-            # #882: offered live once; never cached, so a reload never replays it.
+            # #882: offered live once; never cached, so the server never replays it.
+            # Words given back are kept by the page's own tab (#2577, stores/returnedWords.ts).
             status = "paused" if _web_gameplay_paused() else "live"
         else:
             status = _cache_message(payload, commit_guard=commit_guard)
@@ -2052,6 +2054,12 @@ def toolkit_interface():
     if not TOOLKIT_AVAILABLE:
         return "Module Toolkit not available", 503
     return render_template('module_toolkit.html')
+
+@app.route('/api/toolkit/build-level')
+def get_build_level():
+    """The sentence beside the wish: for which level the adventure will be made."""
+    from utils.build_inputs import build_levels_line
+    return jsonify({'text': build_levels_line()})
 
 @app.route('/api/toolkit/packs')
 def get_packs():
@@ -4579,8 +4587,8 @@ def _hero_quiet(*, startup=False):
             return False
     finally:
         episode_capture._ROLLING_LOCK.release()
-    diary = sys.modules.get('core.npc.companion_diary')
-    return not getattr(diary, '_RUNNING', None)
+    beside = [sys.modules.get(name) for name in ('core.npc.companion_diary', 'core.generators.finished_places')]
+    return not any(getattr(work, '_RUNNING', None) for work in beside)
 
 
 def _hero_startup_stop():
@@ -4862,8 +4870,9 @@ def handle_location_data_request(data=None):
             
             world_conditions = party_tracker.get('worldConditions', {})
             location_info = {
-                'currentLocation': world_conditions.get('currentLocation', 'Unknown'),
-                'currentArea': world_conditions.get('currentArea', 'Unknown'),
+                # A game without a hero stands nowhere yet; the page has its own words for that.
+                'currentLocation': world_conditions.get('currentLocation', ''),
+                'currentArea': world_conditions.get('currentArea', ''),
                 'currentLocationId': world_conditions.get('currentLocationId', ''),
                 'currentAreaId': world_conditions.get('currentAreaId', ''),
                 'time': world_conditions.get('time', ''),
@@ -5054,18 +5063,9 @@ def handle_party_data_request(data=None):
                         if attacks and isinstance(attacks, list) and len(attacks) > 0:
                             # Use the first attack as primary
                             first_attack = attacks[0]
-                            damage_dice = first_attack.get('damageDice', '1d4')
-                            damage_bonus = first_attack.get('damageBonus', 0)
-                            # Format damage string properly
-                            if damage_bonus > 0:
-                                damage_str = f"{damage_dice}+{damage_bonus}"
-                            elif damage_bonus < 0:
-                                damage_str = f"{damage_dice}{damage_bonus}"
-                            else:
-                                damage_str = damage_dice
                             primary_attack = {
                                 'bonus': first_attack.get('attackBonus', 0),
-                                'damage': damage_str,
+                                'damage': damage_text(first_attack),
                                 'name': first_attack.get('name', 'Attack')
                             }
 
@@ -5136,18 +5136,9 @@ def handle_party_data_request(data=None):
                             if attacks and isinstance(attacks, list) and len(attacks) > 0:
                                 # Use the first attack as primary
                                 first_attack = attacks[0]
-                                damage_dice = first_attack.get('damageDice', '1d4')
-                                damage_bonus = first_attack.get('damageBonus', 0)
-                                # Format damage string properly
-                                if damage_bonus > 0:
-                                    damage_str = f"{damage_dice}+{damage_bonus}"
-                                elif damage_bonus < 0:
-                                    damage_str = f"{damage_dice}{damage_bonus}"
-                                else:
-                                    damage_str = damage_dice
                                 primary_attack = {
                                     'bonus': first_attack.get('attackBonus', 0),
-                                    'damage': damage_str,
+                                    'damage': damage_text(first_attack),
                                     'name': first_attack.get('name', 'Attack')
                                 }
 
@@ -5405,18 +5396,9 @@ def handle_initiative_data_request(data=None):
                             if attacks and isinstance(attacks, list) and len(attacks) > 0:
                                 # Use the first attack as primary
                                 first_attack = attacks[0]
-                                damage_dice = first_attack.get('damageDice', '1d4')
-                                damage_bonus = first_attack.get('damageBonus', 0)
-                                # Format damage string properly
-                                if damage_bonus > 0:
-                                    damage_str = f"{damage_dice}+{damage_bonus}"
-                                elif damage_bonus < 0:
-                                    damage_str = f"{damage_dice}{damage_bonus}"
-                                else:
-                                    damage_str = damage_dice
                                 primary_attack = {
                                     'bonus': first_attack.get('attackBonus', 0),
-                                    'damage': damage_str,
+                                    'damage': damage_text(first_attack),
                                     'name': first_attack.get('name', 'Attack')
                                 }
 
