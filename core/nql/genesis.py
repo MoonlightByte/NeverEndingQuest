@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -920,26 +921,42 @@ def _is_check_stat(stat: str) -> bool:
     return stat in ("bonus:checks", "initiative") or stat.startswith(("check:", "skill:"))
 
 
-def _once_per_roll(found: List[Tuple[str, Any]], size: Any) -> List[Tuple[str, Any]]:
-    """One effect helps one roll once: of several modifiers that reach the same engine stat (an
-    ability and one of its skills) the larger stays, and beside a help on every check no equal
-    or smaller one on a single check."""
+# The engine's stat for a help on every check or save -> the single rolls that read it.
+_EVERY_ROLL = {
+    "bonus:checks": tuple(f"check:{a}" for a in ABILITY_NAMES) + tuple(f"skill:{s}" for s in srd_stats.SKILLS)
+    + ("initiative",),
+    "bonus:saves": tuple(f"save:{a}" for a in ABILITY_NAMES),
+}
+CONDITION_MODIFIER_LIMIT = 16  # the engine refuses a whole world with a condition type that has more
+
+
+def _single_rolls(stat: str) -> Tuple[str, ...]:
+    return _EVERY_ROLL.get(stat, (stat,))
+
+
+def _largest_per_roll(found: List[Tuple[str, Any]], size: Any) -> Dict[str, Any]:
+    """One effect helps one roll once, with its largest help: {single roll: amount}."""
     best: Dict[str, Any] = {}
-    for stat, amount in found:
-        if stat not in best or size(amount) > size(best[stat]):
-            best[stat] = amount
-    every = best.get("bonus:checks")
-    return [(stat, amount) for stat, amount in best.items()
-            if every is None or stat == "bonus:checks" or not _is_check_stat(stat) or size(amount) > size(every)]
+    for wide, amount in found:
+        for stat in _single_rolls(wide):
+            if stat not in best or size(amount) > size(best[stat]):
+                best[stat] = amount
+    return best
 
 
 def effect_check_numbers(effect: Dict[str, Any]) -> List[Tuple[str, int]]:
     """[(engine stat, amount)] for the effect's flat numbers on ability checks and Initiative (Pass
     without Trace: +10 on one skill). Apart from effect_engine_modifiers, whose numbers the sheet
     stores: these reach a roll only, and stats.write_back keeps them off the sheet."""
-    return _once_per_roll([(stat, modifier["value"]) for modifier in effect.get("modifiers") or []
-                           if isinstance(modifier, dict) and type(modifier.get("value")) is int and modifier["value"]
-                           for stat in engine_stats(modifier.get("stat")) if _is_check_stat(stat)], abs)
+    best = _largest_per_roll([(stat, modifier["value"]) for modifier in effect.get("modifiers") or []
+                              if isinstance(modifier, dict) and type(modifier.get("value")) is int and modifier["value"]
+                              for stat in engine_stats(modifier.get("stat")) if _is_check_stat(stat)], abs)
+    # The engine adds the number on every check to the one on a single check: the most common amount
+    # is said once, and a single check gets only what it differs by.
+    singles = _EVERY_ROLL["bonus:checks"]
+    common = Counter(best.get(stat, 0) for stat in singles).most_common(1)[0][0]
+    rows = [("bonus:checks", common)] if common else []
+    return rows + [(stat, best.get(stat, 0) - common) for stat in singles if best.get(stat, 0) != common]
 
 
 def effect_engine_dice(effect: Dict[str, Any]) -> List[Tuple[str, int, int]]:
@@ -953,30 +970,42 @@ def effect_engine_dice(effect: Dict[str, Any]) -> List[Tuple[str, int, int]]:
         if _MODIFIER_DIE.fullmatch(modifier["die"]):
             count, sides = map(int, modifier["die"].split("d"))
             out.extend((stat, (count, sides)) for stat in engine_stats(modifier.get("stat")))
-    return [(stat, *die) for stat, die in _once_per_roll(out, lambda die: die[0] * die[1])]
+    best = _largest_per_roll(out, lambda die: die[0] * die[1])
+    rows: List[Tuple[str, int, int]] = []
+    for wide, singles in _EVERY_ROLL.items():
+        dice = {stat: best[stat] for stat in singles if stat in best}
+        if len(dice) == len(singles) and len(set(dice.values())) == 1:
+            rows.append((wide, *dice[singles[0]]))
+        elif len(dice) > CONDITION_MODIFIER_LIMIT and any(stat == wide for stat, _ in out):
+            # The engine rolls one die of an effect, so a larger one on some checks does not fit beside this.
+            rows.append((wide, *max((die for stat, die in out if stat == wide), key=lambda die: die[0] * die[1])))
+        else:
+            rows.extend((stat, *die) for stat, die in dice.items())
+    return rows
 
 
-def _roll_help_stats(effect: Dict[str, Any]) -> List[str]:
-    """The engine stats of every number or die the effect's record adds to a check, a save or Initiative."""
-    return [stat for modifier in effect.get("modifiers") or []
-            if isinstance(modifier, dict) and (isinstance(modifier.get("die"), str) or modifier.get("value"))
-            for stat in engine_stats(modifier.get("stat"))]
+def _roll_helps(effect: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """[(single roll, "die" | "value")] of every die or number the effect's record adds to a d20 roll."""
+    return [(stat, kind) for modifier in effect.get("modifiers") or [] if isinstance(modifier, dict)
+            for kind in ("die", "value") if modifier.get(kind)
+            for wide in engine_stats(modifier.get("stat")) for stat in _single_rolls(wide)]
 
 
 def uncarried_helps(sheet: Dict[str, Any], cid: str,
-                    carried: Dict[str, List[str]]) -> List[Tuple[str, str, Tuple[str, ...]]]:
-    """(char id, effect name, engine stats) of each help on a d20 roll that the sheet records and the
-    world does not hold. ``carried`` is effectId -> the engine stats it was declared with. A second
-    effect of one name is no loss where the first already helps the roll."""
-    held = {(_effect_name_key(effect), stat) for effect in sheet.get("temporaryEffects") or []
-            if isinstance(effect, dict) for stat in carried.get(str(effect.get("effectId")), ())}
+                    carried: Dict[str, List[Tuple[str, str]]]) -> List[Tuple[str, str, Tuple[str, ...]]]:
+    """(char id, effect name, single rolls) of each help on a d20 roll that the sheet records and the
+    world does not hold. ``carried`` is effectId -> [(engine stat, "die" | "value")] it was declared
+    with. A second effect of one name is no loss where the first already helps the roll."""
+    held = {eid: {(stat, kind) for wide, kind in rows for stat in _single_rolls(wide)} for eid, rows in carried.items()}
     out = []
-    for effect in sheet.get("temporaryEffects") or []:
-        if not isinstance(effect, dict) or not isinstance(effect.get("modifiers"), list):
-            continue
-        lost = tuple(stat for stat in dict.fromkeys(_roll_help_stats(effect))
-                     if (_effect_name_key(effect), stat) not in held
-                     and not (_is_check_stat(stat) and (_effect_name_key(effect), "bonus:checks") in held))
+    effects = [e for e in sheet.get("temporaryEffects") or []
+               if isinstance(e, dict) and isinstance(e.get("modifiers"), list)]
+    for effect in effects:
+        eid, key = str(effect.get("effectId")), _effect_name_key(effect)
+        twins = {stat for other in effects if _effect_name_key(other) == key and str(other.get("effectId")) != eid
+                 for stat, _ in held.get(str(other.get("effectId")), ())}
+        lost = tuple(dict.fromkeys(stat for stat, kind in _roll_helps(effect)
+                                   if (stat, kind) not in held.get(eid, ()) and stat not in twins))
         if lost:
             out.append((cid, str(effect.get("name") or effect.get("effectId")), lost))
     return out
@@ -1068,7 +1097,7 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
     instances: List[str] = []
     seen: set = set()
     dice_names: set = set()
-    carried: Dict[str, List[str]] = {}
+    carried: Dict[str, List[Tuple[str, str]]] = {}
     for effect in live_effects(sheet):
         modifiers = effect_engine_modifiers(effect)
         if modifiers is None:
@@ -1101,6 +1130,13 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
         if effect.get(EFFECT_ENGINE_OWNED) is True:
             dice = tuple(effect_engine_dice(effect))
             numbers = effect_check_numbers(effect)
+            # Rather no help than no world: what does not fit is reported in ``uncarried``.
+            room = (CONDITION_MODIFIER_LIMIT - len(modifiers) - len(_speed_modifiers(effect))
+                    - len(features.rolls(effect)))
+            if len(dice) > room:
+                dice = ()
+            if len(numbers) > room - len(dice):
+                numbers = []
             unrolled = unrolled_die_stats(effect)
             if unrolled:
                 # Fail forward: the effect applies without that die.
@@ -1113,8 +1149,8 @@ def _effect_lines(sheet: Dict[str, Any], cid: str, gaps: List[str],
                 else:
                     dice_names.add(key)
         if effect.get(EFFECT_ENGINE_OWNED) is True:
-            carried[eid] = ["bonus:saves" if kind == "saves" else kind for kind, _ in modifiers + numbers]
-            carried[eid].extend(row[0] for row in dice)
+            carried[eid] = [("bonus:saves" if kind == "saves" else kind, "value") for kind, _ in modifiers + numbers]
+            carried[eid].extend((row[0], "die") for row in dice)
             modifiers.extend(("speed", amount) for amount in _speed_modifiers(effect))
             modifiers.extend(numbers)
         types.append(effect_type_line(effect, modifiers, dice, tid))

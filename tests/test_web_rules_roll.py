@@ -7462,6 +7462,61 @@ def test_one_effect_helps_one_roll_once(mill):
     assert "; 3 +2 -1 Heavy Air +3 Miller's Blessing = 7 vs" in mill.ask(stat="skill:athletics")[1]
 
 
+@pytest.mark.parametrize("wide, narrow, single, other", [
+    ("abilityChecks", "abilityCheck.strength", "check:strength", "skill:stealth"),
+    ("abilityChecks", "abilityCheck.skill.athletics", "skill:athletics", "check:strength"),
+    ("abilityChecks", "initiative", "initiative", "check:dexterity"),
+    ("savingThrows", "savingThrow.wisdom", "save:wisdom", "save:strength")])
+def test_a_larger_help_on_one_roll_replaces_the_help_on_every_roll(mill, wide, narrow, single, other):
+    """nql-557: +2 on every check and +3 on Strength checks gave +5, and of 1d4 and 1d6 only the 1d4 was rolled."""
+    from core.nql import checks
+
+    def scored(stat):
+        return checks.resolve(mill.sheet(), stat, dc=12, faces=[3])
+
+    own = {stat: scored(stat).total for stat in (single, other)}
+    mill.cast("Mill Song", {"stat": wide, "die": "1d4"}, {"stat": narrow, "die": "1d6"})
+    for stat, sides in ((single, 6), (other, 4)):
+        # Two sizes of die over every check need more rows than one effect may have: the die on all of them stays.
+        assert [die["sides"] for die in scored(stat).added] == [sides if wide == "savingThrows" else 4]
+        assert scored(stat).uncounted == []
+    if wide == "savingThrows":
+        return  # a flat number on saves is counted as before
+    mill.cast("Mill Song", {"stat": wide, "value": 2}, {"stat": narrow, "value": 3}, number=2)
+    for stat, amount in ((single, 3), (other, 2)):
+        result = scored(stat)
+        assert (result.total - own[stat], result.uncounted) == (amount, [])
+        assert result.numbers == [{"name": "Mill Song", "amount": amount}]
+    assert mill.sheet()["skills"] == {"Stealth": 3, "Athletics": 2, "Perception": 2} and mill.sheet()["initiative"] == 1
+
+
+@pytest.mark.parametrize("modifiers, stat, amount, lost", [
+    ([{"stat": "abilityCheck." + a, "value": 1} for a in ABILITIES], "skill:athletics", 1, []),
+    ([{"stat": "abilityCheck." + a, "value": 1} for a in ABILITIES[:5]], "check:charisma", 0, []),
+    ([{"stat": "abilityCheck." + a, "value": 1} for a in ABILITIES[:5]], "check:strength", 1, []),
+    ([{"stat": "abilityCheck." + a, "value": n} for n, a in enumerate(ABILITIES, 1)], "check:strength", 0, ["Mill Song"]),
+    ([{"stat": "abilityCheck." + a, "die": "1d4"} for a in ABILITIES], "skill:athletics", None, []),
+    ([{"stat": "abilityCheck." + a, "die": "1d4"} for a in ABILITIES[:5]], "check:strength", 0, ["Mill Song"])])
+def test_a_help_on_many_abilities_never_costs_the_hero_every_check(mill, modifiers, stat, amount, lost):
+    """The engine takes 16 modifiers of one effect and refuses the whole world of one with more."""
+    from core.nql import checks
+
+    alone = checks.resolve(mill.sheet(), stat, dc=12, faces=[3])
+    mill.cast("Mill Song", *modifiers)
+    scored = checks.resolve(mill.sheet(), stat, dc=12, faces=[3])
+    assert scored.ok and scored.uncounted == lost and bool(scored.added) is (amount is None)
+    assert 1 <= scored.total - alone.total <= 4 if amount is None else scored.total - alone.total == amount
+
+
+def test_a_number_that_does_not_fit_beside_a_die_is_named_as_not_counted(mill):
+    from core.nql import checks
+
+    mill.cast("Mill Song", {"stat": "abilityChecks", "die": "1d4"},
+              *({"stat": "abilityCheck." + a, "value": n} for n, a in enumerate(ABILITIES, 1)))
+    scored = checks.resolve(mill.sheet(), "check:strength", dc=12, faces=[3])
+    assert [die["sides"] for die in scored.added] == [4] and scored.numbers == [] and scored.uncounted == ["Mill Song"]
+
+
 def test_one_spell_cast_twice_helps_once_and_a_help_on_every_check_is_no_loss(mill):
     """Two effects of one name do not combine (D-889b-neq-1), and the second is not called lost where the first helps."""
     from copy import deepcopy

@@ -413,16 +413,19 @@ def totals(status: Dict[str, Any]) -> Dict[str, int]:
 
 
 def effect_numbers(status: Dict[str, Any], stat: str) -> List[Tuple[str, int]]:
-    """[(condition instance id, amount)]: the flat numbers of live effects inside one stat of a status
+    """[(condition instance id, amount)]: the flat number of each live effect inside one stat of a status
     record, from the engine's own terms: the stat's contributions and those of the bonus stats it reads."""
     records = {r["stat"]: r for r in status.get("stats") or []
                if isinstance(r, dict) and isinstance(r.get("stat"), str)}
     terms = ((records.get(stat) or {}).get("recipe") or {}).get("terms") or []
     read = [stat] + [t["term"]["stat"] for t in terms
                      if t.get("active") and str((t.get("term") or {}).get("stat")).startswith("bonus:")]
-    return [(c["condition_origin"]["instance"], c["amount"])
-            for name in read for c in (records.get(name) or {}).get("contributions") or []
-            if str((c.get("condition_origin") or {}).get("instance")).startswith("fx:")]
+    sums: Dict[str, int] = {}
+    for contribution in (c for name in read for c in (records.get(name) or {}).get("contributions") or []):
+        instance = str((contribution.get("condition_origin") or {}).get("instance"))
+        if instance.startswith("fx:"):
+            sums[instance] = sums.get(instance, 0) + contribution["amount"]
+    return [(instance, amount) for instance, amount in sums.items() if amount]
 
 
 ROLL_LABELS = {"bonus:checks": "ability checks", "bonus:saves": "saving throws", "bonus:d20": "all d20 rolls",

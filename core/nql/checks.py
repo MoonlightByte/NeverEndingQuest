@@ -92,9 +92,7 @@ def added_dice(sheet: Dict[str, Any], records: Any) -> List[Dict[str, Any]]:
 def uncounted(world: Any, cid: str, stat: str) -> List[str]:
     """The names of the sheet's effects whose record helps this roll but which the world does not hold
     (genesis ``uncarried``): the roll is made without them, so nothing may say that they applied."""
-    every = {"save": "bonus:saves"}.get(stat.partition(":")[0], "bonus:checks")
-    return list(dict.fromkeys(name for holder, name, stats_ in world.uncarried
-                              if holder == cid and (stat in stats_ or every in stats_)))
+    return list(dict.fromkeys(name for holder, name, stats_ in world.uncarried if holder == cid and stat in stats_))
 
 
 def combine(requested: Optional[str], conditions: str) -> str:
