@@ -7237,14 +7237,15 @@ def test_the_journal_tells_what_was_done_and_what_was_tried(salt_road, monkeypat
              2: [{"id": "free", "label": "Get past the bandits in the second smithy", "done": {"resolved": [
                  {"locationId": "RO06", "occupant": "bandit"}]}}]}
 
-    def journal(lost=True, outcome="died"):
-        """The log of each step as the writer of the journal reads it."""
+    def journal(lost=True, outcome="died", said=""):
+        """The log of each step as the writer of the journal reads it. said: why the storyteller ends the second one."""
         game.begin(("RO02", None), ("RO06", None), ("RO03", None), parts=parts)
         game.go("RO02"), game.tell(1), game.look()
         checks_state.add_result("a roll", won=_won(game.module, "RO02", "skill:athletics" if lost else "skill:survival", missed=True))
         game.go("RO06"), game.tell(2), game.end(outcome), game.look()
+        ended = ["PP002"] if said and game.tell(2, "completed", aheadReason=said) == "applied" else []
         game.go("RO03"), game.tell(3)
-        assert sorted(game.look() + game.look()) == ["PP001", "PP002"]
+        assert sorted(game.look() + game.look() + ended) == ["PP001", "PP002"]
         plot = quest_record.module_plot(game.module, told=True)
         monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda batch: sent.append(batch) or dict.fromkeys(batch, "Text."))
         built = quest_player_formatter._build_player_quests(game.module, plot, "digest")
@@ -7266,8 +7267,21 @@ def test_the_journal_tells_what_was_done_and_what_was_tried(salt_road, monkeypat
     log = journal(lost=False, outcome="surrendered")
     assert log["PP001"][-1] == {"kind": "completed", "text": "", "ahead": ["PP001.bellows"], "reason": "the story went on to Step 2"}
     assert log["PP002"][-1]["text"].endswith(": 2 surrendered.")
+    # The storyteller's own reason stays, and what it is the reason for. A label that ends with ! or ? has its end.
+    parts[1][1]["label"], parts[2][0]["label"] = "Can the bellows of the first smithy be mended?", "Free the second smithy!"
+    log = journal(said="They took the salt boat past the first smithy.")
+    assert log["PP002"][-1] == {"kind": "completed", "text": "Told 2.", "ahead": ["PP001"],
+                                "reason": "They took the salt boat past the first smithy."}
+    assert log["PP001"][1]["text"] == "Tried at RO02, by a check the party lost: Can the bellows of the first smithy be mended?"
+    assert journal()["PP002"][-1]["text"] == "Free the second smithy! %s: 2 died." % name
+    # An older game may hold a step that the storyteller ended with a part open: it was tried, and the reason stays with it.
+    old = game.step(1)
+    old["log"][-1]["reason"] = "The smith does it alone."
+    row = quest_player_formatter._as_they_ended(game.module, {"PP001": old})["PP001"]
+    assert [entry["kind"] for entry in row["log"]] == ["started", "note", "completed"] and row["log"][-1] == old["log"][-1]
+    assert old["log"][-1]["ahead"] == ["PP001.bellows"]
     # A record that cannot be read leaves the journal as it was.
-    quests = {"PP002": game.step(2)}
+    quests = {"PP001": game.step(1)}
     monkeypatch.setattr(checks_state, "load_checks_state", lambda: 1 / 0)
     assert quest_player_formatter._as_they_ended(game.module, quests) is quests
 

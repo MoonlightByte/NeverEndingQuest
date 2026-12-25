@@ -1381,11 +1381,17 @@ def _became(module, row, root) -> str:
     return "".join(" " + text for text in dict.fromkeys(out))
 
 
+def _stopped(label) -> str:
+    """This label as a sentence with one end: its own ! or ?, else a full stop."""
+    text = " ".join(label.split()).rstrip(".")
+    return text if text[-1:] in ("!", "?") else text + "."
+
+
 def _part_done(module, key, row, root) -> bool:
     from core.nql import occupants
 
     request_id, became = "part:%s:%s" % (module, key), _became(module, row, root)
-    text = row["label"].strip().rstrip(".") + "." + became if became else row["label"]
+    text = _stopped(row["label"]) + became if became else row["label"]
     line = "complete quest %s impact %s;" % (q(quest_id(module, key)), q(clean(text)[0]))
     answer = occupants.request(line, request_id, root=root, bounded=True)
     if answer and answer.get("ok"):
@@ -1407,7 +1413,8 @@ def _brought(own, view) -> Optional[str]:
 def as_it_ended(module, quests, *, root=".") -> Dict[str, Any]:
     """The ended ``quests`` ({id: entry}) with parts as the writer of the player's journal reads them. One whose own parts
     are all done was done, and passed over nothing, though the engine closed it before an earlier one. A part that the
-    party tried and lost the check for was tried, not left out. Never the storyteller's or the reviewer's text."""
+    party tried and lost the check for was tried, not left out. Where the storyteller said why the story went ahead, that
+    stays as it stands. Never the storyteller's or the reviewer's text."""
     from core.managers import checks_state
 
     module = (module or "").replace(" ", "_")
@@ -1415,27 +1422,29 @@ def as_it_ended(module, quests, *, root=".") -> Dict[str, Any]:
     parts = {key: own for key, own in parts.items() if any(e.get("ahead") for e in quests[key].get("log") or [])}
     view, out = quest_view(module, root=root) or {} if parts else {}, dict(quests)
     lost = checks_state.kept_checks(checks_state.load_checks_state(), "placeMissed") if parts else []
+    titles = _titles(module, root) if parts else {}
+    engines = {clean(WENT_ON % name)[0] for name in (*titles, *titles.values())}  # its own reasons, as _ahead writes them
     for ident, own in parts.items():
         done, log = all((view.get(key) or {}).get("status") == "completed" for key in own), []
         for entry in quests[ident]["log"]:
-            ahead = entry.get("ahead") or []
-            if done and ahead:
+            ahead, own_reason = entry.get("ahead") or [], (entry.get("reason") or "") in engines
+            if done and ahead and own_reason:
                 entry = dict(entry, ahead=[], reason="", text=entry.get("text") or _brought(own, view) or "")
             for key in [key for key in ahead if key in own and not done]:
                 place = next((r["placeName"] for r, _ in reversed(lost) for row in quest_parts.ways(own[key]).get("checks", ())
                               if r["place"][0].replace(" ", "_") == module and r["place"][1] == row["locationId"]
                               and (r["stat"], r["dc"]) == (row["stat"], row["dc"]) and r.get("placeName")), None)
                 if place:
-                    log.append({"kind": "note", "text": TRIED % (place, " ".join(own[key]["label"].split()).rstrip("."))})
+                    log.append({"kind": "note", "text": TRIED % (place, _stopped(own[key]["label"]))})
                     left = [other for other in entry["ahead"] if other != key]
-                    entry = dict(entry, ahead=left, reason=entry.get("reason") if left else "")
+                    entry = dict(entry, ahead=left, reason=entry["reason"] if left else "") if own_reason else entry
             log.append(entry)
         out[ident] = dict(quests[ident], log=log)
     return out
 
 
 # The counterpart of the sentence of a won check (won_notes in core/managers/checks_runtime.py).
-TRIED = "Tried at %s, by a check the party lost: %s."
+TRIED = "Tried at %s, by a check the party lost: %s"
 
 
 def _close_with_parts(module, root) -> List[str]:
