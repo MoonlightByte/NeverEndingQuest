@@ -4894,6 +4894,24 @@ def test_a_foe_and_its_puzzle_stay_two_deeds_where_the_author_wrote_two(forges):
 
 
 @RIVAL
+@pytest.mark.parametrize("done", [GUARD, {"solved": ["riddle"]}, None], ids=["foe", "puzzle", "completion"])
+def test_a_won_fight_ends_the_step_though_the_xp_record_cannot_be_read(forges, done):
+    from utils import quest_record
+
+    game = forges
+    _with_a_guard(game)
+    if done:
+        game.begin([{"id": "upper", "label": "Reach the upper forge", "done": done}])
+    else:
+        game.begin([], completion={"version": 1, "impact": "The way is free.", **GUARD})
+    game.tell("SQ001", "in progress")
+    game.fight(1, 1)
+    (game.root / "modules" / "event_xp.json").write_text('{"version": 1, "subjects": {"occ:x": {"xp": "many"}}}', encoding="utf-8")
+    game.look()
+    assert quest_record.quest_view(game.module)["SQ001"]["status"] == "completed"
+
+
+@RIVAL
 def test_the_puzzle_of_a_foe_who_went_unpaid_pays_nothing(forges):
     """The record has them gone and nobody was paid for it: the riddle is solved, and is no way to the pay."""
     game, solve = forges, _with_a_guard(forges)

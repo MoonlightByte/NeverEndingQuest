@@ -691,10 +691,20 @@ def _puzzle_key(module, puzzle_id):
     return f"puzzle:{module}/{puzzle_id}"
 
 
+def _on_record(root):
+    """The ledger to look things up in. One that cannot be read says nothing: a quest that is over by another record
+    still ends (#2577). Paying reads it by `_ledger`, which refuses."""
+    try:
+        return _ledger(_coordinator(root), root)[1]
+    except ValueError as exc:
+        warning("EVENT XP: the record cannot be read (%s)" % exc, category="xp_tracking")
+        return {"subjects": {}}
+
+
 def solved_puzzles(module, root="."):
     """The ids of the module's puzzles that are on record as solved."""
     prefix = _puzzle_key(module, "")
-    return {key[len(prefix):] for key, row in _ledger(_coordinator(root), root)[1]["subjects"].items()
+    return {key[len(prefix):] for key, row in _on_record(root)["subjects"].items()
             if key.startswith(prefix) and row.get("source") == "puzzle"}
 
 
