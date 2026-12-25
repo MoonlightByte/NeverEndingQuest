@@ -530,15 +530,15 @@ def settle_foes(outline: Dict[str, Any], level: int) -> None:
 def set_strength(outline: Dict[str, Any], level: int, heroes: int) -> None:
     """The targetCR of each creature brief by the place where it is met, for the party as it begins: the story had a foe
     of CR 1 at the first corner, where a hero alone lost more often than won (#2577). The foe of an area gets the rating
-    of its fight, the higher one only at the beat that ends the story; one that stands in several areas the lowest of
+    of its fight, the higher one only at the beat of the last fight; one that stands in several areas the lowest of
     them. Whoever else has a brief is never above that. In place."""
     easy, hard = (rating_for(level, heroes, last) for last in (False, True))
     if easy is None:
         return
-    end = the_end(beat for beat in outline["beats"] if not _may_be_left_out(beat))
+    height = the_height(outline["beats"])
     met: Dict[str, List[float]] = {}
     for area in outline["areas"]:
-        met.setdefault(area["foe"]["creature"], []).append(hard if area["foe"]["beatId"] == end else easy)
+        met.setdefault(area["foe"]["creature"], []).append(hard if area["foe"]["beatId"] == height else easy)
     against = outline["opposition"]["name"].strip().casefold()
     for brief in outline["creatureBriefs"]:
         if brief["name"] in met:
@@ -582,10 +582,10 @@ def the_end(beats: Iterable[Mapping[str, Any]]) -> str:
 
 def the_height(beats: Iterable[Mapping[str, Any]]) -> str:
     """The beat of the last fight: the height that ends the story. Where a quieter beat follows it, or it is one of
-    several, the last height in the list; not the first, as it had been (#2577)."""
+    several, the last height in the list; not the first, as it had been. What may be left out follows no one (#2577)."""
     beats = list(beats)
     heights = [beat["id"] for beat in beats if beat["isCrescendo"]]
-    end = the_end(beats)
+    end = the_end(beat for beat in beats if not _may_be_left_out(beat))
     return end if end in heights else heights[-1]
 
 
