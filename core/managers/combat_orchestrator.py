@@ -663,7 +663,34 @@ def _check_asked_slot_level(encounter, pending, batch):
                 intent.get("actorId"), {"askedSlotLevel": asked})
 
 
-def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_intents=None, reply=None):
+def _each_die_ask(request, terms):
+    """Code's ask again for an open typed roll that got too few or too many
+    numbers, in the words of the auto-hit spell's (#652): "One number for each
+    die, please: two d8s for healing, or I can roll them.\""""
+    dice = " and ".join(_spoken_dice(count, sides) for count, sides in terms)
+    purpose = _GAME_ROLL_PURPOSE.get(str(request.get("requestedPhase") or "").strip().casefold())
+    asked = "%s%s" % (dice, " " + purpose if purpose else "")
+    if sum(count for count, _sides in terms) == 1:
+        return "One number, please: %s, or I can roll it." % asked
+    return "One number for each die, please: %s, or I can roll them." % asked
+
+
+def _ask_again_for_each_die(pending, text):
+    """Bare numbers for the model's open typed roll, but not one for each die
+    (a total, say): the player is asked again at no call, and the ask stays
+    open as it was. T096 could only copy them, and a true copy that is short or
+    long is no answer it can mend. Any other line goes on as before."""
+    exchanges = live_exchanges(pending)
+    asked = exchanges[-1] if exchanges else {}
+    terms = _roll_die_terms(asked.get("requestedRoll")) if asked.get("dmRequest") else None
+    if (terms and isinstance(text, str) and _FACE_LIST.match(text)
+            and len(re.findall(r"\d+", text)) != sum(count for count, _sides in terms)):
+        raise CombatTurnPaused("The open roll wants one number for each die",
+                               player_message=_each_die_ask(asked, terms))
+
+
+def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_intents=None, reply=None,
+                                correction=None):
     """3b (D-KW-8): the faces of the roll the player just answered are a typed
     field, playerRoll={phase, faces: one list per die term}; code never reads
     them from the player's sentence. The model copies the player's numbers;
@@ -674,7 +701,9 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
     them (#1118, D-1118-1). They are checked against the typed request (the
     previous exchange's requestedRoll): a wrong shape is a correction, a face
     the die cannot show asks the player again, and a playerRoll with no typed
-    request behind it is dropped. The engine scores a checked save (resolver)."""
+    request behind it is dropped. Too few or too many numbers are the player's
+    too: they are asked again, in code's words (_each_die_ask). The engine
+    scores a checked save (resolver)."""
     exchanges = live_exchanges(pending)
     previous = exchanges[-2] if len(exchanges) >= 2 and isinstance(exchanges[-2], dict) else {}
     last = exchanges[-1] if exchanges and isinstance(exchanges[-1], dict) else {}
@@ -722,6 +751,11 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 for group, (count, _sides) in zip(faces, terms)
             )
         )
+        numbers = (sum(len(group) for group in faces)
+                   if isinstance(faces, list) and all(isinstance(group, list) for group in faces) else 0)
+        # The planner may have miscopied a good answer: it is corrected once before the player is asked.
+        told = isinstance(correction, dict) and isinstance((correction.get("details") or {}).get("playerRoll"), dict)
+        miscounted = told and numbers > 0 and numbers != sum(count for count, _sides in terms)
         labelled = phase is None or str(roll.get("phase") or "").strip().lower() == phase
         hit = _stated_hit(intent)
         if (shaped and not labelled and hit
@@ -739,7 +773,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 window_kind="player",
                 actor_count=len(pending.get("actorIds") or []),
             )
-        elif not (shaped and labelled):
+        elif not miscounted and not (shaped and labelled):
             feedback = {"playerRoll": {"requestedRoll": previous.get("requestedRoll"), "phase": phase}}
             if hit and phase == "damage":
                 # R1: a damage roll answers a hit already ruled; the correction
@@ -754,7 +788,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 feedback,
             )
         for group, (_count, sides) in zip(faces, terms):
-            if all(1 <= face <= sides for face in group):
+            if not miscounted and all(1 <= face <= sides for face in group):
                 continue
             # C2b (#1118, D-1118-4 A): the typed request is kept (re-stored
             # first, as the player saw it); the DM says the numbers do not fit
@@ -771,7 +805,8 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 weapon_roll=previous.get("weaponRoll"),
                 timeout_seconds=None,
             )
-            message = str(previous.get("dmRequest") or "").strip()
+            message = (_each_die_ask(previous, terms) if miscounted
+                       else str(previous.get("dmRequest") or "").strip())
             if restore["attack_binding"] is not None:
                 restore["expected_pending"] = pending
                 restore["invocation_claim"] = (reply or {}).get("invocation_claim")
@@ -779,8 +814,8 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
             saved = record_pending_player_request(encounter_path, pending.get("turnId"), message, **restore)
             asked = {"label": phase or "roll", "phase": phase,
                      "dice": [{"count": count, "sides": die} for count, die in terms], "eachDie": False}
-            reworded = _open_roll_reply(encounter, pending, str(last.get("playerInput") or ""), asked, reply,
-                                        follow_up=False, unfitting=True)
+            reworded = None if miscounted else _open_roll_reply(
+                encounter, pending, str(last.get("playerInput") or ""), asked, reply, follow_up=False, unfitting=True)
             if reworded is not None:
                 message = reworded
                 if saved is not None:
@@ -4938,6 +4973,7 @@ def execute_agentic_turn(
                         asked = live_exchanges(pending)[-1]
                         _show_game_roll(asked, game_roll)
                 elif game_roll is None:
+                    _ask_again_for_each_die(pending, player_input)
                     append_pending_player_input(
                         encounter_path,
                         pending.get("turnId"),
@@ -5317,7 +5353,7 @@ def execute_agentic_turn(
             # 3b: the answered roll's typed faces fit the typed request.
             if _check_answered_roll_faces(
                 encounter_path, encounter, pending, batch, immutable_voice_intents,
-                reply={"intent_provider": intent_provider, "characters": provider_characters,
+                correction=correction, reply={"intent_provider": intent_provider, "characters": provider_characters,
                        "spell_references": spell_references, "invocation_claim": invocation_claim,
                        "voice_intents": immutable_voice_intents, "character_paths": character_paths},
             ) == _GAME_ROLL_RERULE:

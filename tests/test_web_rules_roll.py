@@ -646,6 +646,83 @@ def test_idle_snapshot_offers_continue_for_saved_creation(game, tmp_path, monkey
         client.disconnect()
 
 
+@pytest.mark.parametrize("die,phase,line,copied,good,asked", [
+    ("2d8", "healing", "4", None, "5 2", "One number for each die, please: two d8s for healing, or I can roll them."),
+    ("2d8", "healing", "9", None, "5, 2", "One number for each die, please: two d8s for healing, or I can roll them."),
+    ("2d8", "healing", "4 3 2", None, "5 2", "One number for each die, please: two d8s for healing, or I can roll them."),
+    ("2d20", "attack", "17", None, "17 4", "One number for each die, please: two d20s to hit, or I can roll them."),
+    ("1d8+2d6", "damage", "12", None, "5 2 6",
+     "One number for each die, please: d8 and two d6s for damage, or I can roll them."),
+    ("1d20", "check", "14 3", None, "14", "One number, please: d20 for your check, or I can roll it."),
+    ("2d8", "healing", "That makes nine!", [[9]], "5 2",
+     "One number for each die, please: two d8s for healing, or I can roll them."),
+    ("1d8+2d6", "damage", "Five and six.", [[5], [6]], "5 2 6",
+     "One number for each die, please: d8 and two d6s for damage, or I can roll them."),
+    # The player's numbers are right and the planner copies them wrongly once: it is corrected, the player is not asked.
+    ("2d8", "healing", "5 2", [[7]], "5 2", None),
+    ("2d8", "healing", "5 and 2", [[17]], "5 2", None),
+    ("2d8", "healing", "A 5 and a 3, adding up to 8", [[5], [3], [8]], "5 3", None),
+])
+def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, phase, line, copied, good, asked):
+    """A wrong count of bare numbers is asked again by code at once; one in the planner's copy after one correction."""
+    import json
+    from core.managers import combat_orchestrator as co
+
+    actor = {"name": "Ren", "type": "player", "combatantId": "a", "currentHitPoints": 8, "maxHitPoints": 20,
+             "status": "alive", "initiative": 15, "faction": "party"}
+    enemy = dict(actor, name="Bandit", type="enemy", combatantId="b", initiative=8, faction="hostile")
+    path = tmp_path / "fight.json"
+    path.write_text(json.dumps({"encounterId": "e", "round": 1, "creatures": [actor, enemy],
+                                "combatState": {"pipelineMode": "agentic"}}))
+    calls = []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        told = (kwargs.get("correction") or {}).get("details", {}).get("playerRoll")
+        assert bool(kwargs.get("correction")) == bool(told) == bool(copied and len(calls) == 3), kwargs["correction"]
+        mine = {"actorId": "a", "mode": "adjudicated", "action": "improvise", "targets": [], "resources": [], "effects": []}
+        if len(calls) == 1:
+            mine["requiresPlayerInput"] = {"kind": "roll", "phase": phase, "die": die, "prompt": "Roll."}
+        elif copied and len(calls) <= (3 if asked else 2):
+            mine["playerRoll"] = {"phase": phase, "faces": copied}
+            if phase == "damage":
+                mine["targets"] = [{"combatantId": "b", "hpDelta": -11}]
+        else:
+            numbers = [int(x) for x in good.replace(",", " ").split()]
+            groups = [[numbers.pop(0) for _ in range(count)] for count, _sides in co._roll_die_terms(die)]
+            mine["playerRoll"] = {"phase": phase, "faces": groups}
+            mine["requiresPlayerInput"] = {"kind": "choice", "prompt": "The dice stand. What next?"}
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            mine, {"actorId": "b", "mode": "known", "action": "defend"}]}
+
+    def submit(text):
+        with pytest.raises(co.CombatTurnPaused) as pause:
+            co.execute_agentic_turn(str(path), ["a", "b"], {}, {}, text, intent_provider=scripted,
+                                    narrator=lambda *args: pytest.fail("Unexpected narration"))
+        pending = json.loads(path.read_text())["combatState"]["pendingTurn"]
+        return pause.value.player_message, co.open_roll_request(pending), pending["playerExchanges"]
+
+    message, card, before = submit("I steady myself.")
+    assert message == "Roll." and card
+    if asked is None:
+        message, again, _exchanges = submit(line)
+        assert (message, again, len(calls)) == ("The dice stand. What next?", None, 3)
+        return
+    for _ in range(2 if copied is None else 1):
+        message, again, exchanges = submit(line)
+        assert message == asked and again == card
+    # Bare numbers cost no call and leave the ask as it was; other words are read once and kept.
+    assert len(calls) == (3 if copied else 1)
+    if copied:
+        assert [x["playerInput"] for x in exchanges] == ["I steady myself.", line]
+        assert {k: v for k, v in exchanges[-1].items() if k.startswith("requested")} == {
+            k: v for k, v in before[-1].items() if k.startswith("requested")}
+    else:
+        assert exchanges == before
+    message, card, _exchanges = submit(good)
+    assert message == "The dice stand. What next?" and card is None and len(calls) == (4 if copied else 2)
+
+
 @pytest.mark.parametrize("choice_kind", ["choice", "check"])
 @pytest.mark.parametrize("ability,skill,label", [
     ("strength", "athletics", "Strength (Athletics)"),
