@@ -496,7 +496,8 @@ def standing(module, *, root=".") -> List[Tuple[str, str, List[Dict[str, Any]]]]
 
 def aimed_at(won, *, root=".") -> List[str]:
     """The occupant ids at whom this won check was aimed: an open part has it among its ways, beside the end of a foe of
-    the same place. Not a check made without the thing that it needs. ``won``: its typed record."""
+    the same place, and names everybody there who could be meant (_nobody_else). Not a check made without the thing that
+    it needs. ``won``: its typed record."""
     module, place = won["place"][0].replace(" ", "_"), won["place"][1]
     seen, out = Seen(module, (), root=root), []
     for _, _, rows in standing(module, root=root):
@@ -506,10 +507,30 @@ def aimed_at(won, *, root=".") -> List[str]:
                     (check["locationId"], check["stat"], check["dc"]) == (place, won["stat"], won["dc"])
                     and seen.ready(check) is not False for check in way.get("checks", ())):
                 continue
-            for foe in way.get("resolved", ()):
-                if foe["locationId"] == place:
-                    out += ["occ:%s/%s/%s" % (module, place, foe["occupant"]), seen.people.get((place, foe["occupant"]))]
-    return [oid for oid in dict.fromkeys(out) if oid]
+            named = [oid for foe in way.get("resolved", ()) if foe["locationId"] == place
+                     for oid in ("occ:%s/%s/%s" % (module, place, foe["occupant"]), seen.people.get((place, foe["occupant"]))) if oid]
+            out += named if named and _nobody_else(named, won["stat"], seen, place) else []
+    return list(dict.fromkeys(out))
+
+
+def _nobody_else(named, stat, seen: Seen, place) -> bool:
+    """Whether at this place the engine has nobody on record, now, who could be meant by this check but those ``named``:
+    another creature for Animal Handling, another person for a talk, or somebody else of the kind of those who are named.
+    The player persuaded one person, and the villain who stood beside her was paid for (evening 47). Companions are not
+    counted, nor those who left or died. False when the record cannot be read."""
+    from core.managers.campaign_manager import default_visible_waits
+    from core.nql import occupants
+
+    spot = occupants.place_id(seen.module, place)
+    with default_visible_waits("who_is_here"):
+        answer = occupants.request(view=(spot,), root=seen.root, create=False)
+    if not answer or not answer.get("ok"):
+        return False
+    ours = {row.get("occupantId") for row in seen.party.get("partyNPCs") or []}
+    here = {row["id"]: row["kind"] for row in answer["live_state"]["occupants"]
+            if row["location"] == spot and row.get("count") != 0 and row["id"] not in ours}
+    meant = {"creatures" if stat == "skill:animal-handling" else "person"} | {here[oid] for oid in named if oid in here}
+    return all(oid in named for oid, kind in here.items() if kind in meant)
 
 
 def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:

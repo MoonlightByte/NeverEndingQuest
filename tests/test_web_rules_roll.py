@@ -5824,6 +5824,130 @@ def test_a_check_stands_when_its_foe_cannot_be_read(rivals, monkeypatch):
     assert game.roll("skill:persuasion") == [1] and game.each() == before
 
 
+@pytest.fixture
+def crowded(rivals):
+    """The third forge with others in it. `fill` puts people ({name: how they feel}) and beasts there and ties the named ones
+    to the check of the step; `ids` are theirs."""
+    import json
+
+    game = rivals
+    path = game.root / "modules" / game.module / "areas" / "RO001_BU.json"
+
+    def fill(stat, foes, people=(), beasts=(), dc=1):
+        area = json.loads(path.read_text(encoding="utf-8"))
+        room = next(room for room in area["locations"] if room["locationId"] == "RO06")
+        rival = room["monsters"][0]
+        room.update(npcs=[dict(name=name, description="Soot on both hands.", disposition=feels) for name, feels in dict(people).items()],
+                    monsters=[dict(rival, name=name) for name in beasts])
+        path.write_text(json.dumps(area), encoding="utf-8")
+        block = json.loads((game.root / "modules" / game.module / "monsters" / "rival.json").read_text(encoding="utf-8"))
+        for name in beasts:
+            (game.root / "modules" / game.module / "monsters" / (name.lower() + ".json")).write_text(
+                json.dumps(dict(block, name=name)), encoding="utf-8")
+        step = game.step(stat, dc=dc)
+        slugs = [name.lower().replace(" ", "_") for name in foes]
+        step["done"]["resolved"] = [{"locationId": "RO06", "occupant": slug} for slug in slugs]
+        game.anew([step, game.step("skill:athletics", foe=None, ident="lower")])
+        game.tell("SQ001", "in progress")
+        game.ids = {name: "occ:%s/RO06/%s" % (game.module, name.lower().replace(" ", "_")) for name in [*dict(people), *beasts]}
+        assert set(feelings()) == set(game.ids)
+
+    def feelings():
+        live = json.loads((game.root / "live_state.json").read_text())
+        rows = {row["id"]: row for row in live["occupants"]}
+        return {name: rows[oid]["attitude"] for name, oid in game.ids.items() if oid in rows}
+
+    def act(action, name, **more):
+        assert game.occupants.apply_dm_action(action, dict(occupantId=game.ids[name], **more), "crowd:%s" % name, game.module, "RO06")["ok"]
+
+    game.fill, game.feelings, game.act = fill, feelings, act
+    return game
+
+
+@RIVAL
+def test_the_villain_is_not_dealt_with_when_the_player_persuades_the_one_beside_him(crowded):
+    """Evening 47, screens 110 to 112: Persuasion DC 13 was asked for a talk with Lysa, and the reeve who stood there too was
+    paid for, 100 XP. Later the party really deals with him: that pays, once."""
+    from core.managers import checks_runtime
+
+    game, talk = crowded, dict(characterName="Mara", stat="skill:persuasion", dc=13,
+                               reason="presenting your plan to protect witnesses and bring them together")
+    game.fill("skill:persuasion", ["Reeve Harlan Wexley"], {"Reeve Harlan Wexley": "hostile", "Lysa Crowl": "indifferent"}, dc=13)
+    before = game.each()
+    assert checks_runtime.stage_roll_check(talk)["pending"] and checks_runtime.settle_pending_rolls("18", [])["settled"]
+    assert game.each() == before and game.feelings() == {"Reeve Harlan Wexley": "hostile", "Lysa Crowl": "indifferent"}
+    assert game.ids["Reeve Harlan Wexley"] not in game.ledger()["subjects"]
+    assert commit_all(game, [stand_down(game.ids["Reeve Harlan Wexley"])]) is None
+    assert min(now - then for now, then in zip(game.each(), before)) > 0
+
+
+HOSTILE, KIND = "hostile", "friendly"
+
+
+@RIVAL
+@pytest.mark.parametrize("stat, foes, people, beasts, dealt", [
+    ("skill:persuasion", ["Harl"], {"Harl": HOSTILE}, [], True),
+    ("skill:intimidation", ["Harl"], {"Harl": HOSTILE}, [], True),
+    ("skill:persuasion", ["Harl"], {"Harl": HOSTILE, "Edda": KIND}, [], False),
+    ("skill:intimidation", ["Harl"], {"Harl": HOSTILE, "Edda": HOSTILE}, [], False),
+    ("skill:persuasion", ["Harl", "Edda"], {"Harl": HOSTILE, "Edda": HOSTILE}, [], True),
+    ("skill:persuasion", ["Harl"], {"Harl": HOSTILE}, ["Boar"], True),
+    ("skill:animal-handling", ["Boar"], {"Edda": KIND}, ["Boar"], True),
+    ("skill:animal-handling", ["Boar"], {}, ["Boar", "Goat"], False),
+    # A foe whom the game keeps as a creature may talk too: then another of that kind could be meant.
+    ("skill:persuasion", ["Boar"], {}, ["Boar"], True),
+    ("skill:persuasion", ["Boar"], {}, ["Boar", "Goat"], False),
+    ("skill:persuasion", ["Boar"], {"Edda": KIND}, ["Boar"], False),
+], ids=str)
+def test_a_won_check_deals_with_a_foe_only_when_nobody_else_could_be_meant(crowded, stat, foes, people, beasts, dealt):
+    game = crowded
+    game.fill(stat, foes, people, beasts)
+    before, felt = game.each(), game.feelings()
+    assert game.roll(stat) == [1]
+    assert game.feelings() == {**felt, **({name: "indifferent" for name in foes} if dealt else {})}
+    assert (game.each() != before) is dealt
+    game.look()
+    assert game.states()["upper"] == "completed"  # what the step makes of the check is as it was
+
+
+@RIVAL
+@pytest.mark.parametrize("case, dealt", [
+    ("left", True), ("died", True), ("went to the next forge", True), ("joined the hero", True), ("is a companion", True),
+    ("left and came back", False), ("the record is gone", False), ("the engine is down", False)])
+def test_who_is_there_is_read_when_the_check_is_settled(crowded, monkeypatch, case, dealt):
+    """The die was asked for while Edda stood there. What counts is the record at the moment of the answer."""
+    import json
+    from core.managers import checks_runtime
+
+    game, stat = crowded, "skill:persuasion"
+    game.fill(stat, ["Harl"], {"Harl": HOSTILE, "Edda": KIND})
+    assert checks_runtime.stage_roll_check(dict(characterName="Mara", stat=stat, dc=1, reason="facing Harl"))["pending"]
+    before = game.each()
+    if case.startswith("left"):
+        game.act("resolveOccupant", "Edda", outcome="departed", reason="went home")
+    elif case == "died":
+        game.act("resolveOccupant", "Edda", outcome="died", reason="fell ill")
+    elif case.startswith("went"):
+        game.act("moveOccupant", "Edda", locationId="RO05")
+    elif case == "joined the hero":
+        reply = game.occupants.request('resolve occupant "%s" as joined because "came along";' % game.ids["Edda"], "crowd:joins")
+        assert reply["ok"], reply
+    if case in ("joined the hero", "is a companion"):
+        game.party.update(partyNPCs=[dict(name="Edda", occupantId=game.ids["Edda"])])
+        (game.root / "party_tracker.json").write_text(json.dumps(game.party))
+        (game.root / "characters" / "edda.json").write_text(json.dumps(
+            dict(name="Edda", level=1, experience_points=0, hitPoints=9, maxHitPoints=9)))
+    if case.endswith("came back"):
+        reply = game.occupants.request('return occupant "%s" from departed "went home";' % game.ids["Edda"], "crowd:back")
+        assert reply["ok"], reply
+    read = game.occupants.request
+    if case.startswith("the "):
+        answer = None if case == "the record is gone" else {"ok": False}
+        monkeypatch.setattr(game.occupants, "request", lambda *a, **k: answer if k.get("view") and not a else read(*a, **k))
+    assert checks_runtime.settle_pending_rolls("20", [])["settled"]
+    assert (game.feelings()["Harl"], game.each() != before) == (("indifferent", True) if dealt else ("hostile", False))
+
+
 def _with_a_guard(game):
     """The Rival at RO06 guards the upper forge, and lets the party pass who answers a riddle."""
     import json
