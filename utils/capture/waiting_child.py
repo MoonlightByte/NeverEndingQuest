@@ -144,7 +144,11 @@ def prepare(provider, start):
     with _lock:
         if _held:
             return
-        key = _key(provider)
+        try:
+            key = _key(provider)
+        except Exception:
+            # The folder cannot be read just now. An answer may be on its way.
+            return
         if _waiting is not None:
             if _waiting.usable(key):
                 _waiting.last_used = time.monotonic()
@@ -169,7 +173,11 @@ def take(provider):
         child, _waiting = _waiting, None
     if child is None:
         return None
-    if not child.usable(_key(provider)):
+    try:
+        usable = child.usable(_key(provider))
+    except Exception:
+        usable = False
+    if not usable:
         child.stop()
         return None
     child.taken.set()

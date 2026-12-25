@@ -1140,6 +1140,31 @@ def test_every_answer_restarts_the_idle_time_of_the_waiting_child(monkeypatch):
     assert started == ["openai"]
 
 
+def test_a_folder_that_cannot_be_read_costs_no_answer(monkeypatch):
+    """``prepare`` runs while a paid call is on its way and after its answer: it never raises."""
+    from types import SimpleNamespace
+    from utils.capture import waiting_child
+
+    ended = []
+    process = SimpleNamespace(poll=lambda: None, kill=lambda: ended.append(1), stdin=None, stdout=None,
+                              wait=lambda timeout: 0)
+    reader = SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    try:
+        waiting_child.prepare("openai", lambda packages: (process, reader))
+        with monkeypatch.context() as patch:
+            patch.setattr(waiting_child.os, "getcwd", gone)
+            waiting_child.prepare("openai", lambda packages: (process, reader))
+            assert waiting_child.take("openai") is None and ended == [1]
+    finally:
+        waiting_child.drop()
+
+
 def test_a_child_started_ahead_loads_nothing_of_the_game():
     script = ("import sys; sys.path.insert(0, %r); import live_provider_call as live; live._load_ahead('openai');"
               "print(sorted(m for m in sys.modules if m.split('.')[0] in"
