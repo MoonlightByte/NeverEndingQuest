@@ -412,6 +412,22 @@ def totals(status: Dict[str, Any]) -> Dict[str, int]:
     return out
 
 
+def effect_numbers(status: Dict[str, Any], stat: str) -> List[Tuple[str, int]]:
+    """[(condition instance id, amount)]: the flat number of each live effect inside one stat of a status
+    record, from the engine's own terms: the stat's contributions and those of the bonus stats it reads."""
+    records = {r["stat"]: r for r in status.get("stats") or []
+               if isinstance(r, dict) and isinstance(r.get("stat"), str)}
+    terms = ((records.get(stat) or {}).get("recipe") or {}).get("terms") or []
+    read = [stat] + [t["term"]["stat"] for t in terms
+                     if t.get("active") and str((t.get("term") or {}).get("stat")).startswith("bonus:")]
+    sums: Dict[str, int] = {}
+    for contribution in (c for name in read for c in (records.get(name) or {}).get("contributions") or []):
+        instance = str((contribution.get("condition_origin") or {}).get("instance"))
+        if instance.startswith("fx:"):
+            sums[instance] = sums.get(instance, 0) + contribution["amount"]
+    return [(instance, amount) for instance, amount in sums.items() if amount]
+
+
 ROLL_LABELS = {"bonus:checks": "ability checks", "bonus:saves": "saving throws", "bonus:d20": "all d20 rolls",
                "initiative": "initiative", "attack": "attack rolls",
                "check:strength": "Strength checks", "skill:athletics": "Athletics checks"}
@@ -457,6 +473,11 @@ def write_back(sheet: Dict[str, Any], status: Dict[str, Any]) -> List[str]:
 
     _write_back_states(sheet, status, put)
     values = totals(status)
+    # A running effect's number (Pass without Trace: +10) helps the roll, where the engine adds it and the
+    # line names it. The stored bonus is the character's own, so it is never counted twice or left behind.
+    for stat in values:
+        if stat in ("initiative", "passive:perception") or stat.startswith("skill:"):
+            values[stat] -= sum(amount for _, amount in effect_numbers(status, stat))
     if "proficiency" not in values:
         return changes
     if not isinstance(sheet.get(EXPERTISE_FIELD), list):

@@ -421,7 +421,9 @@ def _scan_available_modules_locked():
             # Use module_stitcher detection method (current architecture)
             module_data = None
             try:
-                from core.generators.module_stitcher import ModuleStitcher
+                from core.generators.module_stitcher import CHECK_PENDING, ModuleStitcher
+                if os.path.exists(os.path.join(module_path, CHECK_PENDING)):
+                    continue  # made in play, and its content check has not passed yet
                 stitcher = ModuleStitcher()
                 # Module selection only needs local metadata. Travel narration
                 # belongs to integration/transition flows, not startup scans.

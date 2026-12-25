@@ -10,6 +10,8 @@ startup welcome's handback is applied.
 A record is one of:
 - an announcement: the build published a new place; the pump runs the DM's
   announcement on its own scope and applies [note][reply];
+- waiting: the place is installed, but its content check gave no answer, so
+  its way is not open yet; the pump shows the player that line and records it;
 - a failure: the build ended without a place; the player saw the line at once
   (the presenter below) and the pump records it in history.
 
@@ -28,7 +30,7 @@ _failure_presenter = None
 
 @dataclass
 class DueRecord:
-    kind: str  # "announcement" or "failure"
+    kind: str  # "announcement", "waiting" or "failure"
     build_id: str
     start_epoch: int
     module_name: Optional[str] = None

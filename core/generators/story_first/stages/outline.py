@@ -5,19 +5,32 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..contracts import AcceptedOutline, StorySeed, outline_schema
-from ..execution import CompletionGateway, execute_structured_stage
+from ..compilers import drop_spare_beats, foes_without_a_brief, set_strength, settle_foes, side_story_count, threads_off_the_last_step
+from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
+from ..execution import (
+    CompletionGateway,
+    SemanticCorrectionError,
+    StageExecutionError,
+    execute_structured_stage,
+)
 from ..settings import STAGE_POLICIES, StagePolicy
 from ..validators import semantic_outline_checks
 
 
 TASK_ID = "T098"
 SCHEMA_NAME = "story_first_outline"
+
+
+def side_thread_count(controls: Mapping[str, Any]) -> int:
+    """Three side quests, four from three areas on; fewer where there are few places."""
+    areas = controls["numAreas"]
+    return min(3 if areas < 3 else 4, max(1, areas * controls["locationsPerArea"] // 2))
 
 
 def prompts(
@@ -42,7 +55,7 @@ creatures merely to populate locations. Create only story-essential creature ide
 consider the requested location count. Reuse a coherent creature across appropriate scenes
 instead of inventing a new monster for each location. A mixed ten-location module ordinarily
 needs a sparse roster unless the concept makes distinct creatures central; a creature-focused
-seed may legitimately need more, and a social seed may need none. Choose each targetCR by
+seed may legitimately need more. Choose each targetCR by
 considering levelMin, levelMax, likely party composition, and the creature's narrative role
 together. A climactic creature may be stronger only when the module clearly provides
 telegraphing, avoidance, negotiation, environmental leverage, allies, or scaling instructions.
@@ -66,10 +79,19 @@ these overused priors unless the seed explicitly contains them:
     seed_value = seed.to_prompt_value()
     user = (
         "IMMUTABLE PLAYER SEED:\n"
-        + json.dumps(seed_value, indent=2)
+        + json.dumps(seed.without_the_party(), indent=2)
         + (
             f"\nUse exactly {seed_value['moduleControls']['numAreas']} abstract area roles. "
             "Choose the number of beats the specific story needs."
+            f"\nWrite {side_thread_count(seed_value['moduleControls'])} side threads. Each is a small "
+            "story of its own: somebody or something that no beat is about, and something at stake that "
+            "is not the main task again. Everything that a thread needs is in the area of its "
+            "anchorBeatId, and it can be finished there. Anchor them at different beats, never more than "
+            "two at the same one. The hook is what the player reads: whom it troubles and what is asked for."
+            "\nEvery area has one foe: a creature of creatureBriefs that stands in the way of something the "
+            "party wants there. It can be fought, and there is always another way past it too. guards says in "
+            "one sentence what it keeps from the party, and why. beatId is the beat of that area where the "
+            "party meets it, never the entry beat, or empty when the area has no other beat."
         )
     )
     return system, user
@@ -89,28 +111,79 @@ def run(
     blocked_terms = tuple(blocklist)
     system_prompt, user_prompt = prompts(seed, blocked_terms)
     schema = outline_schema()
+    wanted = side_thread_count(seed.module_controls)
+    level = seed.module_controls["levelMin"]
+    party = {name.strip().casefold() for name in seed.campaign_context.get("partyNames", ())}
+    short = []  # the first good outline that lacks side threads or the brief of a foe or takes a hero's name, and its metrics
 
     def gate(value):
         metrics = semantic_outline_checks(value, seed.to_prompt_value())
         for brief in value["creatureBriefs"]:
             brief["targetCR"] = normalize_authored_cr(brief["targetCR"])
+        unknown = foes_without_a_brief(value)
+        settle_foes(value, level)
+        if drop_spare_beats(value, wanted):
+            metrics = semantic_outline_checks(value, seed.to_prompt_value())
+        threads_off_the_last_step(value)
+        set_strength(value, level, max(1, len(party)))
+        written = side_story_count(value)
+        named = [name for name in (value["opposition"]["name"], *(brief["name"] for brief in value["creatureBriefs"]))
+                 if name.strip().casefold() in party]
+        issues = []
+        if named:
+            issues.append({
+                "invariant": "party_name",
+                "offending": json.dumps(named),
+                "expectation": "this is a member of the party; give the one in the story another name",
+            })
+        if written < wanted:
+            issues.append({
+                "invariant": "side_thread_count",
+                "offending": f"{written} side threads",
+                "expectation": f"write {wanted} side threads",
+            })
+        if unknown:
+            issues.append({
+                "invariant": "area_foe_creature",
+                "offending": json.dumps(unknown),
+                "expectation": "give each of these foes a creature brief of the same name",
+            })
+        # Asked for once more, and never a reason to lose the outline.
+        if issues and not short:
+            short.append((copy.deepcopy(value), metrics))
+            raise SemanticCorrectionError(issues)
         return metrics
 
-    result = execute_structured_stage(
-        stage="outline",
-        task_id=TASK_ID,
-        schema_name=SCHEMA_NAME,
-        provider=provider,
-        model=model,
-        model_options=model_options,
-        temperature=policy.temperature,
-        schema=schema,
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        max_attempts=policy.max_attempts,
-        semantic_gate=gate,
-        gateway=gateway,
-    )
+    try:
+        result = execute_structured_stage(
+            stage="outline",
+            task_id=TASK_ID,
+            schema_name=SCHEMA_NAME,
+            provider=provider,
+            model=model,
+            model_options=model_options,
+            temperature=policy.temperature,
+            schema=schema,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            max_attempts=policy.max_attempts,
+            semantic_gate=gate,
+            gateway=gateway,
+        )
+    except StageExecutionError as exc:
+        if not short:
+            raise
+        value, metrics = short[0]
+        return AcceptedOutline(
+            value=value,
+            evidence=StageEvidence(
+                stage="outline",
+                attempts=exc.evidence.attempts,
+                result="accepted",
+                failure_classes=exc.evidence.failure_classes,
+            ),
+            metrics=metrics,
+        )
     return AcceptedOutline(
         value=result.value, evidence=result.evidence, metrics=result.metrics
     )

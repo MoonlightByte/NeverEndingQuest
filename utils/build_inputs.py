@@ -3,24 +3,21 @@
 
 """What a module build is built on, taken once when it starts (#2018).
 
-A build reads the provider, the story-first arm, the names of characters in
-other modules, the party's level and, on Local/Custom, the endpoint's URL and
+A build reads the provider, the story-first arm, the names of the people in
+the party, the party's level and, on Local/Custom, the endpoint's URL and
 model through the readers below. Inside a build they return the values taken
 at its start, so a setting changed while the build runs applies to the next
 build; outside a build they return the live value, as before. A credential
 stays paired with the endpoint it was configured for: the Local/Custom key
 is taken with its URL and model, held in memory only.
 
-Not frozen, on purpose: the build's own output folder (read live by
-get_party_members), the game files the stitcher and publication read
+Not frozen, on purpose: the game files the stitcher and publication read
 (world_registry.json, party_tracker.json), the OpenAI and Gemini keys (their
 endpoints never change), and the learned Local/Custom rate (only a waiting
 deadline). The DM_* profiles are fixed tables, selected by the frozen
 provider.
 """
 
-import glob
-import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -41,24 +38,31 @@ class BuildInputs:
 _current = ContextVar("neq_build_inputs", default=None)
 
 
-def other_module_character_names():
-    """Player and NPC names in every module's characters folder (live)."""
-    character_names = []
+def _live_party_names():
+    """One name for each person who is in the party now: the heroes and their
+    companions, by the name on the sheet where it can be read. [] without a party."""
+    from utils.encoding_utils import safe_json_load
+    from utils.module_path_manager import ModulePathManager
+
     try:
-        for char_file in glob.glob("modules/*/characters/*.json"):
-            try:
-                with open(char_file, 'r') as f:
-                    char_data = json.load(f)
-                    char_role = char_data.get('character_role', '')
-                    if char_role in ['player', 'npc']:
-                        name = char_data.get('name', '').strip()
-                        if name and name not in character_names:
-                            character_names.append(name)
-            except Exception:
-                continue
+        tracker = safe_json_load("party_tracker.json") or {}
+        rows = [*(tracker.get("partyMembers") or []), *(tracker.get("partyNPCs") or [])]
+        sheets = ModulePathManager((tracker.get("module") or "").replace(" ", "_") or None)
     except Exception:
-        pass
-    return character_names
+        return []
+    names = {}
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else row
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            sheet = safe_json_load(sheets.get_character_path(name))
+        except Exception:
+            sheet = None
+        written = sheet.get("name") if isinstance(sheet, dict) else None
+        name = (written if isinstance(written, str) and written.strip() else name).strip()
+        names.setdefault(name.casefold(), name)
+    return list(names.values())
 
 
 def _live_story_first():
@@ -87,7 +91,7 @@ def take_build_inputs():
     return BuildInputs(
         provider=provider,
         story_first=_live_story_first(),
-        party_names=tuple(other_module_character_names()),
+        party_names=tuple(_live_party_names()),
         party_level=_live_party_level(),
         local_base_url=base_url,
         local_model=model,
@@ -129,10 +133,12 @@ def build_story_first():
 
 
 def build_party_names():
+    """Who is in the party: nobody else in a new adventure bears one of these names,
+    and the numbers of its creatures are for so many."""
     inputs = _current.get()
     if inputs is not None:
         return list(inputs.party_names)
-    return other_module_character_names()
+    return _live_party_names()
 
 
 def build_levels():

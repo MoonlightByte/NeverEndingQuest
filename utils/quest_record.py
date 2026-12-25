@@ -333,9 +333,13 @@ def played_plot(root, module):
 
 def played_parts(root, module):
     """The parts of the module's quests (quest_parts.declared), from the played
-    file; before there is one, from the plot it will be a copy of."""
+    file; before there is one, from the plot it will be a copy of. One about a foe can be done by
+    the foe's puzzle too, and the other way round (_puzzles_of_foes)."""
     played = os.path.exists(_plot_paths(root, module)[1])
-    return quest_parts.declared(played_plot(root, module) if played else authored_plot(root, module))
+    plot = played_plot(root, module) if played else authored_plot(root, module)
+    parts = quest_parts.declared(plot)
+    pairs = _puzzles_of_foes(plot, module, root) if parts else ()
+    return {ident: {key: quest_parts.either(part, pairs) for key, part in own.items()} for ident, own in parts.items()} if pairs else parts
 
 
 def declarations(root, modules):
@@ -1203,13 +1207,36 @@ def _declared(root, module, field, unread=()):
     return named if isinstance(named, list) else unread
 
 
+def _puzzles_of_foes(plot, module, root) -> List[Tuple[str, str, str]]:
+    """[(puzzle id, place, occupant id)] of the puzzles by which a foe lets the party pass (`rewardOccupant`). The end
+    of the foe and the puzzle are one deed for a step of the plot, whichever comes first (#2577). Not where the author
+    gave the foe to one step and the puzzle to another, nor where several main steps meet the same foe."""
+    pairs = [(row["id"], row["locationId"], row["rewardOccupant"]["id"]) for row in _declared(root, module, "puzzles")
+             if isinstance(row, dict) and isinstance(row.get("rewardOccupant"), dict)
+             and all(isinstance(text, str) and text for text in (row.get("id"), row.get("locationId"), row["rewardOccupant"].get("id")))]
+    if not pairs:
+        return []
+    main = {ident for ident, parent, _ in entries(plot) if parent is None}
+    steps = [(key, quest_parts.ways(part)) for own in quest_parts.declared(plot).values() for key, part in own.items()]
+    steps += _typed_blocks(plot, module)
+
+    def one_deed(puzzle, place, occupant):
+        solve = {key for key, way in steps if puzzle in (way.get("solved") or ())}
+        end = {key for key, way in steps if any((row.get("locationId"), row.get("occupant")) == (place, occupant)
+                                                for row in way.get("resolved") or ())}
+        return (not solve or end <= solve and len(solve) == 1) and len(end & main) < 2
+
+    return [pair for pair in pairs if one_deed(*pair)]
+
+
 def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
     """The typed blocks with what the author's declaration says: which entries being there
     completes (without that, walking in is not doing it), and whom the engine keeps at
     another place, their home, or by a longer name than the entry says (`home`: their id).
     When a later main step meets them in the same room once more, what became of them there
     the first time is not its deed: it has no `home`, and stays the storyteller's. A side quest
-    is judged as the main step it hangs on."""
+    is judged as the main step it hangs on. `solved`: the puzzles of those whom it names."""
+    pairs = _puzzles_of_foes(plot, module, root)
     homes, out, met = declared_people(module, root=root), [], set()
     parents, before = {ident: parent for ident, parent, _ in entries(plot)}, {}
     for ident, block in _typed_blocks(plot, module, _declared(root, module, ARRIVALS)):
@@ -1220,7 +1247,8 @@ def _played_blocks(plot, module, root) -> List[Tuple[str, Dict[str, Any]]]:
         rows = [{**row, "home": None if (row.get("locationId"), row["home"]) in seen else row["home"]} for row in rows]
         if step == ident:
             met |= theirs
-        out.append((ident, {**block, "resolved": rows} if rows else block))
+        puzzles = [puzzle for puzzle, *foe in pairs if foe in [[row.get("locationId"), row.get("occupant")] for row in rows]]
+        out.append((ident, {**block, "resolved": rows, "solved": puzzles} if rows else block))
     return out
 
 
@@ -1408,11 +1436,13 @@ def _completion_places(blocks, module) -> Tuple[str, ...]:
     return tuple(sorted(occupants.place_id(module, i) for i in ids))
 
 
-def _completion_met(block, module, places) -> bool:
+def _completion_met(block, module, places, root=None) -> bool:
     """True when any visited place is on the engine's map as visited, or any
     named occupant has ended there, none of it left, by an outcome other than
-    fleeing (who fled can come back)."""
-    from core.nql import occupants
+    fleeing (who fled can come back), or, for an entry read from ``root``, their puzzle is solved."""
+    from core.nql import event_xp, occupants
+    if root is not None and block.get("solved") and event_xp.solved_puzzles(module, root) & set(block["solved"]):
+        return True
     for location_id in block.get("visited") or []:
         if (places.get(occupants.place_id(module, location_id)) or {}).get("visited") is True:
             return True
@@ -1515,7 +1545,7 @@ def _deed(ident, deeds, view, module, root) -> str:
     answer = occupants.request(view=_completion_places([(ident, block)], module), root=root, bounded=True)
     if not answer or not answer.get("ok"):
         return "undone"
-    if _completion_met(block, module, _by_place(answer)):
+    if _completion_met(block, module, _by_place(answer), root):
         return "done"
     known = {o.get("id"): o for o in (answer.get("live_state") or {}).get("occupants") or []}
 
@@ -1842,7 +1872,7 @@ def _typed_pass(module, root, blocks, parts) -> List[str]:
             closed += _close_with_parts(module, root)
         for ident, block in blocks:
             request_id = "typed:%s:%s" % (module, ident)
-            if request_id in done or not _completion_met(block, module, places):
+            if request_id in done or not _completion_met(block, module, places, root):
                 continue
             record = next((r for i, _, r in entries(module_plot(module, root=root) or {}) if i == ident), None)
             view = quest_view(module, root=root) or {}

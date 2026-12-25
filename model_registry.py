@@ -275,7 +275,7 @@ def _profiles(openai, gemini, legacy, lmstudio):
 # name maps to the Claude profile of the same effort: Claude Haiku 5.5 for the
 # small-model tiers (gpt-6-luna, gpt-5.6-luna, and gpt-5.2 on T046, kept there
 # as the incumbent only), Claude Sonnet 5.5 where OpenAI uses gpt-5.6-terra
-# (T040, T084, T099: the cheaper tier failed there). The profiles live in
+# (T040, T084: the cheaper tier failed there). The profiles live in
 # model_config (CLAUDE_*). An OpenAI profile missing here fails the registry
 # check at import, so a new OpenAI ladder cannot leave Claude without one.
 CLAUDE_PROFILE_FOR_OPENAI = MappingProxyType({
@@ -774,12 +774,12 @@ _declare(
 _declare(
     "T099",
     _profiles(
-        "OPENAI_GPT56_TERRA_LOW",
+        "OPENAI_GPT56_LUNA_HIGH",
         "DM_MAIN_GEMINI_PRO_LOW",
         "DM_MAIN_LEGACY",
         "DM_MAIN_LMSTUDIO",
     ),
-    note="Luna none/low exhausted the stage; Terra-none passed but showed one- and two-attempt runs.",
+    note="Luna high drew 12 of 12 maps that the game took at the first answer, with a fork in each area once asked (#2577). Luna none/low exhausted the stage.",
 )
 _declare(
     "T104",
