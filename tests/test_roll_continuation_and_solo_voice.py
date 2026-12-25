@@ -8904,6 +8904,7 @@ def forge_makers(tmp_path, monkeypatch):
     from utils import build_inputs
     from utils.capture import multi_model_capture
 
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")  # the real sender is used; what this stand-in answers is no record
     monkeypatch.chdir(tmp_path)
     shutil.copytree(Path(__file__).resolve().parents[1] / "schemas", tmp_path / "schemas")
     (tmp_path / "modules").mkdir()
