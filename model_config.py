@@ -1093,8 +1093,9 @@ def _drop_waiting_child():
     change of the provider or the settings."""
     import sys
     waiting = sys.modules.get("utils.capture.waiting_child")
-    if waiting is not None:
-        waiting.drop()
+    drop = getattr(waiting, "drop", None)  # none yet while the module is still being loaded, and then no child either
+    if drop is not None:
+        drop()
 
 
 def set_provider(provider_name):
