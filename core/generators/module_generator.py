@@ -1086,6 +1086,21 @@ def retain_location_declarations(sidecar, areas):
     return result
 
 
+# The most that one puzzle pays in an area below this level (#2577). The engine pays a size the same at every level:
+# a "milestone" is 1100 XP, and a new hero who has 900 is level 3.
+SMALL_AREA_BELOW = 5
+SMALL_AREA_PUZZLE = "major"
+
+
+def _sized_puzzle(row, level):
+    """The row of a puzzle, not larger than an area of this level allows. One that is paid as its foe has no size."""
+    from core.nql.event_xp import PUZZLE_CR
+
+    if type(level) is int and level >= SMALL_AREA_BELOW or PUZZLE_CR.get(row.get("xpTier"), 0) <= PUZZLE_CR[SMALL_AREA_PUZZLE]:
+        return row
+    return dict(row, xpTier=SMALL_AREA_PUZZLE)
+
+
 def publish_location_declarations(path, module, declaration, sidecar, normalization, *, write_declaration=False):
     """Resolve generated rows against the final version of the authored world."""
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
@@ -1106,6 +1121,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
         _declaration_warning(module, "publication roster unavailable")
         return
     final_ids = {location["locationId"] for locations in final.values() for location in locations}
+    levels = _creator_levels(path)
     subjects = {}
     masters = {}
     if any("reward" in packet for packets in sidecar.values() for packet in packets):
@@ -1178,7 +1194,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
                     independent = _fallback_puzzle_reward(packet, row, module, "linked reward is ineligible")
                     if independent is not None:
                         reconciled.append(independent)
-            entries = reconciled
+            entries = [_sized_puzzle(row, levels.get(row["locationId"])) for row in reconciled]
         if entries:
             declaration[kind] = list(entries)
     return _publish_typed_loot(path, module, sidecar, normalization, declaration, item_links, write_declaration)
@@ -1453,6 +1469,12 @@ def _creator_roster(path):
                 raise ValueError("invalid or duplicate location ID")
             places.add(location_id)
     return roster
+
+
+def _creator_levels(path):
+    """{place: the recommended level of its area}, for a path that _creator_roster has read."""
+    areas = [json.loads(file.read_bytes()) for file in sorted((Path(path) / "areas").glob("*_BU.json"))]
+    return {location["locationId"]: area.get("recommendedLevel") for area in areas for location in area["locations"]}
 
 
 def _project_creator_plot(plot):

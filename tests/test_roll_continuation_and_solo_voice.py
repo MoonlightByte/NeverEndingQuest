@@ -9881,6 +9881,49 @@ def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path,
         ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (host,)) for n, host in ((1, "A01"), (2, "A02"), (3, "A02"))]
 
 
+@pytest.mark.parametrize("level, most", [(1, "major"), (4, "major"), (None, "major"), (5, "milestone"), (9, "milestone")])
+def test_no_puzzle_of_a_small_area_pays_more_than_a_major_one(tmp_path, level, most):
+    """A made adventure for level 1 paid 1100 XP for its last puzzle. Both creators publish here; the ids may change on the way."""
+    import json
+    import types
+
+    from core.generators.module_builder import ModuleBuilder
+    from core.generators.module_generator import capture_location_declarations
+
+    folder = _forge_files(tmp_path / "Three_Cold_Forges")
+    rooms = {}
+    for path in sorted((folder / "areas").glob("*.json")):
+        area = json.loads(path.read_text())
+        # The other area is of the other kind, so that each puzzle is measured by its own.
+        area["recommendedLevel"] = level if area["areaId"] == "R001" else 1 if most == "milestone" else 5
+        path.write_text(json.dumps(area))
+        rooms[area["areaId"]] = area["locations"]
+    assert sorted(rooms) == ["K001", "R001"]
+    sizes = ("minor", "standard", "major", "milestone")
+    rows = lambda area: dict(hazards=[], puzzles=[
+        dict(id="%s_%s" % (area, size), locationId=rooms[area][0]["locationId"], label="A wheel", xpTier=size, rewardSlot=None) for size in sizes])
+    sidecar = {"X" + area: capture_location_declarations(area, rooms[area], rows(area)) for area in rooms}
+    # A wheel that is the way past the hound is paid as the hound. Without a sheet the hound has no worth, and the wheel's own size counts.
+    hound = dict(id="hound_wheel", locationId="B01", label="The wheel", xpTier="milestone", rewardSlot=dict(kind="monster", index=0, resolution="terminal"))
+    sidecar["XK001"] += capture_location_declarations("K001", rooms["K001"], dict(hazards=[], puzzles=[hound]))
+    rated = level in (1, 9)
+    if rated:
+        (folder / "monsters").mkdir()
+        (folder / "monsters/slag_hound.json").write_text(json.dumps(dict(name="Slag Hound", challengeRating=0.5)))
+    # One was to be paid as a foe that is no longer there.
+    sidecar["XR001"].append(dict(sidecar["XR001"][0], row=dict(id="lost", locationId=rooms["R001"][0]["locationId"], label="The lost hound"), fallbackXpTier="milestone",
+                                 reward=dict(field="monsters", entry=dict(name="Nobody"), resolution="terminal")))
+    builder = types.SimpleNamespace(config=types.SimpleNamespace(output_directory=folder, module_name="Three_Cold_Forges"),
+                                    _location_declarations=sidecar, _location_declaration_normalization=[{"XR001": "R001", "XK001": "K001"}])
+    declaration = {}
+    ModuleBuilder._set_location_declarations(builder, declaration)
+    paid = {row["id"]: row.get("xpTier") for row in declaration["puzzles"]}
+    other = "major" if most == "milestone" else "milestone"
+    assert paid == dict({"R001_" + size: size for size in sizes[:3]}, R001_milestone=most, lost=most,
+                        **{"K001_" + size: size for size in sizes[:3]}, K001_milestone=other,
+                        hound_wheel=None if rated else other)
+
+
 def test_the_storytellers_advice_names_the_climax_and_a_refusal_its_reason(tmp_path, monkeypatch):
     """Three of seven builds lost a finished adventure because neither was said."""
     done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(), _forge_advice(1, 1, guards=()), _forge_advice(2, 1))
