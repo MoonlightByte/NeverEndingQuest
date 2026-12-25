@@ -9002,7 +9002,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             return create_return(status="needs_response", needs_update=True)
 
     elif action_type == ACTION_TRANSFER_ITEM:
-        # One typed handoff between two party characters. The engine moves the
+        # One typed handoff between two party characters, or to a person who is
+        # here and has no sheet. The engine moves the
         # stock (core/nql/transfer.py) and both sheets are written together or
         # not at all, replacing the two independent updateCharacterInfo deltas.
         debug("STATE_CHANGE: Processing transferItem action", category="storage_operations")

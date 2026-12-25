@@ -1,15 +1,21 @@
 # SPDX-FileCopyrightText: 2024 MoonlightByte
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
-"""Give an item from one party character to another (the transferItem action).
+"""Give an item from one party character to another, or to a person who is here (the transferItem action).
 
 The engine decides the move (core/nql/transfer.py); this module owns the
 files: it resolves both sheets, holds both character leases, projects armor
 class on the rewritten sheets, writes both with backup and rollback, and
 reports a one-line result. A refusal writes nothing.
+
+Somebody of this place has no sheet (#2577). The engine makes the same move to
+them, with every rule of a give; the thing leaves the giver's sheet, and only
+that one is written. A quest's thing that left the party here counts as handed
+over (core/nql/things.py).
 """
 import os
 import shutil
+from contextlib import ExitStack
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -87,13 +93,33 @@ def _projected(sheet: Dict[str, Any]) -> Dict[str, Any]:
     return sheet
 
 
-def _sheet_paths(from_character: str, to_character: str):
-    """(giver_path, receiver_path, None), or (None, None, reason) with the reasons a give has always returned."""
+def person_here(name: Any, party_tracker: Optional[Dict[str, Any]] = None, *, gone: bool = False) -> Optional[str]:
+    """The name of the person at the party's place whom this names, by the id or by the recorded name, never by a part
+    of it; or None. ``gone``: also one who has just left (occupants.present_people)."""
+    from core.managers.campaign_manager import default_visible_waits
+    from core.nql.occupants import is_present_person, present_people
+
+    if not isinstance(name, str) or not name.strip():
+        return None
+    party = party_tracker or safe_json_load("party_tracker.json") or {}
+    with default_visible_waits("who_is_here"):
+        people = present_people(party, gone=gone)
+    named = [person for person in people if str(person.get("name") or "").strip().casefold() == name.strip().casefold()]
+    named = named or [person for person in people if is_present_person(name, [person])]
+    return str(named[0].get("name") or name).strip() if named else None
+
+
+def _sheet_paths(from_character: str, to_character: str, party_tracker: Optional[Dict[str, Any]] = None, *,
+                 gone: bool = False):
+    """(giver_path, receiver_path, None), or (None, None, reason) with the reasons a give has always returned.
+    A person of this place without a sheet has the path None."""
     giver_path = _resolve(from_character)
     receiver_path = _resolve(to_character)
     if giver_path is None:
         return None, None, f"no character sheet for giver {from_character!r}"
     if receiver_path is None:
+        if person_here(to_character, party_tracker, gone=gone):
+            return giver_path, None, None
         return None, None, f"no character sheet for receiver {to_character!r}"
     if os.path.normcase(os.path.realpath(giver_path)) == os.path.normcase(os.path.realpath(receiver_path)):
         return None, None, "giver and receiver are the same character"
@@ -116,13 +142,13 @@ def transfer_check(from_character: str, to_character: str, item_name: str, quant
     may change a sheet). A corrupt sheet or an unavailable engine raises; the caller decides.
     #2394 D: an engine refusal with a typed cause fills ``refusal`` (when given) with its code
     and the giver's sheet name."""
-    giver_path, receiver_path, reason = _sheet_paths(from_character, to_character)
+    giver_path, receiver_path, reason = _sheet_paths(from_character, to_character, party_tracker)
     if reason or not sheets:
         return reason
     if quantity in (None, ""):
         quantity = 1
     giver = safe_json_load(giver_path)
-    receiver = safe_json_load(receiver_path)
+    receiver = safe_json_load(receiver_path) if receiver_path else {"name": to_character.strip()}
     if not giver or not receiver:
         return "could not load both character sheets"
     outcome = nql_transfer.transact(giver, receiver, item_name, quantity, location=_location(party_tracker),
@@ -140,7 +166,7 @@ def execute_transfer(from_character: str, to_character: str, item_name: str, qua
         _get_character_update_lock, read_sheet_waiting, wait_for_sheet_lease,
     )
 
-    giver_path, receiver_path, reason = _sheet_paths(from_character, to_character)
+    giver_path, receiver_path, reason = _sheet_paths(from_character, to_character, party_tracker, gone=True)
     if reason:
         return {"success": False, "error": reason}
     if quantity in (None, ""):
@@ -148,15 +174,18 @@ def execute_transfer(from_character: str, to_character: str, item_name: str, qua
 
     location = _location(party_tracker)
 
-    # Both leases, always in path order, so two concurrent gives cannot deadlock.
-    first, second = sorted((giver_path, receiver_path))
-    with _get_character_update_lock(os.path.basename(first)[:-5]), \
-            _get_character_update_lock(os.path.basename(second)[:-5]):
+    # Every lease, always in path order, so two concurrent gives cannot deadlock.
+    names = {giver_path: from_character, **({receiver_path: to_character} if receiver_path else {})}
+    with ExitStack() as locks:
+        for path in sorted(names):
+            locks.enter_context(_get_character_update_lock(os.path.basename(path)[:-5]))
         # #1253: a busy sheet or read waits (with a status line), in the same order; it never refuses.
-        names = {giver_path: from_character, receiver_path: to_character}
-        with wait_for_sheet_lease(first, names[first]), wait_for_sheet_lease(second, names[second]):
+        with ExitStack() as leases:
+            for path in sorted(names):
+                leases.enter_context(wait_for_sheet_lease(path, names[path]))
             giver = read_sheet_waiting(giver_path, from_character)
-            receiver = read_sheet_waiting(receiver_path, to_character)
+            receiver = read_sheet_waiting(receiver_path, to_character) if receiver_path else {
+                "name": person_here(to_character, party_tracker, gone=True) or to_character.strip()}
             if not giver or not receiver:
                 return {"success": False, "error": "could not load both character sheets"}
 
@@ -170,13 +199,13 @@ def execute_transfer(from_character: str, to_character: str, item_name: str, qua
                 return {"success": False, "error": outcome.reason, **typed}
 
             giver_out = _projected(outcome.giver)
-            receiver_out = _projected(outcome.receiver)
+            receiver_out = _projected(outcome.receiver) if receiver_path else receiver
             giver_backup = _backup(giver_path)
-            receiver_backup = _backup(receiver_path)
+            receiver_backup = _backup(receiver_path) if receiver_path else None
             try:
                 if not safe_write_json(giver_path, giver_out):
                     raise RuntimeError("failed to write the giver's sheet")
-                if not safe_write_json(receiver_path, receiver_out):
+                if receiver_path and not safe_write_json(receiver_path, receiver_out):
                     raise RuntimeError("failed to write the receiver's sheet")
             except _stops():
                 # #1253: a read-only save stop or a supersession ends the turn (#654).
@@ -196,7 +225,8 @@ def execute_transfer(from_character: str, to_character: str, item_name: str, qua
     if outcome.unequipped:
         message += f" ({unit} was unequipped for the handoff)"
     if giver_out.get("armorClass") != giver.get("armorClass") or receiver_out.get("armorClass") != receiver.get("armorClass"):
-        message += (f". Armor class now: {giver.get('name')} {giver_out.get('armorClass')}, "
-                    f"{receiver.get('name')} {receiver_out.get('armorClass')}")
+        message += f". Armor class now: {giver.get('name')} {giver_out.get('armorClass')}"
+        if receiver_path:
+            message += f", {receiver.get('name')} {receiver_out.get('armorClass')}"
     info(f"SUCCESS: {message}", category="storage_operations")
     return {"success": True, "message": message}

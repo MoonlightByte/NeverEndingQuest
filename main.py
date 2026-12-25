@@ -5096,7 +5096,8 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
     existing sheet, exactly (case ignored, "_" read as a space); rollCheck also
     a single creature with a stat block at this place (#2577). A near name
     ("Kira", "Ranger Kira") is refused with the exact names, never matched to
-    another character. An updateCharacterInfo, levelUp or storageInteraction
+    another character. A transferItem may also give to a person who is here
+    (#2577). An updateCharacterInfo, levelUp or storageInteraction
     that names no character is refused (#914, #959, #1048). The response is
     never edited.
 
@@ -5172,6 +5173,11 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
                         rejections.append(f"Action {i+1} ({action_type} {field}): '{original_name}' is not present here")
                         print(f"[NPC_NORM] REJECT: '{original_name}' is a sheet outside the party and not present")
                         continue
+                    if normalized_name is None and (action_type, field) == ('transferItem', 'toCharacter'):
+                        # #2577: somebody of this place, who has no sheet, may be given a thing.
+                        from core.managers.item_transfer import person_here
+
+                        normalized_name = person_here(original_name, party_tracker_data)
                     if normalized_name is None and action_type == 'rollCheck' and 'hazardId' not in params:
                         # #2577: the engine also rolls for a single creature that is here and has a stat block.
                         from core.managers.checks_runtime import stat_block_here

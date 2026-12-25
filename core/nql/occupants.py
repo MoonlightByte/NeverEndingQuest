@@ -930,10 +930,11 @@ def boss_view_roster(present, module, location_id, tracker, *, root="."):
     return [dict(row, count=counts[row["id"]]) if row["id"] in counts else row for row in present]
 
 
-def present_people(tracker: Dict[str, Any], *, root: str = ".") -> List[Dict[str, Any]]:
+def present_people(tracker: Dict[str, Any], *, root: str = ".", gone: bool = False) -> List[Dict[str, Any]]:
     """The person occupants present now (count above 0) at the party's current
     place, from the engine view (#1469). Empty when the engine or the
-    document is unavailable."""
+    document is unavailable. With ``gone`` also those on record there of whom
+    nobody is left: they may have gone with an earlier action of this reply."""
     location_id = (tracker.get("worldConditions") or {}).get("currentLocationId") or ""
     if not location_id:
         return []
@@ -944,7 +945,7 @@ def present_people(tracker: Dict[str, Any], *, root: str = ".") -> List[Dict[str
     return [
         o for o in (response.get("live_state") or {}).get("occupants") or []
         if isinstance(o, dict) and o.get("location") == place and o.get("kind") == "person"
-        and isinstance(o.get("count", 1), int) and o.get("count", 1) > 0
+        and isinstance(o.get("count", 1), int) and (gone or o.get("count", 1) > 0)
     ]
 
 
