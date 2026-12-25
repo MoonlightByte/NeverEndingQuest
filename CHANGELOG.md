@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the game asks you for dice in a fight and you ask a question first, it now answers you and still waits for your dice. Until now the turn could be lost, or the roll was made up for you (#2577).
 - When you have earned a new level, the storyteller's offer to advance now comes again if you could not see it, because you were travelling, a fight began or you were asked for dice. Until now it was counted all the same, and after three of them no more came (#2577).
 - When a roll still waits for you and the storyteller gives it advantage or disadvantage, that roll changes. Until now a second roll for the same attempt was opened beside it (#2577).
+- New adventures: the level written on an area is now one that a single hero can have there, by what the areas before it pay. Until now the areas were numbered 1, 2, 3, and "This may be too hard for you yet" came too early. Foes, checks and rewards stay as they are (#2577).
 
 ## [1.2.56] - 2026-12-25
 

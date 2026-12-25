@@ -8346,6 +8346,155 @@ def test_quests_find_their_things_before_the_texts_get_the_new_ids(forge_writer,
     assert "B01" not in json.dumps(_forge_read(same_ids.modules / "Three_Cold_Forges", "module_plot.json"))
 
 
+def _levelled_forges(root, *, levels=(1, 3), puzzles=("standard",), quests=("R001",), hounds=(), person=None):
+    """(the folder, its name): the three smithies as they are published. ``hounds``: rooms with one more hound; a hound pays 50 XP."""
+    import json
+
+    name = "Three_Cold_Forges"
+    folder = _forge_files(root / "modules" / name)
+    (root / "party_tracker.json").write_text("{}")
+    (folder / "monsters").mkdir()
+    (folder / "monsters/slag_hound.json").write_text(json.dumps(dict(name="Slag Hound", challengeRating=0.25)))
+    for ident, level in zip(("R001", "K001"), levels):
+        for path in (folder / "areas").glob(ident + "*.json"):
+            area = json.loads(path.read_text())
+            for room in area["locations"]:
+                if room["locationId"] in hounds:
+                    room["monsters"] = [dict(name="Slag Hound", quantity=dict(min=1, max=1))]
+                if room["locationId"] == "B01" and person:
+                    room["npcs"] = [dict(name="Ilse Coal", disposition=person)]
+            path.write_text(json.dumps(dict(area, recommendedLevel=level)))
+    for path in folder.glob("module_plot*.json"):
+        plot = json.loads(path.read_text())
+        for number, point in enumerate(plot["plotPoints"]):
+            point["sideQuests"] = [dict(id="SQ%d%02d" % (number, n), title="A hammer", description="It is lost.", involvedLocations=[], status="not started", plotImpact="")
+                                   for n in range(quests.count(point["location"]))]
+        path.write_text(json.dumps(plot))
+    rows = [dict(id="PZ%d" % n, locationId="A02", label="The flue %d" % n, xpTier=tier) if tier != "hound" else
+            dict(id="PZ%d" % n, locationId="B01", label="The hound", rewardOccupant=dict(id="slag_hound", resolution="standDown")) for n, tier in enumerate(puzzles)]
+    (folder / "module_declaration.json").write_text(json.dumps(dict(
+        format="neq-module-declaration", version=1, module=name, beings=[], gateways=[], start=dict(areaId="R001", locationId="A01", source="entry"), puzzles=rows)))
+    return folder, name
+
+
+def _forge_pay(root, name):
+    """What each foe pays to one, two and three heroes, and each side quest."""
+    from core.nql import event_xp, quest_xp
+    from utils import quest_record
+
+    root = str(root)
+    foes = {ident: [event_xp._price(seed, root, heads) for heads in (1, 2, 3)] for ident, seed in event_xp._subjects(root, name).items()}
+    return foes, quest_xp._prices(root, name, {ident for ident, parent, _ in quest_record.entries(quest_record.authored_plot(root, name)) if parent})
+
+
+@pytest.mark.parametrize("level, more", [
+    (2, {}),  # 100 for the side quest and 200 for the puzzle: level 2 to the point
+    (1, dict(puzzles=("minor",))),
+    (2, dict(puzzles=("minor",), hounds=("A02", "A03"))),
+    (1, dict(puzzles=("minor",), hounds=("A02",))),
+    (1, dict(puzzles=("minor", "hound"), quests=("R001", "K001", "K001", "K001"))),  # what the second area pays comes too late
+    (1, dict(puzzles=(), quests=("R001",) * 2)),
+    (2, dict(puzzles=(), quests=("R001",) * 3)),
+    (3, dict(puzzles=("milestone",))),  # 1200 XP: as it was written
+    (2, dict(puzzles=("milestone",), levels=(1, 2))),  # never above what the adventure is made for
+    (3, dict(levels=(3, 4))),  # 900 + 400, and level 4 is at 2700
+    (4, dict(levels=(3, 4), quests=("R001",) * 8)),  # a side quest pays 200 there
+])
+def test_the_level_of_an_area_is_what_a_hero_can_have_there(tmp_path, monkeypatch, level, more):
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, person="hostile", **more)
+    read = lambda: {path.relative_to(folder).as_posix(): json.loads(path.read_text()) for path in folder.rglob("*.json")}
+    before, pay = read(), _forge_pay(tmp_path, name)
+    first, second = more.get("levels", (1, 3))
+    assert write_area_levels(folder, name) == ({} if level == second else dict(R001=first, K001=level))
+    after = read()
+    if level == second:
+        assert after == before
+        return
+    assert after["areas/K001.json"]["recommendedLevel"] == after["areas/K001_BU.json"]["recommendedLevel"] == level
+    assert after["module_declaration.json"].pop("payLevels") == dict(R001=first, K001=second)
+    for path in ("areas/K001.json", "areas/K001_BU.json"):
+        after[path]["recommendedLevel"] = second
+    assert after == before  # not a foe, a check, a thing or a word is another
+    assert _forge_pay(tmp_path, name) == pay  # and what they pay is the same
+    assert write_area_levels(folder, name) == {}
+
+
+def test_a_lower_level_on_an_area_takes_no_pay_away(tmp_path, monkeypatch):
+    """Without the kept numbers the side quest would pay 100, and who has no rating 50."""
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("minor",), quests=("R001", "K001"), person="hostile", levels=(1, 3))
+    assert write_area_levels(folder, name) == dict(R001=1, K001=1)
+    foes, quests = _forge_pay(tmp_path, name)
+    assert dict(quests)["SQ100"] == 200 and foes["occ:%s/B01/ilse_coal" % name][0] == 100
+    declaration = json.loads((folder / "module_declaration.json").read_text())
+    declaration.pop("payLevels")
+    (folder / "module_declaration.json").write_text(json.dumps(declaration))
+    foes, quests = _forge_pay(tmp_path, name)
+    assert dict(quests)["SQ100"] == 100 and foes["occ:%s/B01/ilse_coal" % name][0] == 50
+
+
+@pytest.mark.parametrize("person, level", [("hostile", 2), ("friendly", 1)])
+def test_only_who_is_against_the_party_counts_for_the_level(tmp_path, monkeypatch, person, level):
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("minor",))
+    declaration = json.loads((folder / "module_declaration.json").read_text())
+    (folder / "module_declaration.json").write_text(json.dumps(dict(declaration, dispositions=[dict(location="A02", name="Tolm Ash", disposition=person, challengeRating=0.5)])))
+    for path in (folder / "areas").glob("R001*.json"):
+        path.write_text(path.read_text().replace('"name": "Tolm Ash", "disposition": "friendly"', '"name": "Tolm Ash", "disposition": "%s"' % person))
+    assert write_area_levels(folder, name) == dict(R001=1, K001=level)
+
+
+def test_a_fault_leaves_the_levels_as_they_were_written(tmp_path, monkeypatch):
+    from core.generators import area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("huge",))
+    told = []
+    monkeypatch.setattr(area_levels, "warning", lambda text, **_: told.append(text))
+    before = {path: path.read_bytes() for path in folder.rglob("*.json")}
+    assert area_levels.write_area_levels(folder, name) == {} and len(told) == 1
+    assert {path: path.read_bytes() for path in folder.rglob("*.json")} == before
+
+
+def test_the_levels_are_written_when_an_adventure_is_published_and_follow_its_ids(same_ids, forge_writer):
+    import json
+    import shutil
+    import types
+
+    from core.generators import module_builder
+    from utils.module_refresh_lock import module_refresh_lock
+
+    source, name = _levelled_forges(forge_writer.root / "levelled", puzzles=("minor",))
+    builder = types.SimpleNamespace(creator_casting=object(), emit_module_declaration=lambda: False, report_undeclared_repeats=lambda *_: None)
+    with module_refresh_lock():
+        same_ids.publishing.publish_module_atomic(
+            name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=same_ids.modules,
+            prepare_registry_fn=module_builder._publication_step(same_ids.stitcher.ModuleStitcher().build_publication_registry_bytes, dict(builder=builder)))
+    levels = lambda folder: [_forge_read(folder, "areas/%s.json" % same_ids.rooms(folder.name)[n])["recommendedLevel"] for n in (0, 4)]
+    assert levels(same_ids.modules / name) == [1, 1]
+    kept = _forge_read(same_ids.modules / name, "module_declaration.json")["payLevels"]
+    assert kept == dict(zip((same_ids.rooms(name)[0], same_ids.rooms(name)[4]), (1, 3)))
+    # Another start of the game, with one that has the same ids: it gets new ones, and its numbers go with them.
+    shutil.copytree(same_ids.modules / name, same_ids.modules / "Late")
+    assert same_ids.start() == ["Late"]
+    late = same_ids.rooms("Late")
+    assert late[0] != same_ids.rooms(name)[0]
+    assert _forge_read(same_ids.modules / "Late", "module_declaration.json")["payLevels"] == {late[0]: 1, late[4]: 3}
+
+
 def test_a_name_with_an_id_in_it_stays_the_name(same_ids):
     """The step of the story finds its enemy by an id that is made of the name."""
     import json
