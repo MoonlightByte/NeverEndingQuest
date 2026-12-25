@@ -1657,7 +1657,7 @@ def test_a_reply_with_a_stand_down_a_change_of_heart_and_coins_runs_once(bargain
     other = {"action": "setOccupantAttitude", "parameters": {"occupantId": ids[1], "attitude": "friendly"}}
     game.play(stand_down(ids[0]), other, game.give("Mara", 5))
     assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "friendly", "hostile"]
-    assert game.purses() == [(100, 5), (100, 0)] and game.shown == ["They go."] and sent == []
+    assert game.purses() == [(125, 5), (125, 0)] and game.shown == ["They go."] and sent == []
 
 
 @CAMP
@@ -2153,6 +2153,179 @@ def test_an_area_that_cannot_be_read_costs_a_fight_none_of_its_other_pay(barred_
     assert game.worth() == {ids[0]: 450} and game.beat(ids[1]) == 0 and game.beat(ids[0], number=2) == 225
 
 
+def befriend(oid, attitude="friendly"):
+    return {"action": "setOccupantAttitude", "parameters": {"occupantId": oid, "attitude": attitude}}
+
+
+def welcome(oid, name):
+    return {"action": "updatePartyNPCs", "parameters": {
+        "operation": "add", "occupantId": oid, "npc": {"name": name, "class": "Fighter", "level": 1}}}
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("feels, won, each", [
+    ("hostile", ["friend"], 50), ("hostile", ["join"], 50), ("hostile", ["friend join"], 50), ("hostile", ["join friend"], 50),
+    ("hostile", ["friend", "join"], 50), ("hostile", ["calm"], 0), ("hostile", ["calm", "friend"], 50),
+    ("indifferent", ["friend"], 0), ("indifferent", ["join"], 0), ("friendly", ["join"], 0)])
+def test_a_foe_who_becomes_a_friend_or_joins_has_stood_down(barred_smithy, bargain, feels, won, each):
+    """The owner, 2026-12-22: a camp that is befriended pays as one that is beaten. The reply need not name a stand-down.
+    Whoever was no foe pays nothing, nor does a second change of heart, nor a fight after a betrayal. One who joins had no
+    part in it."""
+    import json
+    from pathlib import Path
+
+    game = barred_smithy
+    oid, = game.people("Brannoc", feels=feels)
+    Path("characters/brannoc.json").write_text(json.dumps(dict(name="Brannoc", level=1, experience_points=0, hitPoints=9, maxHitPoints=9)))
+    acts = {"friend": befriend(oid), "join": welcome(oid, "Brannoc"), "calm": befriend(oid, "indifferent")}
+    for said in won:
+        game.play(*(acts[word] for word in said.split()))
+    joined = "join" in " ".join(won)
+    party = [row["name"] for row in json.loads(Path("party_tracker.json").read_text())["partyNPCs"]]
+    assert party == (["Brannoc"] if joined else [])
+    assert [game.earned(name) for name in ("mara", "hilda", "brannoc")] == [each, each, 0]
+    if joined or won == ["calm"]:
+        return
+    assert game.occupants.request('set occupant "%s" attitude hostile;' % oid, "betrayal", view=(game.place,))["ok"]
+    game.play(befriend(oid))
+    # The module never called one of them a foe, nor said what they are worth.
+    assert game.earned() == each and game.beat(oid) == 0
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("plan_ok", [True, False])
+@pytest.mark.parametrize("way", ["friend", "join"])
+def test_who_is_won_over_as_the_party_leaves_is_paid_before_it_goes(barred_smithy, bargain, monkeypatch, way, plan_ok):
+    """Behind the move they would not be here any more. A move that is stale settles nobody."""
+    import json
+    from types import SimpleNamespace
+    import main
+
+    game, seen, plans = barred_smithy, [], []
+    oid, = game.people("Brannoc")
+    act = befriend(oid) if way == "friend" else welcome(oid, "Brannoc")
+    acts = [{"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}, act]
+
+    def travel(action, *args, approved_transition_plan=None, transition_deferred_actions=None, **kwargs):
+        seen.append((action["action"], game.earned(), approved_transition_plan, transition_deferred_actions))
+        return {"status": "error", "success": False, "response_data": {
+            "retryable": True, "error_code": "transition_plan_stale", "error_message": "changed"}}
+
+    monkeypatch.setattr(main.action_handler, "verify_approved_transition_plan", lambda *a, **k: (plan_ok, None if plan_ok else "changed"))
+    monkeypatch.setattr(main.action_handler, "plan_after_settlement", lambda plan: plans.append(plan) or renewed)
+    monkeypatch.setattr(main.action_handler, "carry_on_past_known_stop", lambda plan, actions, party: (plan, actions))
+    monkeypatch.setattr(main.action_handler, "process_action", travel)
+    first, renewed = SimpleNamespace(travel_minutes=8), SimpleNamespace(travel_minutes=8)
+    reply = json.dumps({"narration": "On we go.", "actions": acts})
+    for turn in range(2):  # sent back and written again: once
+        main.process_ai_response(
+            reply, game.party, {}, [{"role": "user", "content": "Player: Come."}], player_input="Come.",
+            approved_transition_plan=first, review_context={"candidate": reply, "player_line": "Come."})
+        assert seen[turn][:2] == ("transitionLocation", 50 if plan_ok else 0) and act in seen[turn][3]
+    # The plan is renewed only when somebody was settled where it starts.
+    assert plans == ([first] if plan_ok else []) and seen[0][2] is (renewed if plan_ok else first) and seen[1][2] is first
+    assert game.shown == []
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("beside", ["the player's die", "the game's die", "a fight"])
+@pytest.mark.parametrize("friend_first", [True, False])
+def test_a_friend_beside_an_open_question_is_not_paid_yet(barred_smithy, bargain, monkeypatch, friend_first, beside, full):
+    """The talk may still fail. The reply goes back with the words that a named stand-down gets there, also a follow-up
+    that would have had no review; the last draft keeps the peace, unpaid, and never costs the turn."""
+    import json
+    import main
+
+    game, drafts = barred_smithy, []
+    oid, = game.people("Brannoc")
+    other = {"action": "createEncounter", "parameters": {}} if beside == "a fight" else _check(
+        "skill:persuasion", dc=30, **({"roller": "engine"} if "game" in beside else {}))
+    order = lambda friend: [friend, other] if friend_first else [other, friend]  # noqa: E731
+    said = game.xp.before_the_die(order(befriend(oid)), game.party)
+    assert said and said == game.xp.problem(order(stand_down(oid, "friendly")), game.xp.freeze(game.party))
+    for free in ([befriend(oid)], order(befriend("occ:nobody")), order(befriend(oid, "indifferent")), [befriend(oid), _check("skill:perception")]):
+        assert game.xp.before_the_die(free, game.party) is None
+
+    def write(history, **kwargs):
+        drafts.append(json.dumps([history, kwargs], default=str))
+        return json.dumps({"narration": "Peace.", "actions": order(befriend(oid))})
+
+    monkeypatch.setattr(main, "_get_live_ai_response", write)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "unused")
+    monkeypatch.setattr(main, "validate_ai_response", lambda *a, **k: (True, a[0]))
+    kept = main._review_fresh_membership_candidate(
+        json.dumps({"narration": "Peace.", "actions": order(befriend(oid))}), game.party, [], player_input="Peace?",
+        require_full_review=full)
+    if beside != "a fight":  # such a fight has other checks to pass
+        assert kept["status"] == "accepted" and len(drafts) == main._DM_REVIEW_REJECTION_LIMIT - 1
+        assert json.dumps(said)[1:-1] in json.dumps(json.loads(drafts[0]))
+        assert json.loads(kept["candidate"])["actions"] == order(befriend(oid))
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("roller", ["engine", "player"])
+def test_a_friend_of_a_last_draft_is_a_friend_before_the_die_and_unpaid(barred_smithy, bargain, monkeypatch, roller):
+    from core.ai import action_handler
+
+    game = barred_smithy
+    oid, = game.people("Brannoc")
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    monkeypatch.setattr(action_handler, "verify_approved_transition_plan", lambda *a, **k: (True, None))
+    assert action_handler.won_over_before_leaving("plan", [move, befriend(oid), _check("skill:persuasion")], game.party) == "plan"
+    assert game.earned() == 0
+    game.play(befriend(oid), _check("skill:persuasion", dc=30, roller=roller))
+    live = game.occupants.request(view=(game.place,))["live_state"]["occupants"]
+    assert next(row for row in live if row["id"] == oid)["attitude"] == "friendly" and game.earned() == 0
+
+
+@THIRD_SMITHY
+def test_a_search_beside_a_friend_decides_nothing_on_the_way_out_either(barred_smithy, monkeypatch):
+    from core.ai import action_handler
+
+    game = barred_smithy
+    oid, = game.people("Brannoc")
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    monkeypatch.setattr(action_handler, "verify_approved_transition_plan", lambda *a, **k: (True, None))
+    monkeypatch.setattr(action_handler, "plan_after_settlement", lambda plan: "renewed")
+    look = _check("skill:perception")
+    assert action_handler.won_over_before_leaving("plan", [move, befriend(oid), look], game.party) == "renewed"
+    assert game.earned() == 50
+
+
+@THIRD_SMITHY
+def test_a_friend_whom_nothing_could_be_paid_for_is_a_friend_all_the_same(barred_smithy, bargain, monkeypatch):
+    game = barred_smithy
+    oid, = game.people("Brannoc")
+
+    def broken(*args, **kwargs):
+        raise OSError("no disk")
+
+    monkeypatch.setattr(game.xp, "commit", broken)
+    assert game.xp.win_over(oid) is False and game.earned() == 0
+    assert game.xp.win_over("occ:nobody") is False
+
+
+@CAMP
+def test_who_is_befriended_stands_down_first(group_game):
+    """As every settlement does. Beside a check that decides, or a trip that nothing opens, the reply stays as it is."""
+    game = group_game
+    ids, _ = camp(game)
+    origin = game.xp.freeze(game.party)
+    friends, down = [befriend(oid) for oid in ids], [stand_down(oid, "friendly") for oid in ids]
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "TW02"}}
+    clock = {"action": "updateTime", "parameters": {"timeEstimate": 5}}
+    opened = [stand_down(ids[0]), *friends[1:], move]
+    assert game.xp.settled_before_travel(opened, origin) == 3
+    assert game.xp.with_friends_made(opened, origin) == [opened[0], *down[1:], move]
+    assert game.xp.with_friends_made([clock, *friends], origin) == [*down, clock]
+    for reply in ([move, clock], [move, *friends], [*friends, _check("skill:persuasion")], [befriend("occ:nobody"), clock], down):
+        assert game.xp.with_friends_made(reply, origin) is reply
+    assert commit_all(game, down) is None and min(game.each()) > 0
+    paid = game.each()
+    assert game.xp.with_friends_made(friends, game.xp.freeze(game.party)) is friends and game.each() == paid
+
+
 SYLARA = "Thorn-Touched Dryad Sylara"
 
 
@@ -2229,6 +2402,20 @@ def test_a_peace_with_sylara_pays_once(group_game, monkeypatch, tmp_path, how, t
         assert commit_all(game, [act]) is None and game.each() == [total // 2] * 2  # said again
     if total:
         assert sylara_fight(game, monkeypatch, tmp_path, 1) == 0
+
+
+@pytest.mark.parametrize("group_game", [("My_Own_Module", "NC02")], indirect=True)
+def test_who_became_a_foe_in_play_may_be_won_over_too(bargain, monkeypatch, tmp_path):
+    """The module rates her and calls her indifferent: a friend for nothing, until she is a foe. Then once."""
+    game = bargain
+    oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
+    angry = lambda name: game.occupants.request('set occupant "%s" attitude hostile;' % oid, name, view=(game.place,))["ok"]  # noqa: E731
+    game.play(befriend(oid))
+    assert game.each() == [0, 0] and angry("crossed")
+    for turn in ("again", "once more"):
+        game.play(befriend(oid))
+        assert game.each() == [100, 100] and angry(turn)
+    assert sylara_fight(game, monkeypatch, tmp_path, 1) == 0
 
 
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC02"), ("My_Own_Module", "NC02")], indirect=True)
@@ -3764,7 +3951,7 @@ def test_a_heal_that_cannot_be_made_costs_the_heal_and_never_the_peace(bargain, 
     assert game.xp.carried(reply, origin) == [other]
     game.play(*reply)
     assert [attitude for attitude, _ in camp(game)[1]] == ["indifferent", "indifferent", "friendly"]
-    assert game.purses() == [(125, 0), (125, 0)] and game.shown == ["They go."]
+    assert game.purses() == [(225, 0), (225, 0)] and game.shown == ["They go."]
 
 
 @pytest.mark.parametrize("cause", ["refused", "after a fight", "no answer", "provider"])
@@ -3853,8 +4040,8 @@ def test_an_unrated_peace_with_something_beside_it_is_made_once(bargain, stat_bl
     ids, before = camp(game)
     if stays:
         reply = [stand_down(ids[1]), {"action": "setOccupantAttitude", "parameters": {
-            "occupantId": ids[2], "attitude": "friendly"}}]
-        after, purse, record = ["hostile", "indifferent", "friendly"], 0, {"version": 1, "subjects": {}, "owed": [ids[1]]}
+            "occupantId": ids[2], "attitude": "indifferent"}}]
+        after, purse, record = ["hostile", "indifferent", "indifferent"], 0, {"version": 1, "subjects": {}, "owed": [ids[1]]}
     else:
         reply = [{"action": "resolveOccupant", "parameters": {
             "occupantId": ids[1], "outcome": "departed", "reason": "paid to go", "count": 2, "resolutionMethod": "parley"}},

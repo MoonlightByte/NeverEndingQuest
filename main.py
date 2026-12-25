@@ -8541,7 +8541,7 @@ def process_ai_response(
 
     event_approval = (review_context or {}).get("event_xp_approval")
     event_origin = event_approval.origin if event_approval is not None else None
-    if event_origin is None and any(event_xp.needs_origin(action) for action in actions):
+    if event_origin is None and any(event_xp.needs_origin(action) or event_xp.befriends(action) for action in actions):
         # S8 R7 (H2b): bounded like the response fence after it. On a busy
         # fence nothing of this reply is applied (no XP, no settlement), and
         # the turn ends with the existing action failure line.
@@ -8556,6 +8556,14 @@ def process_ai_response(
     event_refusal = event_xp.problem(actions, event_origin)
     if event_refusal:
         return retryable_result("invalid_transition_actions", error=event_refusal, candidate=json_content)
+    if any(map(event_xp.befriends, actions)):
+        # #2577: a foe who becomes a friend stands down. Read here, after the review: nobody is asked for a word more.
+        settled_actions = event_xp.with_friends_made(actions, event_origin)
+        if settled_actions is not actions:
+            actions = settled_actions
+            parsed_response = dict(parsed_response, actions=actions)
+            response = json_content = json.dumps(parsed_response)
+            event_approval = event_xp.Approval(response, event_origin)
     if event_approval is not None:
         event_xp.rate(actions, event_origin)
     # Settlements that open a travel reply are committed just before the move;
@@ -9132,6 +9140,8 @@ def process_ai_response(
                 acknowledge_publication()
                 departure_settled = needs_conversation_history_update = True
 
+            approved_transition_plan = action_handler.won_over_before_leaving(
+                approved_transition_plan, actions, party_tracker_data)
             debug("STATE_CHANGE: Transition action detected. Holding departure narration.", category="location_transitions")
             location_transition_id = None
             pending_archive_info = None
@@ -14848,7 +14858,7 @@ def _review_fresh_membership_candidate(
         origin = event_xp.freeze(party) if requires_origin else None
         require_full_review = record["tidied"] or bool(event_xp.problem(actions, None)) or any(
             event_xp.is_settlement(action, origin) for action in actions
-        )
+        ) or bool(event_xp.before_the_die(actions, party))
     if not require_full_review and normalized and not membership_proposals(
         record["candidate"], party, turn_roster=turn_roster,
     ):
@@ -16132,6 +16142,8 @@ def _review_dm_candidate_body(
                 if event_origin is None and any(event_xp.needs_origin(action) for action in actions):
                     event_origin = event_xp.freeze(party)
                 event_refusal = event_xp.problem(actions, event_origin)
+                if not event_refusal and rejected_drafts < _DM_REVIEW_REJECTION_LIMIT - 1:
+                    event_refusal = event_xp.before_the_die(actions, party)
                 if event_refusal and rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1:
                     # The turn is not lost on a stand-down beside something it
                     # cannot share a reply with: the last draft keeps the attitude.

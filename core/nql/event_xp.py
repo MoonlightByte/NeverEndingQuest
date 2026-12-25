@@ -10,7 +10,7 @@ from functools import cached_property
 from types import SimpleNamespace
 
 from core.nql import experience, genesis, occupants
-from utils.enhanced_logger import warning
+from utils.enhanced_logger import info, warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
 from utils.roster_conversion import DECLARATION, Game, load, seeds
 from utils.state_transaction import (
@@ -1042,6 +1042,60 @@ def is_stand_down(action):
             and str(params.get("attitude") or "").strip().lower() in ("friendly", "indifferent"))
 
 
+def befriends(action):
+    """Someone becomes friendly, and the reply names no stand-down."""
+    params = action.get("parameters") if isinstance(action, dict) else None
+    return (isinstance(params, dict) and action.get("action") == "setOccupantAttitude" and not is_stand_down(action)
+            and str(params.get("attitude") or "").strip().lower() == "friendly")
+
+
+def undecided(actions):
+    """The reply makes a friend beside a check that may decide it, or a fight that it opens: nobody is won over yet."""
+    return any(map(befriends, actions)) and any(
+        isinstance(action, dict) and (action.get("action") == "createEncounter"
+                                      or action.get("action") == "rollCheck" and not is_search(action)) for action in actions)
+
+
+def before_the_die(actions, tracker):
+    """What a named stand-down of the same foe would hear in such a reply (`problem`), or None: the die comes first."""
+    if not undecided(actions):
+        return None
+    origin = freeze(tracker)
+    rows = _friends_named(actions, origin)
+    return problem(rows, origin) if rows is not actions else None
+
+
+def _friends_named(actions, origin):
+    """The rows, where a foe who becomes friendly stands down by name; the very same list when there is none."""
+    won = [befriends(action) and isinstance(action["parameters"].get("occupantId"), str)
+           and action["parameters"]["occupantId"].strip() in origin.foes for action in actions]
+    return [dict(action, parameters=dict(action["parameters"], resolutionMethod=STAND_DOWN)) if friend else action
+            for action, friend in zip(actions, won)] if any(won) else actions
+
+
+def joiners(actions):
+    """The ids of those whom a reply takes into the party."""
+    rows = [action["parameters"] for action in actions if isinstance(action, dict)
+            and action.get("action") == "updatePartyNPCs" and isinstance(action.get("parameters"), dict)]
+    return [row["occupantId"].strip() for row in rows
+            if row.get("operation") == "add" and isinstance(row.get("occupantId"), str)]
+
+
+def with_friends_made(actions, origin):
+    """An approved reply's rows, where a foe who becomes friendly stands down: they are befriended, so they are paid as
+    any other threat that gives up (#2577). Settlements come first, as ever. The rows stay as they are where the reply
+    has no use for that; `win_over` then settles it when the row is applied, or before the party leaves."""
+    kinds = [action.get("action") if isinstance(action, dict) else None for action in actions]
+    if "transitionLocation" in kinds and not settled_before_travel(actions, origin):
+        return actions
+    rows = _friends_named(actions, origin)
+    if rows is actions or any(map(is_puzzle, actions)):
+        return actions
+    settled = [is_settlement(action, origin) for action in rows]
+    rows = [row for first in (True, False) for row, own in zip(rows, settled) if own is first]
+    return actions if problem(rows, origin) is not None else rows
+
+
 def needs_origin(action):
     """Whether only the state of the place says if this action is a settlement."""
     return is_puzzle(action) or is_stand_down(action) or bool(derived_method(action))
@@ -1626,10 +1680,46 @@ def _stage(root, live, origin, action, request, group=None):
     return stage(root, live, origin, action["parameters"], request, group)
 
 
-def commit(candidate, action, approval, *, current, root=".", changes=()):
+def win_over(oid, *, joined=False, root="."):
+    """A listed foe at the party's place becomes a friend or joins: their stand-down is recorded and paid here, once, as
+    if a reply had named it (#2577). True when it was. Nobody else is touched, and a fault costs only the pay.
+    ``joined``: they are on the roster already and share nothing."""
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
+
+    try:
+        without = oid if joined else None
+        tracker = _without(load_json_file(os.path.join(root, "party_tracker.json")) or {}, without)
+        origin = freeze(tracker, root)
+        if oid not in origin.foes:
+            return False
+        action = {"action": "setOccupantAttitude", "parameters": {
+            "occupantId": oid, "attitude": "friendly", "resolutionMethod": STAND_DOWN}}
+        rate([action], origin)
+        candidate = json.dumps({"actions": [action]})
+        commit(candidate, action, Approval(candidate, origin), current=raise_if_save_stopped, root=root, without=without)
+        info("EVENT XP: %s was won over" % oid, category="xp_tracking")
+        return True
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # these end the turn by design (#1108)
+    except Exception as exc:
+        warning("EVENT XP: %s was won over and not paid (%s: %s)" % (oid, type(exc).__name__, exc), category="xp_tracking")
+        return False
+
+
+def _without(tracker, oid):
+    """The tracker without the companion who has this occupant id."""
+    if oid is None:
+        return tracker
+    return dict(tracker, partyNPCs=[row for row in tracker.get("partyNPCs") or []
+                                    if not (isinstance(row, dict) and row.get("occupantId") == oid)])
+
+
+def commit(candidate, action, approval, *, current, root=".", changes=(), without=None):
     """Apply one settlement at its reviewed action position before publication.
     The first one of a reply takes what it carries into the same write; the
-    caller has prepared the sheet changes."""
+    caller has prepared the sheet changes. ``without``: a companion who has no part in it."""
     from core.managers.campaign_manager import _visible_transition_lock
 
     if approval is None or approval.candidate != candidate:
@@ -1645,7 +1735,7 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
         recover_locked(root)
         coordinator = _coordinator(root)
         ledger_before, ledger = _ledger(coordinator, root)
-        tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value
+        tracker = _without(coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value, without)
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
