@@ -580,6 +580,15 @@ def the_end(beats: Iterable[Mapping[str, Any]]) -> str:
     return (heights or last or beats)[-1]["id"]
 
 
+def the_height(beats: Iterable[Mapping[str, Any]]) -> str:
+    """The beat of the last fight: the height that ends the story. Where a quieter beat follows it, or it is one of
+    several, the last height in the list; not the first, as it had been (#2577)."""
+    beats = list(beats)
+    heights = [beat["id"] for beat in beats if beat["isCrescendo"]]
+    end = the_end(beats)
+    return end if end in heights else heights[-1]
+
+
 def loose_ends(beats: Iterable[Mapping[str, Any]]) -> Set[str]:
     """The beats that lead nowhere, though they are not the end and may not be left out."""
     beats = list(beats)

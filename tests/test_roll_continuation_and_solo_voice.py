@@ -8993,6 +8993,48 @@ def _forge_outline(threads=3, **last):
         creatureBriefs=[_slag_hound()], continuityTreatment=[], openingWeather="Clear", openingPoliticalClimate="Calm")
 
 
+def _two_heights():
+    """The three smithies, where the second one is told as a height already, before the last."""
+    outline = _forge_outline(3, isCrescendo=True)
+    outline["beats"][1]["isCrescendo"] = True
+    return outline
+
+
+@pytest.mark.parametrize("heights, last, height", [
+    ((3,), 3, 3), ((2, 3), 3, 3),
+    ((2,), 3, 2), ((1, 2), 3, 2),  # a farewell comes after it: the fight stays where it was told
+    ((2, 3), 2, 2), ((1, 2, 3), 0, 3)])
+def test_the_last_fight_is_at_the_height_that_ends_the_story(heights, last, height):
+    """``last``: the beat that no other follows; 0: none follows another."""
+    from core.generators.story_first.compilers import the_height
+
+    before = {3: {2: [1], 3: [2]}, 2: {3: [1], 2: [3]}, 0: {}}[last]
+    beats = [dict(id="B00%d" % n, prerequisites=["B00%d" % to for to in before.get(n, [])], isCrescendo=n in heights, optionalTerminal=False) for n in (1, 2, 3)]
+    assert the_height(beats) == "B00%d" % height
+
+
+def test_every_step_of_the_making_means_the_same_last_fight(tmp_path, monkeypatch):
+    """With two heights the first one had it, and the last smithy, which ends the story, was without."""
+    def rooms(known):
+        known["A02"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
+
+    def fight(answer):
+        if '"B01"' in str(answer).replace("'", '"'):
+            answer["combatFinale"] = [dict(roster="npcs", index=0, targetCR=1)]
+
+    outline = _two_heights()
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, {}, {}, {}, _forge_advice(1, 2), rooms=rooms, outline=outline, answers=[fight, fight])
+    assert [("Finale location ID: \"B01\"" in prompt, "Finale location ID:" in prompt) for prompt in sent["T026"]] == [(False, False), (True, True)]
+    assert len(sent["T101"]) == 3 and 'CLIMAX LOCATION:\n"B01"' in sent["T102"][0]
+    assert {room["locationId"] for area in done.areas for room in area["locations"] for npc in room["npcs"] if npc["name"] == "Slag Hound"} == {"B01"}
+    assert (done.finale_choice["locationId"], done.finale_choice["roster"]) == ("B01", "npcs")
+
+
+def test_the_advice_for_the_last_fight_is_kept_where_nobody_is_both(tmp_path, monkeypatch):
+    done, _ = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2, guards=()), rooms=lambda known: known["B01"].update(npcs=[]), outline=_two_heights())
+    assert [room["locationId"] for area in done.areas for room in area["locations"] if "LEVEL GUIDANCE:" in room["dmInstructions"]] == ["B01"]
+
+
 def _slag_hound(**other):
     return dict(dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False), **other)
 
@@ -9592,7 +9634,7 @@ def _forge_line(monkeypatch, *lost):
     return brings.__setitem__, sent
 
 
-def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda rooms: None, **broken):
+def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda rooms: None, outline=None, **broken):
     """The whole build from the creator's entry point, with a finished story of the three smithies and T088 that finds ``merge``;
     ``broken`` = {late step: what stands in for it}; ``lost``: as in _forge_line, then the late steps are really sent.
     (the published folder, its rooms, its context) and with ``lost`` what was sent"""
@@ -9621,7 +9663,7 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda room
             unread = [{}] if lost and "repair" in lost[0] else []  # T101's answer, which gets lost
             with monkeypatch.context() as real:
                 real.setattr(pipeline, "StoryFirstPipeline", whole)
-                done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, *unread, _forge_advice(1, 2), rooms=rooms, late=late)
+                done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, *unread, _forge_advice(1, 2), rooms=rooms, outline=outline, late=late)
             return SimpleNamespace(value=done.outline)
 
         def run(self, _):
@@ -9692,10 +9734,11 @@ def test_a_late_step_that_goes_well_is_as_before(tmp_path, monkeypatch):
     (["Tolm Ash", "Bram Oke"], "Tolm Ash", "North Smithy", ["North Smithy", "South Smithy"], ["Bram Oke"]),
     (["Slag Hound", "Tolm Ash"], "Tolm Ash", "Old Smithy", ["North Smithy", "Old Smithy"], ["Slag Hound"]),  # the villain is at home in the climax
     (None, None, None, None, None)])
-def test_whom_the_creator_takes_for_one_person_the_game_keeps_once(tmp_path, monkeypatch, merge, name, home, places, aliases):
+@pytest.mark.parametrize("outline", [_forge_outline(3, isCrescendo=True), _two_heights()], ids=["one height", "two heights"])
+def test_whom_the_creator_takes_for_one_person_the_game_keeps_once(tmp_path, monkeypatch, outline, merge, name, home, places, aliases):
     from utils.roster_conversion import declared_homes, slug
 
-    folder, rooms, _ = _forge_late(tmp_path, monkeypatch, merge=[merge] if merge else [])
+    folder, rooms, _ = _forge_late(tmp_path, monkeypatch, merge=[merge] if merge else [], outline=outline)
     beings = _forge_read(folder, "module_declaration.json")["beings"]
     if not merge:
         assert beings == []
