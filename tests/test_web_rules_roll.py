@@ -6028,6 +6028,194 @@ def test_what_is_handed_over_on_leaving_was_left_there(smithies, monkeypatch, be
     assert game.where("coke") == {("lies", "RO04"), ("last", "RO06")} and game.done() == ["fire"]
 
 
+def _lit(ident, room, dc, needs, **more):
+    return {"id": ident, "label": "Light the %s smithy" % ident,
+            "done": {"checks": [{"locationId": room, "stat": "skill:athletics", "dc": dc, "needs": needs}]}, **more}
+
+
+def _told_of_the_need(game, room=None):
+    """(the storyteller's sentence on what the check needs, the reviewer's), or None: the notes of today."""
+    from utils import quest_parts
+
+    if room:
+        game.go(room)
+    notes = quest_parts.notes(game.module)
+    start = [note.find(" That check needs ") for note in notes]
+    if start == [-1, -1]:
+        return None
+    ends = [note.find(end, at) for note, end, at in zip(notes, (" When the party does it in", " Only another good way"), start)]
+    return tuple(note[at + 1:end] for note, at, end in zip(notes, start, ends))
+
+
+def _need_says(thing, has):
+    return tuple("That check needs %s, and %s. When the party tries with something else in its place, that fails: %s" % (thing, has, end)
+                 for end in ("tell it in the same reply, and ask for no check.",
+                             "a draft that tells it at once is right, and a draft that asks for a check is wrong."))
+
+
+def _win_check(game, room, dc, number):
+    """A won check on record, as the game keeps it; then the game looks for deeds that are done."""
+    from core.managers import checks_state
+
+    row = dict(stat="skill:athletics", total=17, dc=dc, reason="Push it", place=[game.module.replace("_", " "), room], placeName="", logged=True)
+    checks_state.write_checks_state(dict(checks_state.load_checks_state(), placeWon=[row], placeNumbers={"placeWon": [number]}, placeCount=number))
+    return game.look()
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_check_needs_a_thing_in_the_packs(smithies):
+    """Three fires to light, and the coke for them lies in one smithy. Storyteller and reviewer are told whether the party
+    has it here, by the engine's book; where the engine cannot say it, they read what they always read."""
+    import json
+    from functools import partial
+    from utils import quest_parts
+
+    game = smithies
+
+    def begin(*parts):
+        game.anew(list(parts)), game.tell("SQ001", "in progress")
+        assert game.row()["status"] == "in progress"
+
+    fires = [_lit("first", "RO04", 12, ["coke"]), _lit("second", "RO05", 13, ["coke"]), _lit("third", "RO06", 14, ["coke"])]
+    plain = json.loads(json.dumps(fires))
+    for part in plain:
+        del part["done"]["checks"][0]["needs"]
+
+    told, says = partial(_told_of_the_need, game), _need_says
+    here, nobody = says('"Sack of coke"', "the party has it here"), says('"Sack of coke"', "nobody in the party has it")
+
+    begin(*plain)
+    game.go("RO04")
+    before = quest_parts.notes(game.module)
+    assert told() is None and not game.book.exists()  # an adventure without the field has no book
+
+    begin(*fires)
+    assert told("RO04") == nobody
+    notes = quest_parts.notes(game.module)
+    assert tuple(note.replace(" " + words, "") for note, words in zip(notes, nobody)) == before  # nothing else is new
+    game.take("Mara", "coke", 2)
+    assert told() == told("RO04") == here  # it is in the pack in the same turn
+    game.lose("Mara", "coke")
+    assert told("RO04") == here  # one sack burns in the first smithy, one is left
+    assert told("RO05") == here
+    game.lose("Mara", "coke")
+    assert told() is told("RO05") is None  # the last one burns here: that is the deed itself
+    assert told("RO06") == nobody
+    assert told("RO05") is None  # and it still does when the party comes back
+    assert told("RO04") is None  # and so does the first one, in the first smithy
+    game.go("RO04"), game.take("Hilda", "coke"), game.go("RO06")
+    game.tracker(partyMembers=["Mara"])
+    assert told("RO06") is None  # Hilda went away with the last one there is
+    game.tracker(partyMembers=["Mara", "Hilda"])
+    assert told("RO06") == here
+
+    # One of two things is enough. That nobody has it is said before the thing is found too, that the party has it is not:
+    # the check is no deed of the part before the part that it comes after is done.
+    find = {"id": "find", "label": "Find an ox hide", "done": {"found": ["hide"]}}
+    begin(find, _lit("third", "RO06", 14, ["tongs", "hide"], after=["find"]))
+    either = '"Long tongs" or "Ox hide"'
+    assert told("RO06") == says(either, "nobody in the party has it")
+    game.take("Mara", "tongs")
+    assert told("RO06") is None
+    game.go("RO05"), game.take("Hilda", "hide"), game.go("RO05")
+    assert game.done() == ["find"] and told("RO06") == says(either, "the party has it here")
+    game.go("RO05"), game.lose("Mara", "tongs"), game.go("RO05")
+    assert told("RO06") == says(either, "the party has it here")
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_check_is_closed_only_while_its_thing_can_be_fetched(smithies):
+    """While it lies in its place a won check is no deed; where the engine cannot say it, all is as without the field."""
+    import json
+
+    game, told = smithies, lambda room: _told_of_the_need(smithies, room)
+    nobody = _need_says('"Sack of coke"', "nobody in the party has it")
+
+    def begin(*parts):
+        game.anew(list(parts)), game.tell("SQ001", "in progress")
+        assert game.row()["status"] == "in progress"
+
+    # A check that is won with the same numbers while nobody has the thing was for something else, also when the thing comes.
+    begin(_lit("first", "RO05", 13, ["hide"]))
+    game.go("RO05"), _win_check(game, "RO05", 13, 7)
+    assert game.done() == []
+    game.take("Mara", "hide")
+    assert told("RO05") == _need_says('"Ox hide"', "the party has it here") and game.done() == []
+    _win_check(game, "RO05", 13, 8)
+    assert game.done() == ["first"] and game.row()["status"] == "completed"
+    # The last one burns in the same turn as the check: that is the deed.
+    begin(_lit("first", "RO05", 13, ["hide"]))
+    game.go("RO05"), game.lose("Mara", "hide"), _win_check(game, "RO05", 13, 9)
+    assert game.done() == ["first"]
+
+    # In the party's own chest: neither is true, so nothing is said of it, though more of it lies in the first smithy.
+    begin(_lit("first", "RO06", 14, ["coke"]))
+    assert told("RO06") == nobody
+    row, storage = dict(item_name="Sack of coke", quantity=1, catalog_id=game.ids["coke"]), game.root / "player_storage.json"
+    storage.write_text(json.dumps({"playerStorage": [{"id": "chest", "contents": [row]}]}))
+    assert told("RO06") is None and ("lies", "RO04") in game.where("coke")
+    storage.write_text("{}")
+
+    # Two lists for one place, or a thing that the module does not have, say nothing.
+    odd = _lit("first", "RO04", 12, ["tongs"])
+    begin(odd)
+    assert told("RO04") == _need_says('"Long tongs"', "nobody in the party has it")
+    odd["done"]["checks"].append({"locationId": "RO04", "stat": "skill:arcana", "dc": 12})
+    begin(odd)
+    assert told("RO04") is None
+    begin(_lit("first", "RO04", 12, ["coal"]))
+    assert told("RO04") is None
+
+    # Nobody knows where it is, or there is no book and a sheet cannot be read: nothing is said of it.
+    begin(_lit("first", "RO04", 12, ["hide", "tongs"]))
+    assert told("RO04") == _need_says('"Ox hide" or "Long tongs"', "nobody in the party has it")  # the hide burned, the tongs lie there
+    game.book.unlink()
+    assert game.where("hide") == {("unknown", "")} and told(None) is None
+    packs = game.root / "characters/mara.json"
+    sheet = packs.read_text()
+    packs.write_text("{")
+    assert game.where("hide") is None and told(None) is None
+    packs.write_text(sheet)
+
+
+@pytest.mark.parametrize("way", ["burned at the first hearth", "sold elsewhere", "gone with a companion"])
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_check_is_open_again_when_its_thing_is_gone_for_good(smithies, way):
+    """Three hearths need coke, and there is none left to fetch: the note and the won check are as without `needs`."""
+    import json
+    from utils import quest_parts
+
+    game, coke = smithies, dict(first=("RO04", 12), second=("RO05", 13), third=("RO06", 14))
+    fires = [_lit(name, room, dc, ["coke"]) for name, (room, dc) in coke.items()]
+    plain = json.loads(json.dumps(fires))
+    for part in plain:
+        del part["done"]["checks"][0]["needs"]
+
+    def begin(parts):
+        game.anew(list(parts)), game.tell("SQ001", "in progress")
+        assert game.row()["status"] == "in progress"
+
+    begin(fires), game.go("RO05")
+    assert _told_of_the_need(game) == _need_says('"Sack of coke"', "nobody in the party has it")
+    game.go("RO04"), game.take("Mara", "coke", 2)
+    if way == "burned at the first hearth":
+        game.go("RO04"), game.lose("Mara", "coke", 2), game.go("RO04")  # the game looks again before the party leaves
+    elif way == "gone with a companion":
+        game.hand("Mara", "Hilda", "coke", 2), game.go("RO06"), game.tracker(partyMembers=["Mara"])
+    else:
+        game.go("RO06"), game.lose("Mara", "coke", 2), game.go("RO06")
+    game.go("RO05")
+    assert _told_of_the_need(game) == _need_says('"Sack of coke"', "nobody in the party has it")  # one more lies there
+    game.go("RO04"), game.take("Mara", "coke"), game.go("RO04"), game.lose("Mara", "coke"), game.go("RO04"), game.go("RO05")
+    assert not any(kind in ("lies", "has") for kind, _ in game.where("coke"))
+    notes = quest_parts.notes(game.module)
+    assert _told_of_the_need(game) is None
+    _win_check(game, "RO05", 13, 20)
+    assert game.done() == ["second"]
+    begin(plain), game.go("RO05")
+    assert quest_parts.notes(game.module) == notes
+
+
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_an_older_save_goes_on_without_a_book(smithies):
     """What was done or handed over before the update stands; a thing that was with the party then, and went, counts."""

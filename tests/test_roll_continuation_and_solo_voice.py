@@ -7720,6 +7720,11 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     for index, done, word in ((0, dict(checks=[dict(locationId="R09", stat="skill:athletics", dc=12)]), "'R09'"),
                               (0, dict(checks=[dict(locationId="R01", stat="skill:perception", dc=12)]), "checks"),
                               (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc="12")]), "checks"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide", "coat"])]), "'coat'"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=[])]), "`needs`"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs="hide")]), "`needs`"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide"]),
+                                               dict(locationId="R01", stat="skill:arcana", dc=12)]), "the same things"),
                               (1, dict(found=["coat"]), "'coat'"), (1, dict(found=["coal"]), "'coal'"), (1, dict(handedOver=[dict(itemKey="coat", locationId="R01")]), "'coat'"),
                               (2, dict(resolved=[dict(locationId="R01", occupant="nobody")]), "'nobody'"),
                               (3, dict(solved=["other"]), "'other'"), (3, dict(visited="R01"), "visited"),
@@ -7730,6 +7735,9 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
         (fault,) = quest_parts.faults(dict(plotPoints=[dict(id="PP001", parts=[dict(good[4], locationId=place)])]), {"R01": room}, dict, (), ())
         assert fault == "PP001.gate: place %r is not a location" % (place,)
     assert errors([dict(good[4], locationId="R01")]) == [] and errors([dict(good[4], locationId="R09")]) == ["SQ001.gate: place 'R09' is not a location"]
+    fuelled = [dict(good[0], done=dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide"]),
+                                               dict(locationId="R01", stat="skill:arcana", dc=12, needs=["hide"])]))]
+    assert errors(fuelled) == []  # what the check needs is a thing of the module
     assert errors([]) == ["SQ001: parts are not usable"]
     assert errors(good[:1]) == []  # a quest may be one deed
     assert errors(good[-1:], tells=["R01"]) == []  # a search says where the party can hear of its goal
@@ -7742,7 +7750,7 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
     assert schema["parts"] == schema["sideQuests"]["items"]["properties"]["parts"]
     from jsonschema import Draft7Validator
-    Draft7Validator(schema["parts"]).validate(good)
+    Draft7Validator(schema["parts"]).validate(good + [dict(fuelled[0], id="coal")])
     assert quest_parts.read(dict(parts=good)) == good
 
 
@@ -7809,7 +7817,8 @@ _FORGE_ROOMS = {
 
 
 def _forge_deed(ident, label, where, **ways):
-    return dict(dict(id=ident, label=label, locationId=where, after=[], checks=[], newCheck=None, newThing=None, handedOver=[], gone=[], beingThere=False), **ways)
+    return dict(dict(id=ident, label=label, locationId=where, after=[], checks=[], newCheck=None, needs=[], newThing=None, handedOver=[], gone=[],
+                     beingThere=False), **ways)
 
 
 def _forge_quest(ident, *deeds, text=None, title=None, search=False, tells=(), **ending):
@@ -10415,6 +10424,73 @@ def test_the_published_quests_find_what_the_main_story_needs(forge_writer, monke
         dict(id="d1", label="Fit the valve in the old smithy", locationId="B01", after=["d3"],
              done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="B01")]))]
     assert first["sideQuests"][0]["parts"][0]["done"] == dict(found=["brass_bellows_valve"])  # taking it does both
+
+
+def test_what_a_check_needs_can_be_had_by_then(tmp_path):
+    """It lies where the party can go, it is not taken only later, and nobody has it given away before. Else, when no repair
+    is left, the check needs nothing, and the quest stays."""
+    from core.generators import quest_writer as w
+
+    adv = _forge_adventure(tmp_path, ring=True)
+
+    def judged(change):
+        answer = _forge_answer()
+        change({deed["id"]: deed for quest in answer.values() for deed in quest["deeds"]}, answer)
+        whole = w.joined(adv, [(list(answer), list(answer.values()))])
+        good = w.usable(adv, whole)["quests"]
+        assert [quest["id"] for quest in good] == ["PP001", "SQ001", "PP002"]
+        return w.faults(adv, whole), [deed["needs"] for quest in good for deed in quest["deeds"] if deed["needs"]]
+
+    def fit(at, find=(), bring=("find",)):
+        def change(deeds, answer):
+            answer["SQ001"]["deeds"].insert(at, _forge_deed("fit", "Fit the valve in the bellows", "A03", needs=["Bellows Valve!"],
+                                                            newCheck=dict(stat="skill:arcana", dc=10, does="Fit the valve.")))
+            deeds["find"]["after"], deeds["bring"]["after"] = list(find), list(bring)
+        return change
+
+    def ring(giver, user):
+        def change(deeds, answer):
+            answer[giver]["deeds"].append(_forge_deed("ring", "Leave the iron ring here", "B01", handedOver=["iron_ring"]))
+            answer[user]["deeds"].append(_forge_deed("work", "Turn the hearth's old lock", "B01", needs=["iron_ring"],
+                                                     newCheck=dict(stat="skill:investigation", dc=10, does="Turn the lock.")))
+        return change
+
+    assert judged(lambda deeds, _: deeds["south"].update(needs=["iron_ring", "iron_ring"])) == ([], [["iron_ring"]])
+    assert judged(lambda deeds, _: deeds["hound"].update(needs=["iron_ring"])) == ([], [])  # it has no check
+    gone = "may have given it away by then; name another thing, or none"
+    for change, said in (
+            (lambda deeds, _: deeds["south"].update(needs=["moon"]),
+             ("PP001", "deed \"d2\": nobody can get 'moon': it lies nowhere, and no deed adds it as newThing")),
+            (lambda deeds, _: deeds["south"].update(needs=["brass_bellows_valve"]),
+             ("PP001", "deed \"d2\": it needs 'brass_bellows_valve', and the deed \"Bring the valve to Bram Oke\" of SQ001 " + gone)),
+            (fit(1), ("SQ001", "deed \"d2\": it needs 'brass_bellows_valve', and the deed \"Bring the valve to Bram Oke\" of SQ001 may "
+                      "have given it away by then; let that deed stand behind this one and name this one in its after")),
+            (fit(0, find=["fit"]),
+             ("SQ001", "deed \"d1\": it needs 'brass_bellows_valve', and the deed that takes it comes after it")),
+            (ring("PP001", "PP002"), ("PP002", "deed \"d2\": it needs 'iron_ring', and the deed \"Leave the iron ring here\" of PP001 " + gone))):
+        assert judged(change) == ([said], [])
+    assert judged(fit(1, bring=["find", "fit"])) == ([], [["brass_bellows_valve"]])
+    assert judged(ring("PP002", "PP001")) == ([], [["iron_ring"]])  # the later step is not open yet
+
+
+def test_three_smithies_are_lit_with_the_coke_that_lies_in_one_of_them(forge_writer):
+    from core.validation.validate_module_files import ModuleValidator
+    from utils import quest_parts
+
+    answer = _forge_answer()
+    coke = dict(itemKey="coke", name="Pan of glowing coke", description="A pan of coke that never cools.", lies="It stands on the anvil.", loot=None)
+    for deed in answer["PP001"]["deeds"]:
+        deed.update(needs=["coke"], after=["coke"])
+    answer["PP001"]["deeds"].insert(0, _forge_deed("coke", "Take the pan of glowing coke", "A02", newThing=coke))
+    forge_writer.plan(answer)
+    folder, written = forge_writer.publish()
+    assert written == ["PP001", "SQ001", "PP002"]
+    taking, *lighting = _forge_read(folder, "module_plot.json")["plotPoints"][0]["parts"]
+    assert taking["done"] == dict(found=["coke"]) and len(lighting) == 3
+    assert [quest_parts.things(row) for part in lighting for row in part["done"]["checks"]] == [["coke"]] * 3
+    validator = ModuleValidator(folder, Path(__file__).resolve().parents[1] / "schemas")
+    validator.validate_typed_facts()
+    assert validator.results["typed_facts"]["errors"] == []
 
 
 def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path):

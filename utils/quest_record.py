@@ -1479,7 +1479,7 @@ def _close_parts(module, parts, places, done, root) -> None:
     too_early, by = dict(seen.checks.get("partsAfter") or {}), {}
     for key, own in sorted(waiting.items(), key=lambda row: len(quest_parts.before(row[1], row[0]))):
         name = "%s/%s" % (module, key)
-        after = max([too_early.get(name, quest_parts.NOT_BY_CHECK),
+        after = max([too_early.get(name, quest_parts.NOT_BY_CHECK), quest_parts.without_its_thing(own[key], seen),
                      *(by.get(other, seen.checks.get("placeCount", 0)) for other in quest_parts.needs(own, key, waiting))])
         number = None if "part:%s:%s" % (module, key) in done else quest_parts.met(own[key], seen, _completion_met, after)
         if number is not None and _part_done(module, key, own[key], root):
