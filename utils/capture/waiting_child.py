@@ -16,7 +16,8 @@ it is alive and was started for the same provider, folder and gateway. When
 none is waiting, the call starts its own child as before.
 
 It costs about 50 MB. So it waits two minutes at most after the last answer,
-and only while the machine has memory to spare.
+and only while the machine, and the game's own control group, have memory to
+spare.
 """
 
 import atexit
@@ -29,7 +30,8 @@ import time
 
 # After the last answer; a player who is away does not keep the memory in use.
 IDLE_SECONDS = 120
-# Free memory of the whole machine. Starting needs more than staying, so that
+# Free memory of the machine, or of the game's own control group when that is
+# less. Starting needs more than staying, so that
 # a child's own memory does not end it again.
 START_FREE_MB = 400
 KEEP_FREE_MB = 300
@@ -59,8 +61,59 @@ def withheld():
     return {name: value for name, value in os.environ.items() if _SECRET_NAME.search(name)}
 
 
+def _number(path):
+    """The number in a file; None for "max" or a file that is not there."""
+    try:
+        with open(path, encoding="ascii") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return None
+
+
+def _group_free_mb():
+    """What the control groups of this process still allow, in MB; None without
+    a limit. A hosted game can have a limit far below the machine's memory."""
+    try:
+        with open("/proc/self/cgroup", encoding="ascii") as f:
+            groups = [line.rstrip("\n").split(":", 2) for line in f]
+    except (OSError, ValueError):
+        return None
+    free = None
+    for _group, controllers, path in groups:
+        if controllers == "":
+            root, limits = "/sys/fs/cgroup", ("memory.max", "memory.high")
+            used, cache = "memory.current", "inactive_file"
+        elif "memory" in controllers.split(","):
+            root, limits = "/sys/fs/cgroup/memory", ("memory.limit_in_bytes",)
+            used, cache = "memory.usage_in_bytes", "total_inactive_file"
+        else:
+            continue
+        # A limit above this group holds for it too. In a container the path
+        # may name a folder that only the host sees; its own is the root then.
+        names = [name for name in path.split("/") if name]
+        if ".." in names:
+            names = []
+        for depth in range(len(names), -1, -1):
+            folder = "/".join([root, *names[:depth]])
+            allowed = [n for n in (_number(folder + "/" + name) for name in limits) if n is not None]
+            if not allowed:
+                continue
+            in_use = _number(folder + "/" + used)
+            if in_use is None:
+                return 0  # a limit, but not how near it is
+            # File cache that the kernel gives back counts as free.
+            try:
+                with open(folder + "/memory.stat", encoding="ascii") as f:
+                    in_use -= next((int(line.split()[1]) for line in f if line.split()[0] == cache), 0)
+            except (OSError, ValueError, IndexError):
+                pass
+            left = max(0, min(allowed) - in_use) // 2**20
+            free = left if free is None else min(free, left)
+    return free
+
+
 def free_mb():
-    """Memory the machine can still give out, in MB; None when unknown."""
+    """Memory this game can still get, in MB; None when unknown."""
     try:
         if sys.platform == "win32":
             import ctypes
@@ -78,7 +131,8 @@ def free_mb():
         with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
+                    machine, group = int(line.split()[1]) // 1024, _group_free_mb()
+                    return machine if group is None else min(machine, group)
     except (OSError, ValueError, AttributeError):
         pass
     return None

@@ -1120,6 +1120,49 @@ def test_the_free_memory_of_this_machine_is_known():
     assert sys.platform == "darwin" or waiting_child.free_mb() > 0
 
 
+MB = 2**20
+UNIFIED = "/sys/fs/cgroup"
+OLDER = "/sys/fs/cgroup/memory"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="control groups are Linux")
+@pytest.mark.parametrize("groups,files,free", [
+    ("0::/\n", {}, 8000),
+    ("0::/\n", {UNIFIED + "/memory.max": "max"}, 8000),
+    # The world's own limit, less what it uses; file cache can be given back.
+    ("0::/\n", {UNIFIED + "/memory.max": 500 * MB, UNIFIED + "/memory.current": 300 * MB}, 200),
+    ("0::/\n", {UNIFIED + "/memory.max": 500 * MB, UNIFIED + "/memory.current": 300 * MB,
+                UNIFIED + "/memory.stat": "anon 5\ninactive_file %d\n" % (100 * MB)}, 300),
+    # A limit further up holds too, and so does the softer one.
+    ("0::/worlds/one\n", {UNIFIED + "/worlds/one/memory.max": "max", UNIFIED + "/worlds/memory.max": 900 * MB,
+                          UNIFIED + "/worlds/memory.current": 850 * MB}, 50),
+    ("0::/one\n", {UNIFIED + "/one/memory.max": "max", UNIFIED + "/one/memory.high": 400 * MB,
+                   UNIFIED + "/one/memory.current": 390 * MB}, 10),
+    # The older layout, seen from inside a container: the path is the host's.
+    ("4:cpu:/x\n5:memory:/docker/abc\n", {OLDER + "/memory.limit_in_bytes": 600 * MB,
+                                          OLDER + "/memory.usage_in_bytes": 100 * MB}, 500),
+    ("5:memory:/\n", {OLDER + "/memory.limit_in_bytes": 9223372036854771712,
+                      OLDER + "/memory.usage_in_bytes": 100 * MB}, 8000),
+    # A limit above the machine's memory changes nothing; one whose use is unknown leaves nothing to spare.
+    ("0::/\n", {UNIFIED + "/memory.max": 64000 * MB, UNIFIED + "/memory.current": 0}, 8000),
+    ("0::/\n", {UNIFIED + "/memory.max": 500 * MB}, 0),
+])
+def test_the_memory_limit_of_the_games_own_group_counts(monkeypatch, groups, files, free):
+    import io
+    from utils.capture import waiting_child
+
+    shown = {"/proc/meminfo": "MemTotal: 1 kB\nMemAvailable: %d kB\n" % (8000 * 1024),
+             "/proc/self/cgroup": groups, **{path: str(text) for path, text in files.items()}}
+
+    def opened(path, **_kwargs):
+        if path not in shown:
+            raise FileNotFoundError(2, path)
+        return io.StringIO(shown[path])
+
+    monkeypatch.setattr(waiting_child, "open", opened, raising=False)
+    assert waiting_child.free_mb() == free
+
+
 def test_every_answer_restarts_the_idle_time_of_the_waiting_child(monkeypatch):
     from types import SimpleNamespace
     from utils.capture import waiting_child
