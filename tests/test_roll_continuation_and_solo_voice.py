@@ -5544,7 +5544,7 @@ def reviewed(under_way, monkeypatch):
     monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
     monkeypatch.setattr(game.handler, "pre_validate_transition", check)
 
-    def run(scope, drafts, verdicts, category=None, player_turn=True, history=None):
+    def run(scope, drafts, verdicts, category=None, player_turn=True, history=None, campaign_end=False):
         left, answers, seen = [d if isinstance(d, str) else game.draft(*d) for d in drafts], list(verdicts), []
 
         def judge(text, *args, **kw):
@@ -5560,7 +5560,7 @@ def reviewed(under_way, monkeypatch):
         result = main._review_dm_candidate(
             None, accepted_history=history or [dict(role="user", content="We go on.")], player_input="We go on.",
             party=game.party, validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope,
-            path_manager=None, location_graph=None, campaign_end=False, turn_roster={}, player_turn=player_turn,
+            path_manager=None, location_graph=None, campaign_end=campaign_end, turn_roster={}, player_turn=player_turn,
             module_snapshot=game.snapshot)
         assert not left and not answers
         return result, json.loads(result["candidate"])["actions"] if "candidate" in result else None, seen
@@ -5648,6 +5648,144 @@ def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(revie
     monkeypatch.setattr(main, "_party_change_refusal", lambda *a: None)
     monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
     assert game.run(LiveTurnScope(), [[game.move("TW01"), part]], [True], player_turn=False)[1] == [part]
+
+
+_IF_NOT = ("Otherwise this is no adventure of this game yet: if the player has taken on this job, answer with createNewModule for "
+           "it as the sole action; if not, keep the party where it is and answer the player. Return the complete corrected JSON.")
+_NO_MODULE = ("The previous structured response was rejected before mutation: module 'Saltmere' is not a module id; the joined "
+              "module ids are: The_Glass_Orchard, The_Three_Cold_Forges. ")
+_NOT_REACHED = ("Do not move the party or narrate an arrival there. Tell the player that place cannot be reached yet, keep the "
+                "party where it is, and invite the next action. Return the complete corrected JSON.")
+
+
+@pytest.fixture
+def last_day(reviewed, monkeypatch):
+    """The last evening of an adventure nobody ships; Saltmere is only a rumour. `game.told`: the corrections sent back."""
+    import json
+    from core.generators.module_stitcher import ModuleStitcher
+    game = reviewed
+    game.books = Path("modules/world_registry.json")
+    game.books.parent.mkdir(parents=True, exist_ok=True)
+    game.books.write_text(json.dumps(dict(modules={"The_Three_Cold_Forges": {}, "The_Glass_Orchard": {}, "The_Shut_Door": {}})))
+    monkeypatch.setattr(ModuleStitcher, "is_joined_registry_module",
+                        staticmethod(lambda registry, key: key != "The_Shut_Door"))
+    game.told, game.rejected = [], []
+    # The Orchard was never played: its places stand only in the creator's own files.
+    game.orchard = Path("modules/The_Glass_Orchard/areas/GO001_BU.json")
+    game.orchard.parent.mkdir(parents=True)
+    game.orchard.write_text(json.dumps(dict(areaId="GO001", areaName="The Orchard", locations=[
+        dict(locationId="GO07", name="Cider Press")])))
+    game.party["module"] = "The_Three_Cold_Forges"
+
+    def reads(history, rejected, feedback, *args, **kw):
+        if feedback:
+            game.told.append(feedback[-1]["reason"])
+            game.rejected.append(json.loads(rejected)["actions"])
+        return list(history)
+
+    game.reads = reads
+    game.switch = lambda module: dict(action="updatePartyTracker", parameters=dict(module=module))
+    game.making = [dict(action="createNewModule", parameters=dict(narrative="Saltmere, and the lamps under its water."))]
+    absent = game.handler.TransitionPrevalidationOutcome(
+        False, "destination_absent", facts=dict(requested_destination_id="Saltmere"))
+    game.absent = lambda place="Saltmere", code="destination_absent": monkeypatch.setattr(
+        game.handler, "pre_validate_transition", lambda *a, **kw: type(absent)(
+            False, code, facts=dict(requested_destination_id=place) if place else {}))
+
+    def play(*drafts, seen=(True,), over=True):
+        from utils.capture.live_provider_call import LiveTurnScope
+        game.told.clear(), game.rejected.clear()
+        return game.run(LiveTurnScope(), list(drafts), list(seen), campaign_end=over)
+
+    game.play = play
+    return game
+
+
+def test_the_next_job_after_the_end_leads_to_its_making(last_day):
+    """replay193: told only that the place cannot be reached, the storyteller refused a job the player had just taken on."""
+    game = last_day
+    travel, note = [game.switch("Saltmere"), game.clock], dict(action="updatePlot", parameters=dict(plotPointId="SQ001"))
+    # Whatever stands beside the switch: a right shape would not help this draft.
+    for wrong in (travel, travel[:1], [note, *travel], [*travel, note]):
+        _, accepted, seen = game.play(wrong, game.making)
+        assert accepted == game.making and seen == [game.making]
+        assert game.told == [_NO_MODULE + "If the player means one of these, use its id. " + _IF_NOT]
+    # The adventure is not over: today's words, and the shape is spoken of first.
+    game.play(travel, [game.clock], over=False)
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.play([note, *travel], [game.clock], over=False)
+    assert game.told == ["Cross-module movement must appear once and first, followed only by its updateTime. Return corrected JSON."]
+    # Installed and not joined to this world: it can be neither reached nor made.
+    game.play([game.switch("The_Shut_Door"), game.clock], [game.clock])
+    assert game.told[0].endswith(_NOT_REACHED) and "createNewModule" not in game.told[0]
+
+
+def test_a_move_to_the_next_job_gets_one_second_try(last_day):
+    game = last_day
+    astray = [game.move("Saltmere"), game.clock]
+    words = ("The previous structured response was rejected before anything was shown: 'Saltmere' is no place of this adventure. "
+             "If the player means a place of this adventure, use its id. " + _IF_NOT)
+    game.absent()
+    assert game.play(astray, game.making)[1] == game.making
+    assert game.told == [words] and game.rejected[0][0] == game.move("Saltmere")
+    # Once: then the engine asks the player, as it does while an adventure runs.
+    asked = game.play(astray, astray, seen=())
+    assert game.told == [words] and asked[1] == [] and "Where exactly do you want to go?" in asked[0]["candidate"]
+    same = lambda **how: game.play(astray, seen=(), **how)[0]["candidate"] == asked[0]["candidate"] and not game.told  # noqa: E731
+    assert same(over=False)
+    # Another adventure of this game, joined or not, a broken place and no place at all: the engine's question.
+    for place, code in [("The Glass Orchard", "destination_absent"), ("the glass orchard", "destination_absent"),
+                        ("The_Shut_Door", "destination_absent"), ("GO07", "destination_absent"),
+                        ("Cider Press", "destination_absent"),
+                        ("Saltmere", "destination_invalid"), (None, "destination_absent")]:
+        game.absent(place, code)
+        assert same()
+    game.absent()
+    # Once the Orchard is played, its places stand in the live files.
+    game.orchard.rename(game.orchard.with_name("GO001.json"))
+    game.absent("GO07")
+    assert same()
+    game.absent()
+    assert game.play(astray, game.making)[1] == game.making and game.told == [words]
+    # A file of it is broken, or all are gone: nobody can say that Saltmere is not there.
+    game.orchard.with_name("GO002.json").write_text("{")
+    assert same()
+    game.orchard.with_name("GO002.json").unlink()
+    game.orchard.with_name("GO001.json").unlink()
+    assert same()
+    for unread in ("{", "[]"):
+        game.books.write_text(unread)
+        assert same()
+
+
+def test_the_second_try_never_costs_the_player_the_turn(last_day):
+    game = last_day
+    astray = [game.move("Saltmere"), game.clock]
+    game.absent()
+    last = game.main._DM_REVIEW_REJECTION_LIMIT - 1
+    asked = game.play(*[[game.clock]] * last, astray, seen=[False] * last)[0]
+    assert asked["status"] == "accepted" and "Where exactly do you want to go?" in asked["candidate"]
+    assert game.play(*[[game.clock]] * (last - 1), astray, game.making, seen=[False] * (last - 1) + [True])[1] == game.making
+
+
+def test_while_the_next_adventure_is_being_made_no_other_is_asked_for(last_day, monkeypatch):
+    from utils import build_job
+    game = last_day
+    monkeypatch.setattr(build_job, "open_build_id", lambda: "b1")
+    game.play([game.switch("Saltmere"), game.clock], [game.clock])
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.absent()
+    assert game.play([game.move("Saltmere"), game.clock], seen=())[1] == [] and not game.told
+
+
+def test_a_world_that_builds_nothing_in_play_keeps_the_words(last_day, monkeypatch):
+    from utils import provider_gateway
+    game = last_day
+    monkeypatch.setattr(provider_gateway, "in_play_builds_allowed", lambda: False)
+    game.play([game.switch("Saltmere"), game.clock], [game.clock])
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.absent()
+    assert game.play([game.move("Saltmere"), game.clock], seen=())[1] == [] and not game.told
 
 
 @pytest.fixture

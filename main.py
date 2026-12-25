@@ -11044,6 +11044,66 @@ _CROSSING_SHAPE_CORRECTION = (
 )
 
 
+# #2577 (kit 193): the adventure is over and a draft goes to an adventure that
+# this game does not have. The storyteller is told how one is begun.
+_NEXT_JOB_WORDS = (
+    "Otherwise this is no adventure of this game yet: if the player has taken "
+    "on this job, answer with createNewModule for it as the sole action; if "
+    "not, keep the party where it is and answer the player. Return the "
+    "complete corrected JSON."
+)
+
+
+def _next_job_can_begin():
+    """Not where nothing is built in play, and not while an adventure is being
+    made: its own note then says that no other one is begun."""
+    from utils import build_job
+    from utils.provider_gateway import in_play_builds_allowed
+
+    return in_play_builds_allowed() and build_job.open_build_id() is None
+
+
+def _next_job_correction(actions, module_indexes, campaign_end):
+    """The words for a switch to an unknown module once the adventure is over,
+    or None: not over, nothing can be begun now, or the module is known."""
+    from core.ai import action_handler
+
+    if not (campaign_end and module_indexes and _next_job_can_begin()):
+        return None
+    for index in module_indexes:
+        try:
+            action_handler.joined_module_registry(str(actions[index]["parameters"]["module"]))
+        except action_handler.ModuleNotJoinedError as exc:
+            if exc.joined_ids is not None:
+                return (
+                    "The previous structured response was rejected before mutation: "
+                    "%s. If the player means one of these, use its id. " % exc
+                    + _NEXT_JOB_WORDS)
+        except (OSError, ValueError):
+            return None  # an unread registry: the crossing itself waits or stops
+    return None
+
+
+def _next_job_move_correction(place, campaign_end, current_module):
+    """The same for a move to a place that this adventure does not have. A move
+    that names another adventure of this game, or a place there, keeps the
+    engine's question; so does one that cannot be looked up."""
+    from core.ai import action_handler
+
+    if not (campaign_end and place and _next_job_can_begin()):
+        return None
+    try:
+        if action_handler.names_another_adventure(place, current_module):
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+    return (
+        "The previous structured response was rejected before anything was shown: "
+        "'%s' is no place of this adventure. If the player means a place of this "
+        "adventure, use its id. " % place
+        + _NEXT_JOB_WORDS)
+
+
 def _clean_move(actions, movement, hosted_removed=False):
     """Only this draft can propose a new join, or a slower pace over a known one."""
     from core.nql.travel import clock_minutes
@@ -15868,6 +15928,7 @@ def _review_dm_candidate_body(
     item_scores = {}
     # #2577: the checks of finished quest parts that this review sent back.
     spent_checks_told = set()
+    next_job_move_told = False
     counted_provider_failures = 0
     # #729: unusable T114 verdicts in this review; never reset before the
     # return, whichever draft drew them.
@@ -16363,6 +16424,17 @@ def _review_dm_candidate_body(
                     and (item.get("parameters") or {}).get("module")
                     and (item.get("parameters") or {}).get("module") != party_tracker_data.get("module")
                 ]
+                next_job = (
+                    _next_job_correction(actions, cross_module_indexes, campaign_end)
+                    if transition_check_passed else None
+                )
+                if next_job:
+                    # Before the shape checks: a right shape would not help this draft.
+                    rejected_candidate = ai_response_content
+                    retry_correction = next_job
+                    retry_count += 1
+                    review_retry_status(retry_count)
+                    continue
                 if cross_module_indexes and cross_module_indexes != [0]:
                     rejected_candidate = ai_response_content
                     retry_correction = "Cross-module movement must appear once and first, followed only by its updateTime. Return corrected JSON."
@@ -16724,6 +16796,25 @@ def _review_dm_candidate_body(
                         route_outcome.reason_code == "not_toward_goal"
                         and not (route_outcome.facts or {}).get("goal_name")
                     ):
+                        next_job = (
+                            _next_job_move_correction(
+                                (route_outcome.facts or {}).get("requested_destination_id"), campaign_end,
+                                party_tracker_data.get("module"))
+                            if route_outcome.reason_code == "destination_absent"
+                            and roster_proposal is None and not next_job_move_told
+                            and rejected_drafts < _DM_REVIEW_REJECTION_LIMIT - 1
+                            else None
+                        )
+                        if next_job:
+                            # One second try; after it the engine asks, as ever.
+                            next_job_move_told = True
+                            retry_stage = "structure"
+                            rejected_candidate = ai_response_content
+                            planner_projection = None
+                            retry_correction = next_job
+                            retry_count += 1
+                            review_retry_status(retry_count)
+                            continue
                         return destination_question()
                     retry_stage = "route"
                     rejected_candidate = ai_response_content
