@@ -1839,8 +1839,10 @@ def test_a_fights_own_stat_block_keeps_the_plain_route(group_game, stat_block_ro
     ("row", None, 200), ("row", 2, 450), ("boss", None, 700), ("nobody", None, 0), ("wrong", None, 0)])
 @pytest.mark.parametrize("feels", ["hostile", "indifferent"])
 def test_a_rated_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeypatch, tmp_path, rated, own, total, feels):
+    """An enemy whom nobody rated is worth what a foe of the grove is worth to two: its area is made for level 2."""
     import json
 
+    total = total or (200 if feels == "hostile" else 0)
     game = group_game
     oid = "occ:%s/NC02/thorn_touched_dryad_sylara" % game.module
     path = tmp_path / "modules" / game.module / "module_declaration.json"
@@ -1856,6 +1858,8 @@ def test_a_rated_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeyp
         boss = {"locationId": "NC02", "occupant": "thorn_touched_dryad_sylara"}
         declared.update(bossEncounters=[boss], bossPersonCR=dict(boss, challengeRating=3))
     path.write_text(json.dumps(declared), encoding="utf-8")
+    if feels == "hostile":
+        assert game.occupants.request('set occupant "%s" attitude hostile;' % oid, "feels", view=(game.place,))["ok"]
     if not own:  # before any fight there is no sheet
         assert dict(game.xp.freeze(game.party).eligible).get(oid, 0) == total
     sheet = {"name": "Thorn-Touched Dryad Sylara", "hitPoints": 0, "maxHitPoints": 20}
@@ -1875,6 +1879,185 @@ def test_a_rated_person_pays_the_same_in_peace_and_in_defeat(group_game, monkeyp
     assert paid == [total // 2]
     if total:
         assert commit_all(game, [stand_down(oid)]) is None and game.each() == [total // 2] * 2
+
+
+@pytest.fixture
+def barred_smithy(group_game, monkeypatch):
+    """Three smithies in a village, with people in the third who bar its door. Nobody wrote what they are worth."""
+    import json
+    from pathlib import Path
+
+    game = group_game
+    path = Path("modules") / game.module / "areas" / "RO001_BU.json"
+
+    def people(*names, feels="hostile", level=1, party=("Mara", "Hilda"), rated=None, friends=(), next_door=()):
+        area = json.loads(path.read_text(encoding="utf-8"))
+        area["recommendedLevel"] = level
+        room = next(room for room in area["locations"] if room["locationId"] == "RO06")
+        room.update(name="The Third Smithy", monsters=[], npcs=[
+            dict(name=name, description="A smith with soot on both hands.", attitude="Bars the door.", disposition=feels) for name in names])
+        next(room for room in area["locations"] if room["locationId"] == "RO05")["npcs"] = [
+            dict(name=name, description="A smith.", attitude="Bars the door.", disposition="hostile") for name in next_door]
+        path.write_text(json.dumps(area), encoding="utf-8")
+        declaration = path.parents[1] / "module_declaration.json"
+        declared = json.loads(declaration.read_text(encoding="utf-8"))
+        if rated is not None:
+            declared["dispositions"] = [dict(location="RO06", name=names[0], disposition=feels, challengeRating=rated)]
+        declaration.write_text(json.dumps(declared), encoding="utf-8")
+        for name in (*party, *friends):
+            Path("characters", name.lower() + ".json").write_text(json.dumps(
+                dict(name=name, level=1, experience_points=0, hitPoints=10, maxHitPoints=10)))
+        game.party.update(partyMembers=list(party), partyNPCs=[dict(name=name) for name in friends])
+        Path("party_tracker.json").write_text(json.dumps(game.party))
+        Path("live_state.json").unlink()
+        assert game.occupants.request(view=(game.place,))["ok"]
+        return [game.oid.rsplit("/", 1)[0] + "/" + name.lower() for name in names]
+
+    def beat(oid, number=1, status="unconscious", sheet=None, **way):
+        name = oid.rsplit("/", 1)[1].title()
+        Path("characters", name.lower() + ".json").write_text(json.dumps(dict(dict(name=name, hitPoints=0, maxHitPoints=9), **sheet or {})))
+        fight = dict(encounterId="RO06-E%d" % number, encounterSummary="", creatures=[
+            dict(type="player", name="Mara", status="alive"),
+            dict(type="npc", faction="hostile", name=name, occupantId=oid, status=status, **way)])
+        Path("fight.json").write_text(json.dumps(fight))
+        paid = []
+        monkeypatch.setattr("core.managers.combat_transaction.apply_combat_rewards", lambda e, c, amount, **k: (
+            paid.append(amount), dict(fight, combatState=dict(completion=dict(appliedRewards=dict(Mara=amount)))))[1])
+        game.xp.settle_combat("fight.json", [], fence=0)
+        return paid[0]
+
+    game.people, game.beat = people, beat
+    game.earned = lambda name="mara": json.loads(Path("characters", name + ".json").read_text())["experience_points"]
+    game.worth = lambda: dict(game.xp.freeze(game.party).eligible)
+    return game
+
+
+THIRD_SMITHY = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06")], indirect=True)
+GOES = lambda oid, how, method=None: dict(action="resolveOccupant", parameters=dict(  # noqa: E731
+    occupantId=oid, outcome=how, reason="it was over", **(dict(resolutionMethod=method) if method else {})))
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("level, party, total", [
+    (1, ("Mara",), 50), (1, ("Mara", "Hilda"), 100), (3, ("Mara", "Hilda", "Osk"), 450)])
+@pytest.mark.parametrize("way", ["friendly", "indifferent", "parley", "departed", "surrendered", "fled", "fight", "fight and flight"])
+def test_an_enemy_nobody_rated_is_worth_a_foe_of_their_place_by_every_way(barred_smithy, level, party, total, way):
+    """Talk, flight and defeat pay the same, once, and a smith who changes his mind pays no second time."""
+    game = barred_smithy
+    oid, = game.people("Brannoc", level=level, party=party)
+    each = total // len(party)
+    if way.startswith("fight"):
+        assert game.beat(oid, **dict(status="alive", resolution="fled") if "flight" in way else {}) == each and oid not in game.worth()
+    else:
+        act = stand_down(oid, way) if way in ("friendly", "indifferent") else GOES(oid, "departed" if way == "parley" else way, "parley" if way == "parley" else None)
+        assert game.worth() == {oid: total}
+        assert commit_all(game, [act]) is None and [game.earned(name.lower()) for name in party] == [each] * len(party)
+    if way in ("friendly", "indifferent"):
+        assert game.occupants.request('set occupant "%s" attitude hostile;' % oid, "again", view=(game.place,))["ok"]
+        assert game.worth() == {} and commit_all(game, [act]) is None
+    assert game.beat(oid, number=2) == 0 and game.earned() == (0 if way.startswith("fight") else each)
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("rated, sheet, total", [(2, None, 450), (0, None, 10), (None, 3, 700), (2, 3, 700)])
+def test_what_somebody_wrote_goes_before_the_worth_of_the_place(barred_smithy, rated, sheet, total):
+    import json
+    from pathlib import Path
+
+    game = barred_smithy
+    oid, = game.people("Brannoc", rated=rated)
+    if sheet:
+        Path("characters/brannoc.json").write_text(json.dumps(dict(name="Brannoc", challengeRating=sheet)))
+    assert game.worth() == {oid: total} and game.beat(oid, sheet=dict(challengeRating=sheet) if sheet else None) == total // 2
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("feels", ["friendly", "indifferent"])
+def test_whom_the_adventure_calls_no_enemy_is_worth_nothing_even_when_provoked(barred_smithy, feels):
+    """Twenty villagers whom the party angers are no harvest: not by peace, not by a fight."""
+    game = barred_smithy
+    ids = game.people(*("Villager%s" % letter for letter in "abcdefghijklmnopqrst"), feels=feels)
+    for number, oid in enumerate(ids[:3]):
+        assert game.occupants.request('set occupant "%s" attitude hostile;' % oid, "angry:%d" % number, view=(game.place,))["ok"]
+    assert game.worth() == {} and commit_all(game, [stand_down(ids[0])]) is None and game.earned() == 0
+    assert [game.beat(oid, number=number) for number, oid in enumerate(ids[:3], 1)] == [0] * 3
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("level, party, count, one", [
+    (3, ("Mara", "Hilda", "Osk"), 2, 200), (3, ("Mara", "Hilda", "Osk"), 20, 25), (1, ("Mara",), 5, 10), (1, ("Mara",), 6, 0), (1, ("Mara",), 20, 0)])
+def test_a_crowd_of_enemies_shares_the_worth_of_one_fight(barred_smithy, level, party, count, one):
+    """However many stand there, together they pay no more than a fight at that place, and each of them the same to the last."""
+    from core.combat.boss_budget import LOW_XP, MODERATE_XP
+
+    game = barred_smithy
+    ids = game.people(*("Smith%s" % letter for letter in "abcdefghijklmnopqrst"[:count]), level=level, party=party)
+    assert game.worth() == ({oid: one for oid in ids} if one else {})
+    assert one * count <= (LOW_XP if len(party) == 1 else MODERATE_XP)[level] * len(party)
+    assert commit_all(game, [stand_down(ids[0])]) is None
+    assert game.worth() == ({oid: one for oid in ids[1:]} if one else {})
+    assert game.beat(ids[-1]) == one // len(party)
+
+
+@pytest.mark.parametrize("group_game", [("The_Three_Smithies", "TW05")], indirect=True)
+def test_a_creature_whose_sheet_says_no_rating_stays_at_nothing(group_game):
+    """Its sheet is the place for its rating, and it is there: only a person has the worth of their place."""
+    import json
+    from pathlib import Path
+
+    captain = "occ:The_Three_Smithies/TW05/bandit_captain_gorvek"
+    assert dict(group_game.xp.freeze(group_game.party).eligible)[captain] == 200
+    Path("modules/The_Three_Smithies/monsters/bandit_captain_gorvek.json").write_text(json.dumps(dict(name="Bandit Captain Gorvek")))
+    assert captain not in dict(group_game.xp.freeze(group_game.party).eligible)
+
+
+@THIRD_SMITHY
+def test_a_crowd_too_large_for_any_pay_costs_the_others_none(barred_smithy):
+    game = barred_smithy
+    ids = game.people(*("Smith%s" % letter for letter in "abcdefgh"), party=("Mara",), rated=1)
+    assert game.worth() == {ids[0]: 200}
+
+
+@THIRD_SMITHY
+def test_companions_count_as_heads_and_the_neighbours_do_not_share(barred_smithy):
+    """One hero with a friend meets what two heroes would, by talk and by a fight; the enemies next door are their own fight."""
+    game = barred_smithy
+    ids = game.people("Brannoc", party=("Mara",), friends=("Osk",), next_door=("Vexa", "Tolm", "Runa"))
+    assert game.worth() == {ids[0]: 100} and game.beat(ids[0]) == 50
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("ended", ["friendly", "indifferent", "departed", "beaten"])
+def test_a_peace_from_an_old_save_is_paid_no_more(barred_smithy, ended):
+    """It was made when such a person was worth nothing, so there is no receipt: the record alone says that it is over."""
+    import json
+    from pathlib import Path
+
+    game = barred_smithy
+    oid, = game.people("Brannoc")
+    if ended == "beaten":
+        Path("modules/encounters").mkdir(exist_ok=True)
+        Path("modules/encounters/encounter_RO06-E1.json").write_text(json.dumps(dict(encounterId="RO06-E1", creatures=[
+            dict(type="npc", faction="hostile", name="Brannoc", occupantId=oid, status="unconscious")])))
+    else:
+        line = 'resolve occupant "%s" as departed because "gone";' if ended == "departed" else 'set occupant "%%s" attitude %s;' % ended
+        assert game.occupants.request(line % oid, "old", view=(game.place,))["ok"]
+    assert game.worth() == {}
+    if ended in ("friendly", "indifferent"):
+        assert commit_all(game, [stand_down(oid)]) is None
+    assert game.earned() == 0
+
+
+@THIRD_SMITHY
+def test_an_area_that_cannot_be_read_costs_a_fight_none_of_its_other_pay(barred_smithy, monkeypatch):
+    game = barred_smithy
+    ids = game.people("Brannoc", "Odo", rated=2)
+
+    def broken(*args):
+        raise ValueError("no area")
+
+    monkeypatch.setattr(game.xp, "_area_level", broken)
+    assert game.worth() == {ids[0]: 450} and game.beat(ids[1]) == 0 and game.beat(ids[0], number=2) == 225
 
 
 SYLARA = "Thorn-Touched Dryad Sylara"

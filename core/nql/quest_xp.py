@@ -14,8 +14,6 @@ A quest that is about one opponent of the module may name them, as a puzzle does
 (`rewardOccupant`). Ending it is then the same deed as a peace or a fight with
 them, and whichever comes first is paid.
 """
-import glob
-import json
 import os
 import uuid
 
@@ -192,7 +190,7 @@ def _default_tier(root, module, record, point):
     try:
         if _ends_with_paid_creature(root, module, record):
             return "minor"
-        level = _area_level(root, module, point.get("location"))
+        level = event_xp._area_level(root, module, point.get("location"))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         warning("QUEST XP: size of %s/%s not worked out (%s)" % (module, record.get("id"), type(exc).__name__),
                 category="xp_tracking")
@@ -211,17 +209,3 @@ def _ends_with_paid_creature(root, module, record):
     seeds = [payable.get("occ:%s/%s/%s" % (module, row["locationId"], row["occupant"])) for row in rows]
     return any(seed is not None and seed.entry.get("disposition") not in ("friendly", "indifferent")
                and event_xp._price(seed, root) > 0 for seed in seeds)
-
-
-def _area_level(root, module, place):
-    """The recommended level of the area a plot point names, by its own id or by
-    one of its locations, or None."""
-    for path in sorted(glob.glob(os.path.join(root, "modules", glob.escape(module), "areas", "*.json"))):
-        with open(path, encoding="utf-8") as stream:
-            area = json.load(stream)
-        if place and (area.get("areaId") == place
-                      or any(row.get("locationId") == place for row in area.get("locations") or [])):
-            level = area.get("recommendedLevel")
-            if type(level) is int:
-                return level
-    return None

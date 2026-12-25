@@ -487,7 +487,7 @@ def _subjects(root, module, *, groups=False):
     """Who can be paid for. A person the module rates may become an opponent, whatever it
     says of how they feel at first."""
     game = Game(root, [module])
-    return {
+    listed = {
         seed.id: seed
         for seed in seeds(game, [])
         if (seed.kind == "creatures" and seed.range == (1, 1))
@@ -495,6 +495,11 @@ def _subjects(root, module, *, groups=False):
             seed.attitude == "hostile" or _person_rating(seed, root) is not None))
         or (groups and _is_group(seed))
     }
+    unrated = [seed for seed in listed.values() if seed.kind == "person" and _person_rating(seed, root) is None]
+    crowd = collections.Counter(seed.loc for seed in unrated)
+    for seed in unrated:
+        seed.among = crowd[seed.loc]
+    return listed
 
 
 def _group_key(oid, first, last):
@@ -514,14 +519,20 @@ def _sheet_path(seed, root):
     return character_sheet_path(seed.name, root=root)
 
 
-def _price(seed, root):
+def _heads(tracker):
+    """How many share what a fight pays."""
+    return max(1, len(tracker.get("partyMembers") or []) + len(tracker.get("partyNPCs") or []))
+
+
+def _price(seed, root, heads=1, row=None):
+    """What a settlement with them is worth, by whatever way. ``row``: who they are on the record."""
     try:
         with open(_sheet_path(seed, root), encoding="utf-8") as stream:
             cr = json.load(stream).get("challengeRating")
         xp = get_xp_for_cr(cr) if type(cr) in (int, float, str) else 0
     except (OSError, ValueError, TypeError, ZeroDivisionError, AttributeError):
         xp = 0
-    return xp or get_xp_for_cr(_person_rating(seed, root))
+    return xp or get_xp_for_cr(_own_or_place_rating(seed, root, heads, row))
 
 
 def _person_rating(seed, root):
@@ -543,6 +554,41 @@ def _person_rating(seed, root):
             return person_hint_cr(hint.get("challengeRating"))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    return None
+
+
+def _own_or_place_rating(seed, root, heads, row=None):
+    own = _person_rating(seed, root)
+    return _place_rating(seed, root, heads, row) if own is None else own
+
+
+def _place_rating(seed, root, heads, row=None):
+    """An enemy whom nobody rated is worth what a foe of their place would be, or None (#2577). `_subjects` lists an
+    unrated person only when the module calls them hostile. Several at one place share that worth, so a crowd is worth
+    no more than a fight there. Whoever is hostile no more on the record has made their peace, in an old save without
+    pay: that is over."""
+    if seed.kind != "person" or row is not None and row.get("attitude") != "hostile":
+        return None
+    from core.combat.boss_budget import rating_for
+
+    try:
+        level = _area_level(root, seed.module, seed.loc)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        warning("EVENT XP: level of %s not read (%s)" % (seed.place, type(exc).__name__), category="xp_tracking")
+        return None
+    return rating_for(1 if level is None else level, heads, among=seed.among)
+
+
+def _area_level(root, module, place):
+    """The recommended level of an area, by its own id or by one of its locations, or None."""
+    for path in sorted(glob.glob(os.path.join(root, "modules", glob.escape(module), "areas", "*.json"))):
+        with open(path, encoding="utf-8") as stream:
+            area = json.load(stream)
+        if place and (area.get("areaId") == place
+                      or any(row.get("locationId") == place for row in area.get("locations") or [])):
+            level = area.get("recommendedLevel")
+            if type(level) is int:
+                return level
     return None
 
 
@@ -877,7 +923,7 @@ def _origin(root, tracker, live, paid, owed=()):
     subjects = {oid: seed for oid, seed in listed.items() if not _is_group(seed)}
     candidates = {**{oid: row for oid, row in locals_.items() if oid in subjects},
                   **{oid: row for oid, row in group_rows.items() if oid in listed and oid not in subjects}}
-    eligible = {}
+    eligible, heads = {}, _heads(tracker)
     for oid, row in candidates.items():
         seed = listed[oid]
         if (row.get("kind") != seed.kind or row.get("attitude") == "friendly" and oid not in owed
@@ -886,7 +932,7 @@ def _origin(root, tracker, live, paid, owed=()):
         if seed.kind == "creatures" and (
                 row.get("type") != seed.monster_key() or local_types[seed.monster_key()] != 1):
             continue
-        xp = UNRATED if _unrated(seed, root) else _price(seed, root)
+        xp = UNRATED if _unrated(seed, root) else _price(seed, root, heads, row)
         if xp:
             eligible[oid] = xp
     if eligible:
@@ -1770,7 +1816,8 @@ def settle_combat(encounter_path, character_paths, *, fence=None, root="."):
             found = _combat_ids(encounter, listed, rows, place)
             bound = {index: oid for index, oid in found.items() if oid not in groups}
             settled_members = _paid_members_in_fight(root, encounter, found, groups, rows, place, paid)
-            ratings = {index: _person_rating(listed[oid], root) for index, oid in bound.items()}
+            heads = _heads(tracker)
+            ratings = {index: _own_or_place_rating(listed[oid], root, heads) for index, oid in bound.items()}
     except (OSError, ValueError, TransactionError, TypeError, AttributeError, KeyError) as exc:
         warning("EVENT XP: combat credit lookup skipped (%s)" % type(exc).__name__, category="xp_tracking")
 

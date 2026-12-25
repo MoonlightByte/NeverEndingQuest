@@ -333,6 +333,7 @@ class Seed:
         self.place = "loc:%s/%s" % (module, loc)
         self.range = authored_count(entry) if kind == "creatures" else None
         self.decision = None
+        self.among = 1  # how many share the worth of their place (core/nql/event_xp.py)
         self.aliases = []
         self.attitude, self.attitude_problem = disposition(entry) if kind == "person" else (None, None)
 
