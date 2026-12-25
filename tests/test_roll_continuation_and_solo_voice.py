@@ -55,6 +55,77 @@ def test_review_names_remaining_check_without_rescoring(check_world, monkeypatch
     assert "pending short rest" in checks_runtime.validation_context()
 
 
+def _ask(mode=None, stat="check:strength", dc=13, **more):
+    faces = {None: 1}.get(mode, 2)
+    return dict(characterName="Mira", stat=stat, dc=dc, mode=mode, netMode=mode or "normal", faces=faces,
+                reason="lifting the beam", **more)
+
+
+def test_a_friend_called_while_the_roll_waits_changes_that_roll(check_world, monkeypatch):
+    """One attempt, one roll (#2577): the same check with another mode takes the waiting one's place in the queue."""
+    helped, other = _ask("advantage"), _ask(stat="skill:arcana")
+    assert checks_state.add_pending(_ask()) and checks_state.add_pending(other)
+    assert checks_state.add_pending(helped)
+    assert checks_state.pending_checks() == [helped, other]
+    before = Path(checks_state.CHECKS_STATE_PATH).read_bytes()
+    assert not checks_state.add_pending(_ask("advantage"))  # a turn that is played again changes nothing
+    assert Path(checks_state.CHECKS_STATE_PATH).read_bytes() == before
+    # The player now gives two dice, and the engine scores the helped roll.
+    resolve = Mock(return_value=checks_runtime.checks.CheckResult(True, "check:strength", "Mira", faces=[4, 15]))
+    monkeypatch.setattr(checks_runtime.checks, "resolve", resolve)
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda result: "scored")
+    assert checks_runtime.settle_pending_rolls("4", [])["unfitting"] == [4]
+    assert checks_runtime.settle_pending_rolls("4 15", [])["settled"]
+    assert (resolve.call_args.kwargs["mode"], resolve.call_args.kwargs["faces"]) == ("advantage", [4, 15])
+    assert checks_state.pending_checks() == [other]
+    # Ice under the feet instead: that roll changes again. Another stat or DC is another check.
+    for entry in (helped, _ask("disadvantage"), _ask("advantage", dc=15), _ask("advantage", stat="skill:athletics")):
+        assert checks_state.add_pending(entry)
+    assert checks_state.pending_checks()[1:] == [
+        _ask("disadvantage"), _ask("advantage", dc=15), _ask("advantage", stat="skill:athletics")]
+
+
+@pytest.mark.parametrize("mode", ["advantage", "disadvantage"])
+def test_a_repeat_that_names_no_mode_leaves_the_waiting_roll(check_world, mode):
+    """The storyteller forgot a word; that takes no earned advantage away (#2577)."""
+    assert checks_state.add_pending(_ask(mode))
+    before = Path(checks_state.CHECKS_STATE_PATH).read_bytes()
+    assert not checks_state.add_pending(_ask())
+    assert not checks_state.arm_damage("d1", _armed(_ask(damageCheckId="d1"), "spikes"))
+    assert Path(checks_state.CHECKS_STATE_PATH).read_bytes() == before
+
+
+def _armed(entry, hazard):
+    return dict(stage="armed", waits=True, entry=entry, hazardId=hazard)
+
+
+def test_a_changed_mode_keeps_what_a_failure_costs(check_world):
+    waiting = _ask(damageCheckId="d1")
+    assert checks_state.arm_damage("d1", _armed(waiting, "spikes"))
+    # Said again without the hazard: its damage stays with the roll, in the record too, so the roll can be scored.
+    assert checks_state.add_pending(_ask("advantage"))
+    state = checks_state.load_checks_state()
+    assert state["pending"] == [_ask("advantage", damageCheckId="d1")] == [state["damageChecks"]["d1"]["entry"]]
+    assert state["damageChecks"]["d1"]["stage"] == "armed"
+    # Said again with it: the new record counts, and the old one is closed.
+    slowed = _ask("disadvantage", damageCheckId="d2")
+    assert checks_state.arm_damage("d2", _armed(slowed, "spikes"))
+    state = checks_state.load_checks_state()
+    assert state["pending"] == [slowed] and state["damageChecks"]["d2"]["stage"] == "armed"
+    assert (state["damageChecks"]["d1"]["stage"], state["damageChecks"]["d1"]["dropReason"]) == ("closed", "replaced")
+    # Another hazard is another roll, whatever its mode; the same one with the same mode waits already.
+    rocks = _ask("advantage", damageCheckId="d3")
+    assert checks_state.arm_damage("d3", _armed(rocks, "rocks"))
+    assert not checks_state.arm_damage("d4", _armed(_ask(damageCheckId="d4"), "spikes"))
+    assert checks_state.pending_checks() == [slowed, rocks]
+
+
+def test_a_plain_check_that_turns_out_to_have_a_hazard_is_one_roll(check_world):
+    armed = _ask("advantage", damageCheckId="d1")
+    assert checks_state.add_pending(_ask()) and checks_state.arm_damage("d1", _armed(armed, "spikes"))
+    assert checks_state.pending_checks() == [armed]
+
+
 def test_invalid_dice_and_interruption_preserve_pending(check_world, monkeypatch):
     entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "netMode": "advantage"}
     checks_state.add_pending(entry)
