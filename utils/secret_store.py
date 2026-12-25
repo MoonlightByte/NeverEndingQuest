@@ -54,6 +54,15 @@ def get_secret(name):
     return _session_secrets.get(name)
 
 
+def drop_waiting_child():
+    """End a provider child that waits for the next call: what it was started
+    under has changed. Imports nothing; without such a child it does nothing."""
+    import sys
+    waiting = sys.modules.get("utils.capture.waiting_child")
+    if waiting is not None:
+        waiting.drop()
+
+
 def set_secret(name, value):
     """Store a secret in the OS keyring, falling back to this process only.
 
@@ -66,6 +75,7 @@ def set_secret(name, value):
     if not value:
         delete_secret(name)
         return True
+    drop_waiting_child()
 
     keyring = _keyring()
     if keyring is not None:
@@ -81,6 +91,7 @@ def set_secret(name, value):
 
 def delete_secret(name):
     """Remove a secret from both the OS keyring and this process."""
+    drop_waiting_child()
     _session_secrets.pop(name, None)
     keyring = _keyring()
     if keyring is not None:

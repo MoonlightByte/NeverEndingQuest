@@ -113,6 +113,7 @@ def handler(request):
     auth = request.headers.get("Authorization") or request.headers.get("x-goog-api-key")
     record = {"project_visible_at_start":project_visible, "url": str(request.url), "body": body,
               "auth_matches": auth in ("Bearer fixture-token", "fixture-token"),
+              "environment": __import__('os').environ.get('FIXTURE_API_KEY'),
               "pid": __import__('os').getpid()}
     # One file per request: concurrent appends to a shared file can lose a record on Windows.
     Path("http-requests").mkdir(exist_ok=True)
@@ -204,7 +205,7 @@ import copy, json, os, sys, threading, time
 from pathlib import Path
 import model_config
 from core.ai import api_client
-from utils.capture import multi_model_capture as capture, live_provider_call as live
+from utils.capture import multi_model_capture as capture, live_provider_call as live, waiting_child
 from utils import openai_usage_tracker as usage
 scenario=json.loads(Path('scenario.json').read_text())
 statuses=[];envelopes=[];children=[]
@@ -231,10 +232,26 @@ def spawn(*a,**k):
     if scenario.get('change_settings') and not children:
         Path('user_settings.json').write_text(json.dumps({'model_provider':'openai','local_base_url':'https://unavailable.invalid/v1','local_model':'wrong/model','local_api_key':'wrong-fixture-token'}))
         model_config.set_provider('openai')
-    assert list(a[0]) == [sys.executable, str(Path(live.__file__).resolve()), '--provider-child']
+    command=[sys.executable, str(Path(live.__file__).resolve()), '--provider-child']
+    if '--load-ahead' in a[0]:
+        # Started for the next call: it counts as a child only when a call takes it.
+        assert list(a[0]) == command+['--load-ahead', a[0][-1]]
+        assert 'FIXTURE_API_KEY' in os.environ and 'FIXTURE_API_KEY' not in k['env']
+        p=original_popen(*a,**k);ahead.append(p)
+        return p
+    assert list(a[0]) == command
     p=original_popen(*a,**k);children.append(p)
     return p
 live.subprocess.Popen=spawn
+ahead=[]
+os.environ['FIXTURE_API_KEY']='held-back-until-the-request'
+def take(provider):
+    child=original_take(provider)
+    if child is not None:
+        children.append(child.process)
+    return child
+original_take=waiting_child.take
+waiting_child.take=take
 live._interruptible_wait=lambda seconds,*a,**k:original_wait(min(seconds,0.02),*a,**k)
 requested=lambda:Path('http-requests').is_dir() and any(Path('http-requests').iterdir())
 if scenario.get('authority')=='before':
@@ -270,10 +287,70 @@ if scenario.get('cancel_after_response'):
         return response
     live._reconstruct_response=reconstruct_and_cancel
 usage._global_tracker=usage.OpenAIUsageTracker(telemetry_log='fixture-usage.jsonl')
+def ahead_case(change):
+    """Two calls with one child waiting between them, and what became of it."""
+    from utils import secret_store
+    def one_call():
+        return live.call_live_provider('T067',[{'role':'user','content':'Fixture'}],
+            dict(model='fixture-model',_request_provider='openai',task_id='T067'),status_emit=statuses.append)
+    def loaded():
+        deadline=time.monotonic()+20
+        while not waiting_child._waiting.reader.ready and time.monotonic()<deadline:time.sleep(0.01)
+        assert waiting_child._waiting.reader.ready
+    if change=='off':
+        waiting_child.IDLE_SECONDS=0
+    if change=='idle':
+        waiting_child.IDLE_SECONDS=0.01
+    memory={'free':waiting_child.START_FREE_MB}
+    waiting_child.free_mb=lambda:memory['free']
+    waiting_child.CHECK_SECONDS=0.05
+    if change=='little_memory':
+        memory['free']-=1
+    elif change=='unknown_memory':
+        memory['free']=None
+    one_call()
+    if change in ('off','little_memory','unknown_memory'):
+        assert not ahead
+    elif change=='idle':
+        ahead[0].wait(timeout=20)
+    elif change=='memory_runs_short':
+        loaded()
+        memory['free']=waiting_child.KEEP_FREE_MB
+        time.sleep(0.5)
+        assert ahead[0].poll() is None, 'It ended with enough memory left'
+        memory['free']-=1
+        ahead[0].wait(timeout=20)
+    else:
+        loaded()
+        assert not waiting_child._waiting.reader.phases, 'It started work without a request'
+    if change=='settings':
+        model_config._save_user_settings(dict(model_config._load_user_settings(),local_model='another/model'))
+    elif change=='provider':
+        model_config.set_provider('gemini')
+    elif change=='key':
+        secret_store.set_secret('openai_api_key','fixture-other')
+    elif change=='forgotten_key':
+        secret_store.delete_secret('openai_api_key')
+    elif change=='dies':
+        counted_take=waiting_child.take
+        def take_dead(provider):
+            child=counted_take(provider)
+            if child is not None:
+                child.process.kill();child.process.wait()
+            return child
+        waiting_child.take=take_dead
+    dropped=bool(ahead) and ahead[0].poll() is not None
+    waiting_child.IDLE_SECONDS=0
+    answer=one_call()
+    return {'kind':'success','content':answer.choices[0].message.content,'dropped':dropped,
+            'same_child':bool(ahead) and children[1] is ahead[0]}
+
 result={}
 try:
     with usage.module_build_usage_scope('fixture-startup'):
-        if scenario.get('creator'):
+        if scenario.get('ahead'):
+            result=ahead_case(scenario['ahead'])
+        elif scenario.get('creator'):
             from core.generators import module_declaration as declaration, module_generator as generator
             context=usage.get_module_build_usage_context()
             context.connection.armed=True
@@ -441,6 +518,8 @@ try:
             result={'kind':'success','model':response.model,'provider':response.provider,'content':response.choices[0].message.content,'usage':response.usage.model_dump()}
 except Exception as exc:
     result={'kind':type(exc).__name__, 'error':str(exc)}
+waiting_child.drop()
+assert all(p.poll() is not None for p in ahead), 'A waiting child was left behind'
 result.update(child_pids=[p.pid for p in children],envelopes=envelopes,statuses=statuses,children_reaped=all(p.poll() is not None for p in children),children=len(children),global_scope_untouched=live.get_live_turn_scope() is None,
     usage_rows=[json.loads(line) for line in Path('fixture-usage.jsonl').read_text().splitlines()] if Path('fixture-usage.jsonl').exists() else [])
 result['capture_records']=[json.loads(p.read_text()) for p in Path('model_captures').glob('T*.json')]
@@ -1005,6 +1084,68 @@ def test_an_answered_child_does_not_make_the_player_wait_for_its_teardown(run_ca
     result = run_case({"provider": "openai"}, {"slow_teardown": True})
     assert result["kind"] == "success", result
     assert not (Path(result["fixture_dir"]) / "teardown-ran").exists()
+
+
+@pytest.mark.parametrize(("change", "dropped", "same_child", "children"), [
+    ("nothing", False, True, 2),
+    ("settings", True, False, 2),
+    ("provider", True, False, 2),
+    ("key", True, False, 2),
+    ("forgotten_key", True, False, 2),
+    ("idle", True, False, 2),
+    ("off", False, False, 2),
+    ("little_memory", False, False, 2),
+    ("unknown_memory", False, False, 2),
+    ("memory_runs_short", True, False, 2),
+    # It ends after the call took it: the same try goes on with its own child.
+    ("dies", False, True, 3),
+])
+def test_the_child_started_ahead(run_case, change, dropped, same_child, children):
+    result = run_case({"provider": "openai", "ahead": change})
+    assert result["kind"] == "success", result
+    assert (result["dropped"], result["same_child"], result["children"]) == (dropped, same_child, children)
+    # Every call reached the provider once, and no try counted as failed.
+    assert len(result["http_requests"]) == 2 and not result["envelopes"]
+
+
+def test_a_child_started_ahead_gets_the_withheld_environment_with_its_request(run_case):
+    result = run_case({"provider": "openai", "ahead": "nothing"})
+    assert result["same_child"] and len(result["http_requests"]) == 2
+    assert [request["environment"] for request in result["http_requests"]] == ["held-back-until-the-request"] * 2
+
+
+def test_the_free_memory_of_this_machine_is_known():
+    from utils.capture import waiting_child
+
+    assert sys.platform == "darwin" or waiting_child.free_mb() > 0
+
+
+def test_every_answer_restarts_the_idle_time_of_the_waiting_child(monkeypatch):
+    from types import SimpleNamespace
+    from utils.capture import waiting_child
+
+    process = SimpleNamespace(poll=lambda: None, kill=lambda: None, wait=lambda timeout: 0, stdin=None, stdout=None)
+    reader = SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+    started = []
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    try:
+        for _ in range(2):
+            waiting_child.prepare("openai", lambda packages: started.append(packages) or (process, reader))
+            child = waiting_child._waiting
+            assert time.monotonic() - child.last_used < 30
+            child.last_used -= 60
+    finally:
+        waiting_child.drop()
+    assert started == ["openai"]
+
+
+def test_a_child_started_ahead_loads_nothing_of_the_game():
+    script = ("import sys; sys.path.insert(0, %r); import live_provider_call as live; live._load_ahead('openai');"
+              "print(sorted(m for m in sys.modules if m.split('.')[0] in"
+              " ('config', 'model_config', 'core', 'utils', 'keyring')))" % str(ROOT / "utils" / "capture"))
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+    assert done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "silent"])
