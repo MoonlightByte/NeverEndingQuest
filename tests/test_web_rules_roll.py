@@ -5908,6 +5908,33 @@ def test_a_gift_waits_for_the_join_and_nobody_defeated_gets_one(smithies):
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_reviewer_reads_no_receipt_of_a_thing_that_is_gone(smithies):
+    """Seat 45: the bell was off the sheet, and four reviews said the sheet still had it, for its receipt was there."""
+    import json
+    from core.validation.compact_evidence import compact_sheet
+
+    game = smithies
+    path = game.root / "characters" / "mara.json"
+    told = lambda: [line.split(" (")[0] for line in compact_sheet(json.loads(path.read_text())).splitlines() if line.startswith("ACQUIRED=")]  # noqa: E731
+    game.go("RO04"), game.take("Mara", "coke", 2), game.go("RO05"), game.take("Mara", "hide")
+    both = ["ACQUIRED=Mara acquired 2 Sack of coke", "ACQUIRED=Mara acquired 1 Ox hide"]
+    assert told() == both
+    game.lose("Mara", "coke")
+    assert told() == both  # one is left
+    game.lose("Mara", "coke")
+    assert told() == both[1:]
+    sheet = json.loads(path.read_text())
+    assert len(sheet["acquisitions"]) == 2  # the record itself stays
+    sheet["acquisitions"].append(dict(catalogId="itemdef:srd/rope", message="Mara acquired 1 Rope"))
+    sheet["acquisitions"].append(dict(message="Mara acquired 1 Lantern"))
+    path.write_text(json.dumps(sheet))
+    assert told()[1:] == ["ACQUIRED=Mara acquired 1 Rope", "ACQUIRED=Mara acquired 1 Lantern"]
+    next(row for row in sheet["equipment"] if row["item_name"] == "Ox hide")["quantity"] = 0  # an empty row is no thing
+    path.write_text(json.dumps(sheet))
+    assert told() == ["ACQUIRED=Mara acquired 1 Rope", "ACQUIRED=Mara acquired 1 Lantern"]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
 def test_a_give_that_cannot_be_written_moves_nothing(smithies, monkeypatch):
     import json
     from core.managers import item_transfer
