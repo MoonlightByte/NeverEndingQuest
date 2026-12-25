@@ -9142,9 +9142,9 @@ def test_a_foe_is_as_strong_as_its_place_and_the_party(heroes, rows):
 @pytest.mark.parametrize("party, hounds, rats, wolf", [((), 0.25, 0.5, 0.25), (("Mira", "Orrin"), 0.5, 1, 0.5), (("Mira", "Orrin", "Pell"), 1, 1, 1)])
 def test_the_story_gets_its_foes_by_place_and_by_who_plays(party, hounds, rats, wolf):
     """Kit 189: the first foe of an adventure was of CR 1, and a hero of level 1 alone lost to it more often than won."""
-    out = _forge_outline()
+    out = _forge_outline(isCrescendo=True)
     out["opposition"]["name"] = "The cold"
-    out["areas"][1]["foe"]["creature"] = "Soot Rat"  # at B003, which ends the story
+    out["areas"][1]["foe"]["creature"] = "Soot Rat"  # at B003, the height that ends the story
     out["creatureBriefs"] = [_slag_hound(targetCR=3), _slag_hound(name="Soot Rat", targetCR=0), _slag_hound(name="Wolf", targetCR=4), _slag_hound(name="Moth", targetCR=0.125)]
     ratings = lambda story: {brief["name"]: brief["targetCR"] for brief in _forge_story(story, party=party)[0].value["creatureBriefs"]}  # noqa: E731
     assert ratings(out) == {"Slag Hound": hounds, "Soot Rat": rats, "Wolf": wolf, "Moth": 0.125}  # the moth is nobody's foe, and may be weak
@@ -9154,6 +9154,26 @@ def test_the_story_gets_its_foes_by_place_and_by_who_plays(party, hounds, rats, 
     assert ratings(out)["Slag Hound"] == hounds  # one sheet for both places: the easier one
     out["areas"][1]["foe"].update(creature="Soot Rat", beatId="")  # met somewhere on the way
     assert ratings(out)["Soot Rat"] == hounds
+
+
+@pytest.mark.parametrize("met, rating", [(2, 0.5), (3, 0.25)])
+def test_the_foe_of_the_height_stays_the_hard_one_when_a_farewell_follows(met, rating):
+    """Not the one who is met at the farewell."""
+    out = _forge_outline()  # B002 is the height, and B003 comes after it
+    out["areas"][met - 2]["foe"]["creature"] = "Soot Rat"
+    out["creatureBriefs"].append(_slag_hound(name="Soot Rat"))
+    out["opposition"]["name"] = "The cold"
+    assert out["areas"][met - 2]["foe"]["beatId"] == "B00%d" % met
+    assert {brief["name"]: brief["targetCR"] for brief in _forge_story(out)[0].value["creatureBriefs"]}["Soot Rat"] == rating
+
+
+def test_a_scene_that_may_be_left_out_does_not_take_the_last_fight_away():
+    """Two roads to a height each; after the second one there is a scene that may be left out."""
+    from core.generators.story_first.compilers import the_height
+
+    beats = [dict(id="B00%d" % n, prerequisites=["B00%d" % to for to in before], isCrescendo=n in (2, 3), optionalTerminal=n == 4)
+             for n, before in ((1, []), (2, [1]), (3, [1]), (4, [3]))]
+    assert the_height(beats) == "B003"
 
 
 @pytest.mark.parametrize("level, rating", [(1, 0.25), (2, 0.5), (3, 0.5), (4, 1), (5, 1), (8, 2), (20, 5)])
