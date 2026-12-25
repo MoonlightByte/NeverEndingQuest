@@ -982,7 +982,8 @@ def _part(deed):
     if by_kind["handing over"]:
         done["handedOver"] = [{"itemKey": key, "locationId": where} for key in by_kind["handing over"]]
     if by_kind["gone"]:
-        done["resolved"] = [dict(zip(("locationId", "occupant"), key.split("/", 1))) for key in by_kind["gone"]]
+        # Who stands down lets the party pass, and is paid for it: here that does the deed as well (#2577).
+        done["resolved"] = [dict(zip(("locationId", "occupant"), key.split("/", 1)), standsDown=True) for key in by_kind["gone"]]
     if by_kind["puzzle"]:
         done["solved"] = by_kind["puzzle"]
     if by_kind["visit"]:

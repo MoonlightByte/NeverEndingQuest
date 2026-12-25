@@ -8188,7 +8188,7 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
     assert side["description"].startswith("Bram Oke misses") and side["parts"] == [
         dict(id="d1", label="Find the brass valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
         dict(id="d2", label="Bring the valve to Bram Oke", locationId="A03", after=["d1"], done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="A03")]))]
-    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound")])
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound", standsDown=True)])
     # The side quest belongs to the places of its deeds, and there the storyteller is told of it; a main step has none.
     from utils.plot_formatting import format_plot_for_ai
     assert side["involvedLocations"] == ["A02", "A03"] and not {"involvedLocations"} & {*first, *second}
@@ -8411,7 +8411,7 @@ def test_the_quests_follow_the_ids_of_the_published_adventure(forge_writer):
     assert written == ["PP001", "SQ001", "PP002"]
     assert [(p["locationId"], p["done"]["checks"][0]["locationId"]) for p in first["parts"]] == [("D02", "D02"), ("D03", "D03"), ("E01", "E01")]
     assert first["sideQuests"][0]["parts"][1]["done"] == dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="D03")])
-    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="E01", occupant="slag_hound")])
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="E01", occupant="slag_hound", standsDown=True)])
     assert len(_forge_read(folder, "areas/R001.json")["locations"][0]["plotHooks"]) == 2
 
 
