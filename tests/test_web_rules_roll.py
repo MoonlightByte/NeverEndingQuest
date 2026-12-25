@@ -7122,6 +7122,109 @@ def test_a_smithy_with_deeds_and_beasts_waits_for_the_deeds(smithies, salt_road)
     assert game.look() == ["PP002"]
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_signpost_leads_to_a_thing_that_a_step_gives_away(smithies, salt_road):
+    """The gate smithy wants coke, a hide and tongs, and no main step finds them: the way leads to each where it lies, by
+    the step's title, and back when the party has it. What the thing is and who else looks for it is not told."""
+    from utils import quest_leads, quest_record
+
+    game, minutes = salt_road, iter(range(100))
+
+    def signpost():
+        assert game.occupants.request("advance time by 60;", "stand:%d" % next(minutes))["ok"]
+        return quest_leads.leads(game.module, quest_record.module_plot(game.module))[0]
+
+    def gives(key, **other):
+        return {"id": key, "label": "Give the %s to the smith" % key, "done": dict(
+            handedOver=[{"itemKey": key, "locationId": "RO06"}], **other)}
+
+    steps, to = ((["RO06"], None), (["RO02"], None)), lambda key: "Main quest: Give the %s to the smith. " % key  # noqa: E731
+    game.begin(*steps, parts={1: [gives("coke"), gives("hide")]})
+    assert signpost().startswith("Main quest: Step 1. You're at ")  # not begun: first where the step is told
+    game.tell(1)
+    first = signpost()
+    game.go("RO04")
+    here = signpost()
+    assert first.startswith("Main quest: Step 1. Head ") and here.startswith("Main quest: Step 1. You're at ")
+    assert here.partition("You're at ")[2].rstrip(".") in first
+    note = quest_leads.notes(game.module, quest_record.module_plot(game.module))
+    assert "(1) Step 1 at " in note[0] and not any("coke" in words.lower() for words in note)
+    game.take("Mara", "coke")
+    game.look()
+    assert signpost().startswith(to("coke") + "Head ")
+    game.go("RO06"), game.look()
+    assert signpost().startswith(to("coke") + "You're at ")
+    game.lose("Mara", "coke")
+    game.look()
+    assert signpost().startswith("Main quest: Step 1. Head ")  # the hide is still where it lies
+    game.go("RO05"), game.take("Hilda", "hide"), game.look()
+    assert signpost().startswith(to("hide") + "Head ")
+    game.go("RO06"), game.lose("Hilda", "hide")
+    assert game.look() == ["PP001"]
+
+    game.begin(*steps, parts={1: [gives("coke", checks=[{"locationId": "RO06", "stat": "skill:athletics", "dc": 12}])]})
+    game.tell(1)
+    assert signpost().startswith(to("coke") + "You're at ")  # a check does it too: nothing has to be fetched
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_signpost_names_only_an_open_place_where_the_thing_still_lies(smithies, salt_road):
+    import json
+    from utils import quest_leads, quest_record
+
+    game, minutes = salt_road, iter(range(100))
+
+    def signpost():
+        assert game.occupants.request("advance time by 60;", "stand:%d" % next(minutes))["ok"]
+        return quest_leads.leads(game.module, quest_record.module_plot(game.module))[0]
+
+    steps = dict(parts={1: [{"id": "coke", "label": "Give the coke to the smith", "done": {
+        "handedOver": [{"itemKey": "coke", "locationId": "RO06"}]}}, {"id": "look", "label": "Look at the river smithy", "done": {"visited": ["RO05"]}}]})
+    game.begin((["RO06"], None), (["RO02"], None), **steps)
+    game.tell(1), game.go("RO05"), game.look(), game.go("RO06")
+    fetch = signpost()
+    assert fetch.startswith("Main quest: Step 1. Head ")
+    game.go("RO04"), game.take("Mara", "coke"), game.look(), game.go("RO02"), game.lose("Mara", "coke"), game.look(), game.go("RO06")
+    assert game.where("coke") == {("lies", "RO04"), ("last", "RO02")}
+    assert signpost() == fetch  # not to what the party has laid down
+    path = game.root / "modules" / game.module / "module_declaration.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), hiddenWays=[
+        {"from": room, "to": "RO04"} for room in ("RO01", "RO02", "RO03", "RO05")])))
+    hidden = path.read_bytes()
+    game.begin((["RO06"], None), (["RO02"], None), **steps)  # anew: a way that was walked is no secret
+    path.write_bytes(hidden)
+    game.tell(1), game.go("RO05"), game.look(), game.go("RO02")
+    assert signpost().startswith("Main quest: Give the coke to the smith. Head ")
+    game.go("RO06")
+    assert signpost().startswith("Main quest: Give the coke to the smith. You're at ")  # no open way: none is given away
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_search_is_told_of_its_goal_and_not_of_the_thing_it_needs(smithies, salt_road):
+    import json
+    from utils import quest_leads, quest_record
+
+    game, minutes = salt_road, iter(range(100))
+
+    def seen():
+        assert game.occupants.request("advance time by 60;", "stand:%d" % next(minutes))["ok"]
+        way = quest_leads._read(game.module, quest_record.module_plot(game.module), str(game.root), quest_leads._rows)[0][0][2]
+        return way["destinationLocationId"], way.get("heard")
+
+    game.begin((["RO06"], None), parts={1: [{"id": "coke", "label": "Give the coke to the smith", "done": {
+        "handedOver": [{"itemKey": "coke", "locationId": "RO02"}]}}]})
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        path = game.root / "modules" / game.module / name
+        plot = json.loads(path.read_text())
+        plot["plotPoints"][0]["tells"] = ["RO05"]
+        path.write_text(json.dumps(plot))
+    assert seen() == ("RO05", True)
+    game.tell(1)
+    assert seen() == ("RO04", None)
+    game.go("RO04"), game.take("Mara", "coke"), game.look()
+    assert seen() == ("RO05", True)
+
+
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 @pytest.mark.parametrize("who", ["a person", "the boss", "nobody on record", "arrivals"])
 def test_nobody_gets_past_whom_the_story_needs(salt_road, who):

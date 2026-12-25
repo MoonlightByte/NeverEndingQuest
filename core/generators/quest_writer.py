@@ -406,6 +406,7 @@ def ways(deed):
     return out + ([("visit", where)] if deed.get("beingThere") else [])
 
 
+TO_FIND = "Find: %s"  # the label of a deed that the code adds; the player reads it, so it says no more than the name
 SPOKEN = {"gone": "end of"}  # how a way is called in a fault, where that is not its kind
 
 
@@ -836,6 +837,31 @@ def ask_for_deeds(adv, ask, once=False):
     return dict(good, said=only_said(adv, {"quests": list(last.values())}, good))
 
 
+def with_needed_things(adv, answer):
+    """A step of the main story that gives away a thing which no main step up to it finds, only a side quest or nobody:
+    it gets the finding as a deed of its own, so that the main story alone can be played to its end. The side quest
+    keeps its deed: taking the thing does both."""
+    out = copy.deepcopy(answer)
+    lies = {deed["newThing"]["itemKey"]: [deed["locationId"]] for deed in _deeds(out) if deed.get("newThing")}
+    names = {deed["newThing"]["itemKey"]: deed["newThing"]["name"] for deed in _deeds(out) if deed.get("newThing")}
+    lies, names = {**adv.lies, **lies}, {**adv.items, **names}
+    found, reached, rows = set(), adv.reached(), {quest["id"]: quest for quest in out["quests"]}
+    for quest in (rows[quest["id"]] for quest, parent in adv.quests if parent is None and quest["id"] in rows):
+        found |= {key for deed in quest["deeds"] for kind, key in ways(deed) if kind == "thing"}
+        for deed in list(quest["deeds"]):
+            wanted = [key for _, key in ways(deed)] if {kind for kind, _ in ways(deed)} == {"handing over"} else []
+            where = next((room for key in wanted[:1] for room in lies.get(key, ()) if room in reached), None)
+            if where is None or found.intersection(wanted):
+                continue
+            key, ids = wanted[0], {other["id"] for other in quest["deeds"]}
+            ident = next(name for name in ("d%d" % n for n in range(1, 99)) if name not in ids)
+            quest["deeds"].insert(quest["deeds"].index(deed), {
+                "id": ident, "label": TO_FIND % _text(names[key]), "locationId": where, "after": [], "found": [key]})
+            deed["after"] = [*deed["after"], ident]
+            found.add(key)
+    return out
+
+
 # Asking, before the publication lock --------------------------------------------
 
 def _stops():
@@ -1122,6 +1148,9 @@ def publish_quests(builder, folder, module, normalization):
             else:
                 fit.add(quest["id"])
         good = usable(adv, {"quests": [quest for quest in answer["quests"] if quest["id"] in fit]})
+        whole = with_needed_things(adv, good)
+        if whole != good and not _refused(folder, adv, module, whole, {quest["id"] for quest in whole["quests"]}):
+            good = whole
         answer = dict(good, said={**planned.get("said", {}), **only_said(adv, planned, good)})
         if not answer["quests"] and not answer["said"]:
             return []
