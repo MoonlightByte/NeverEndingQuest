@@ -7223,6 +7223,55 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     assert quest_record.apply_typed_completions("No_Such_Module") == []
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_journal_tells_what_was_done_and_what_was_tried(salt_road, monkeypatch):
+    """The first of three smithies: its smith is heard, the bellows stay cold, for the check was lost. The second is freed of
+    its bandits before its turn, and the third is begun."""
+    from core.managers import checks_state
+    from utils import quest_player_formatter, quest_record
+
+    game, sent = salt_road, []
+    parts = {1: [{"id": "ask", "label": "Hear the first smith", "done": {"visited": ["RO02"]}},
+                 {"id": "bellows", "label": "Mend the bellows of the first smithy", "done": {"checks": [
+                     {"locationId": "RO02", "stat": "skill:athletics", "dc": 12}]}}],
+             2: [{"id": "free", "label": "Get past the bandits in the second smithy", "done": {"resolved": [
+                 {"locationId": "RO06", "occupant": "bandit"}]}}]}
+
+    def journal(lost=True, outcome="died"):
+        """The log of each step as the writer of the journal reads it."""
+        game.begin(("RO02", None), ("RO06", None), ("RO03", None), parts=parts)
+        game.go("RO02"), game.tell(1), game.look()
+        checks_state.add_result("a roll", won=_won(game.module, "RO02", "skill:athletics" if lost else "skill:survival", missed=True))
+        game.go("RO06"), game.tell(2), game.end(outcome), game.look()
+        game.go("RO03"), game.tell(3)
+        assert sorted(game.look() + game.look()) == ["PP001", "PP002"]
+        plot = quest_record.module_plot(game.module, told=True)
+        monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda batch: sent.append(batch) or dict.fromkeys(batch, "Text."))
+        built = quest_player_formatter._build_player_quests(game.module, plot, "digest")
+        assert built["sourceDigest"] == "digest" and list(built["quests"]) == ["PP001", "PP002", "PP003"]
+        return {key: quest_player_formatter._log_projection(row) for key, row in sent[-1].items()}
+
+    log = journal()
+    assert log["PP001"] == [
+        {"kind": "started", "text": "Told 1."},
+        {"kind": "note", "text": "Tried at RO02, by a check the party lost: Mend the bellows of the first smithy."},
+        {"kind": "completed", "text": ""}]
+    # Done before its turn: the engine had to be told what stood open, the reader is told what was done.
+    freed = "Get past the bandits in the second smithy. %s: 2 died."
+    name = log["PP002"][1]["text"].split(". ")[1].partition(":")[0]
+    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": freed % name}]
+    assert name.lower().startswith("bandit") and game.step(2)["plotImpact"] == freed % name
+    assert game.step(2)["aheadOf"] == ["PP001"] and game.step(1)["aheadOf"] == ["PP001.bellows"]  # the engine's own record
+    # What nobody tried was left out, as before (that roll was for something else); and the storyteller's plot never has the note.
+    log = journal(lost=False, outcome="surrendered")
+    assert log["PP001"][-1] == {"kind": "completed", "text": "", "ahead": ["PP001.bellows"], "reason": "the story went on to Step 2"}
+    assert log["PP002"][-1]["text"].endswith(": 2 surrendered.")
+    # A record that cannot be read leaves the journal as it was.
+    quests = {"PP002": game.step(2)}
+    monkeypatch.setattr(checks_state, "load_checks_state", lambda: 1 / 0)
+    assert quest_player_formatter._as_they_ended(game.module, quests) is quests
+
+
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     """The foe has fallen and the furnace still burns: the step does not end, whoever says that the next one began."""
