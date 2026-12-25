@@ -4912,6 +4912,30 @@ def test_a_won_fight_ends_the_step_though_the_xp_record_cannot_be_read(forges, d
 
 
 @RIVAL
+@pytest.mark.parametrize("done, how, shown", [
+    (GUARD, "riddle", False), ({"solved": ["riddle"], **GUARD}, "riddle", False), (GUARD, "fight", True), (GUARD, "word", True),
+    ({"solved": ["riddle"]}, "riddle", True),  # its writer was not told of the foe
+    ({"checks": [{"locationId": "RO06", "stat": "skill:athletics", "dc": 12}], **GUARD}, "riddle", True)])  # told that they may be here
+def test_no_finished_text_tells_of_a_foe_as_gone_who_stands_there(forges, done, how, shown):
+    import json
+    from utils import completed_scenes
+
+    game, solve = forges, _with_a_guard(forges)
+    game.begin([{"id": "upper", "label": "Reach the upper forge", "locationId": "RO06", "done": done}])
+    game.tell("SQ001", "in progress")
+    text = "The forge is quiet, and its door stands open."
+    (game.root / "modules" / game.module / completed_scenes.PLACES_FILE).write_text(json.dumps(dict(
+        completed_scenes.no_places(), places=[dict(locationId="RO06", after=["SQ001.upper"], description=text, dmInstructions="All is done here.")])), encoding="utf-8")
+    see = lambda: completed_scenes.project(game.module, dict(locationId="RO06", description="Somebody bars the forge.", dmInstructions="They ask a riddle."))["description"]  # noqa: E731
+    assert see() != text
+    dict(riddle=solve, fight=lambda: game.fight(1, 1), word=lambda: game.tell("SQ001.upper", "completed"))[how]()
+    game.look()
+    assert game.states() == {"upper": "completed"} and (see() == text) is shown
+    game.engine('resolve occupant "%s" as departed because "gone";') if how != "fight" else None
+    assert see() == text
+
+
+@RIVAL
 def test_the_puzzle_of_a_foe_who_went_unpaid_pays_nothing(forges):
     """The record has them gone and nobody was paid for it: the riddle is solved, and is no way to the pay."""
     game, solve = forges, _with_a_guard(forges)
