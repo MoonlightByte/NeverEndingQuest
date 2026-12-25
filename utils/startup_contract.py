@@ -170,6 +170,14 @@ def startup_response_schema(*, scoped=False):
         for field in ("character", "origin"):
             del schema["properties"][field]
             schema["required"].remove(field)
+        # The adventure the player changes to, before the words that tell it. The note of a turn that may change it
+        # names the field and the adventures; a form without the field forbids what the note asks for.
+        properties = {}
+        for field, form in schema["properties"].items():
+            if field == "narration":
+                properties["adventure"] = {"type": ["string", "null"]}
+            properties[field] = form
+        schema["properties"] = properties
         # D-CREATE-FLEX-3: a reply names only what it adds or changes; a key left out keeps what is recorded.
         schema["required"] = ["version", "decision", "narration", "confirmation"]
         intent["required"] = []
@@ -190,8 +198,6 @@ def _scoped_reply_schema():
     schema = startup_response_schema(scoped=True)
     properties = schema["properties"]
     properties["creative"] = {"type": ["object", "null"]}
-    # The adventure the player changes to. The note of a turn that may change it names the field and the adventures.
-    properties["adventure"] = {"type": ["string", "null"]}
     properties["intent"]["properties"]["ability_scores"]["properties"]["assignment"] = {"type": ["object", "null"]}
     properties["intent"]["properties"]["considering"]["required"] = []  # a part left out keeps what is recorded
     gear = properties["starting_equipment"]["properties"]

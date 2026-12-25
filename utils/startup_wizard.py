@@ -593,11 +593,16 @@ def _level_label(module):
             if 'min' in level_range and 'max' in level_range else 'Level range unknown')
 
 
+def _adventure_label(module):
+    """An adventure as the guide's note lists it."""
+    return f"{module['display_name']} ({_level_label(module)})"
+
+
 def _change_note(others):
     """The sentence on the adventures the player can still change to, or ""."""
     return others and (" The player can still change the adventure. Only in your reply to the message where they ask for "
                        "or accept another one, set the field adventure, beside narration, to its name; what they chose "
-                       "for the hero stays. The others: " + "; ".join(f"{m['display_name']} ({_level_label(m)})" for m in others) + ".")
+                       "for the hero stays. The others: " + "; ".join(map(_adventure_label, others)) + ".")
 
 
 def _other_adventures(module):
@@ -608,15 +613,27 @@ def _other_adventures(module):
 def _wanted_adventure(proposal, module, others):
     """The adventure the guide's typed field changes to, or None. A name that cannot be taken is sent back."""
     wanted = proposal.pop("adventure", None)
-    named = lambda m: _menu_key(wanted) in (_menu_key(m["name"]), _menu_key(m.get("display_name", "")))  # noqa: E731
-    if not wanted or named(module):
+    if not wanted:
         return None
-    if not any(map(named, others)):
-        if isinstance(wanted, str) and _menu_key(wanted) in ("", "null", "none"):
-            return None  # the JSON null, written as a word
-        raise ValueError("adventure can only be one of: "
-                         + ", ".join(m.get("display_name", m["name"]) for m in others or [module]))
-    return next(filter(named, others))
+    installed = [module, *others]
+    title = lambda m: m.get("display_name", m["name"])  # noqa: E731
+    label = lambda m: _adventure_label(dict(m, display_name=title(m)))  # noqa: E731
+
+    def named(word):
+        # Its name, its title, or exactly the label the note lists it with.
+        return [m for m in installed if _menu_key(word) in (_menu_key(m["name"]), _menu_key(title(m))) or word == label(m)]
+
+    found = named(wanted)
+    if len(set(map(label, found))) == 1:  # alike in title and levels: only the name tells them apart
+        found = [m for m in found if m["name"] == wanted] or found
+    if len(found) == 1:
+        return None if found[0] is module else found[0]
+    if not found and isinstance(wanted, str) and _menu_key(wanted) in ("", "null", "none"):
+        return None  # the JSON null, written as a word
+    # Two with one title are told by their labels, and where those are the same too, by their names.
+    raise ValueError("adventure can only be one of: " + ", ".join(
+        next((word for word in (title(m), label(m)) if len(named(word)) == 1), m["name"])
+        for m in (others if not found else found) or [module]))
 
 
 def _change_adventure(conversation, scope, module):
