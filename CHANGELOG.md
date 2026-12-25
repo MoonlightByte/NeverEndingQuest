@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New adventures: in an area for levels 1 to 4, one puzzle pays at most 450 XP. Until now it could pay 1100, more than a new hero needs for two levels (#2577).
 - You can hand a thing to anybody who is with you, not only to somebody of your party: the bell to the one who lost it, the letter to its owner. The rules engine takes it off your sheet, and the quest counts it as handed over. Until now the storyteller often had to try again (#2577).
 - The storyteller's reviewer no longer believes that you still have a thing of the adventure that you gave away or used up (#2577).
+- When you give a thing to somebody who is with you but not in your party, the storyteller's reviewer accepts both ways in which it can be written down. Until now such a gift often cost a second try (#2577).
 
 ## [1.2.55] - 2026-12-25
 
