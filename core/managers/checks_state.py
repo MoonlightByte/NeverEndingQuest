@@ -67,15 +67,52 @@ def write_checks_state(state: Dict[str, Any]) -> bool:
 
 
 @_locked
-def add_pending(entry: Dict[str, Any]) -> bool:
-    """Queue ``entry``; False, with nothing written, when the same check (character, stat, dc and mode) waits."""
+def add_pending(entry: Dict[str, Any], place: Any = None) -> bool:
+    """Queue ``entry``; False when the same check waits (character, stat and dc, and no other mode named).
+
+    #2577: with another mode (a friend now helps) it takes the place of the waiting one, so one attempt is
+    rolled once. What a failure of the waiting one costs stays with it, but not when the party stands at
+    another ``place`` by now: nothing would score that roll there, so it is a plain one from here on."""
     state = load_checks_state()
-    same = ("characterName", "stat", "dc", "mode")
-    if any(isinstance(p, dict) and all(p.get(k) == entry.get(k) for k in same) for p in state["pending"]):
+    left = False
+    for waiting in state["pending"]:
+        kept = state.get("damageChecks", {}).get(waiting.get("damageCheckId")) if _same_check(waiting, entry) else None
+        if kept and place and kept["place"] != list(place):
+            _close_damage(kept, "left")
+            del waiting["damageCheckId"]
+            left = True
+    at = _waiting(state, entry)
+    if at is None:
+        if left:
+            write_checks_state(state)
         return False
-    state["pending"].append(entry)
+    for replaced in state["pending"][at:at + 1]:
+        kept = state.get("damageChecks", {}).get(replaced.get("damageCheckId"))
+        if kept:
+            entry = kept["entry"] = {**entry, "damageCheckId": replaced["damageCheckId"]}
+    state["pending"][at:at + 1] = [entry]
     write_checks_state(state)
     return True
+
+
+def _same_check(waiting: Any, entry: Dict[str, Any]) -> bool:
+    return isinstance(waiting, dict) and all(waiting.get(k) == entry.get(k) for k in ("characterName", "stat", "dc"))
+
+
+def _waiting(state: Dict[str, Any], entry: Dict[str, Any], hazard: Any = None) -> int | None:
+    """Where ``entry`` belongs among the waiting checks: the place of the same check (character, stat and dc)
+    with another mode, else the end; None when it waits already: a repeat that names no mode is no
+    decision and leaves the waiting one's. Checks against two different hazards are two checks."""
+    def is_same(waiting):
+        if not _same_check(waiting, entry):
+            return False
+        kept = state.get("damageChecks", {}).get(waiting.get("damageCheckId"))
+        return waiting.get("mode") == entry.get("mode") or not (hazard and kept and kept["hazardId"] != hazard)
+
+    same = [at for at, waiting in enumerate(state["pending"]) if is_same(waiting)]
+    if same and entry.get("mode") in (None, *(state["pending"][at].get("mode") for at in same)):
+        return None
+    return same[0] if same else len(state["pending"])
 
 
 def _add_stealth(state: Dict[str, Any], stealth: Any) -> None:
@@ -235,12 +272,14 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
 def arm_damage(check_id, record):
     state = load_checks_state()
     if record["waits"]:
-        entry = record["entry"]
-        fields = ("characterName", "stat", "dc", "mode")
-        if any(all(waiting.get(key) == entry.get(key) for key in fields)
-               for waiting in state["pending"] if isinstance(waiting, dict)):
+        at = _waiting(state, record["entry"], record.get("hazardId"))
+        if at is None:
             return False
-        state["pending"].append(entry)
+        for replaced in state["pending"][at:at + 1]:  # as in add_pending; its own draw is not made any more
+            kept = state.get("damageChecks", {}).get(replaced.get("damageCheckId"))
+            if kept:
+                _close_damage(kept, "replaced")
+        state["pending"][at:at + 1] = [record["entry"]]
     state.setdefault("damageChecks", {})[check_id] = record
     write_checks_state(state)
     return True
