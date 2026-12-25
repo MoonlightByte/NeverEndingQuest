@@ -209,14 +209,21 @@ class Adventure:
         alike = collections.Counter(stat for stat, _ in found)
         return {"%s/%s/%d" % (ident, *stat): line for stat, line in found if alike[stat] == 1}
 
-    def reached(self):
-        """The places to which a way leads from the start."""
+    def reached(self, openly=False):
+        """The places to which a way leads from the start; ``openly``: without the ways that the signpost keeps to
+        itself (utils/quest_leads.py), the hidden ones and those by a secret door."""
+        from utils.quest_leads import HIDDEN_WAYS, _secret
+
+        nodes = {ident: {"location_data": room} for ident, room in self.rooms.items()}
+        marks = self.declaration.get(HIDDEN_WAYS)
+        marks = None if marks is None else {(row["from"], row["to"]) for row in marks}
         start = self.start or next(iter(self.rooms))
         seen, todo = {start}, [start]
         while todo:
-            room = self.rooms[todo.pop()]
+            here = todo.pop()
+            room = self.rooms[here]
             for to in [*(room.get("connectivity") or []), *(room.get("areaConnectivityId") or [])]:
-                if to in self.rooms and to not in seen:
+                if to in self.rooms and to not in seen and not (openly and _secret(nodes, marks, (), here, to)):
                     seen.add(to)
                     todo.append(to)
         return seen
@@ -840,12 +847,13 @@ def ask_for_deeds(adv, ask, once=False):
 def with_needed_things(adv, answer):
     """A step of the main story that gives away a thing which no main step up to it finds, only a side quest or nobody:
     it gets the finding as a deed of its own, so that the main story alone can be played to its end. The side quest
-    keeps its deed: taking the thing does both."""
+    keeps its deed: taking the thing does both. Not where only a hidden way leads: the signpost would not name the place,
+    and the giving would wait for it."""
     out = copy.deepcopy(answer)
     lies = {deed["newThing"]["itemKey"]: [deed["locationId"]] for deed in _deeds(out) if deed.get("newThing")}
     names = {deed["newThing"]["itemKey"]: deed["newThing"]["name"] for deed in _deeds(out) if deed.get("newThing")}
     lies, names = {**adv.lies, **lies}, {**adv.items, **names}
-    found, reached, rows = set(), adv.reached(), {quest["id"]: quest for quest in out["quests"]}
+    found, reached, rows = set(), adv.reached(openly=True), {quest["id"]: quest for quest in out["quests"]}
     for quest in (rows[quest["id"]] for quest, parent in adv.quests if parent is None and quest["id"] in rows):
         found |= {key for deed in quest["deeds"] for kind, key in ways(deed) if kind == "thing"}
         for deed in list(quest["deeds"]):
