@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - You can hand a thing to anybody who is with you, not only to somebody of your party: the bell to the one who lost it, the letter to its owner. The rules engine takes it off your sheet, and the quest counts it as handed over. Until now the storyteller often had to try again (#2577).
 - The storyteller's reviewer no longer believes that you still have a thing of the adventure that you gave away or used up (#2577).
 - When you give a thing to somebody who is with you but not in your party, the storyteller's reviewer accepts both ways in which it can be written down. Until now such a gift often cost a second try (#2577).
-- In a fight, the game's rule for a spent spell slot or feature now applies only when your sheet really shows none left. Until now it often told a hero with a slot left that they could not cast a healing spell on themself (#2577).
+- In a fight, a hero who still has a spell slot is now told far less often that none is left. Until now this happened often when they cast a healing spell on themself (#2577).
 
 ## [1.2.55] - 2026-12-25
 
