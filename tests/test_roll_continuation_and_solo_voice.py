@@ -9309,6 +9309,7 @@ def _forge_line(monkeypatch, *lost):
 
     monkeypatch.setattr(api_client, "create_completion", line)
     monkeypatch.setattr(multi_model_capture, "_route_p_wait", lambda *_: None)
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")  # the real sender runs; a stand-in's answer is no record
     return brings.__setitem__, sent
 
 
