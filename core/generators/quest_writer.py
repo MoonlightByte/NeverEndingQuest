@@ -992,12 +992,14 @@ def _part(deed):
 
 
 def _write_plot(plot, answer):
-    """The quests as the game reads them. A search has the places where the party can hear of its goal (`tells`)."""
+    """The quests as the game reads them. A search has the places where the party can hear of its goal (`tells`). A side
+    quest belongs to the places of its deeds: the storyteller is told of it there, and not where the step is done that
+    it hangs on (7 of 10 recorded ones had no deed there, #2577)."""
     from utils import quest_parts
     from utils.quest_record import entries
 
     written = {quest["id"]: quest for quest in answer["quests"]}
-    for ident, _, entry in entries(plot):
+    for ident, parent, entry in entries(plot):
         if ident in written:
             quest = written[ident]
             if quest["text"]:
@@ -1007,6 +1009,9 @@ def _write_plot(plot, answer):
                     entry["title"] = title
             entry["doneWhen"] = _text(quest["doneWhen"])
             entry["parts"] = [_part(deed) for deed in quest["deeds"]]
+            if parent is not None and entry["parts"]:
+                entry["involvedLocations"] = list(dict.fromkeys(
+                    room for part in entry["parts"] for room in sorted(quest_parts.rooms(part))))
             goals = quest_parts.goals(entry)
             told = [room for room in dict.fromkeys(row["locationId"] for row in quest["tells"]) if room not in goals]
             if quest["search"] and told:

@@ -7963,6 +7963,11 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
         dict(id="d1", label="Find the brass valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
         dict(id="d2", label="Bring the valve to Bram Oke", locationId="A03", after=["d1"], done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="A03")]))]
     assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound")])
+    # The side quest belongs to the places of its deeds, and there the storyteller is told of it; a main step has none.
+    from utils.plot_formatting import format_plot_for_ai
+    assert side["involvedLocations"] == ["A02", "A03"] and not {"involvedLocations"} & {*first, *second}
+    assert "    * The Missing Valve (SQ001) @A02, A03: Bram Oke misses" in format_plot_for_ai(
+        dict(plot, plotPoints=[dict(first, status="in progress"), second]))
     for kind in ("", "_BU"):
         gate, north, south = _forge_read(folder, "areas/R001%s.json" % kind)["locations"]
         old, = _forge_read(folder, "areas/K001%s.json" % kind)["locations"]
@@ -7980,6 +7985,22 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
     schema = _forge_read(Path(__file__).resolve().parents[1] / "schemas", "plot_schema.json")
     from jsonschema import Draft7Validator
     assert not [e.message for e in Draft7Validator(schema).iter_errors(plot) if "parts" in e.path or "doneWhen" in str(e.message)]
+
+
+def test_a_side_quest_belongs_to_the_places_of_its_deeds(tmp_path):
+    from core.generators import quest_writer as w
+
+    def places(*deeds, **more):
+        plot = dict(plotPoints=[dict(id="PP001", location="R001", sideQuests=[dict(id="SQ001", involvedLocations=["A01"])])])
+        point, = w._write_plot(plot, dict(dict(quests=[_forge_quest(ident, *deeds) for ident in ("PP001", "SQ001") if deeds]), **more))["plotPoints"]
+        assert "involvedLocations" not in point and point["location"] == "R001"
+        return point["sideQuests"][0]["involvedLocations"]
+
+    ask = _forge_deed("ask", "Ask Bram Oke", "A03", checks=["A03/skill:insight/10"])
+    # Each once, in the order of the deeds, and where the game sees them done.
+    assert places(ask, _forge_deed("hound", "See the hound gone", "A02", gone=["B01/slag_hound"]), dict(ask, label="Tell Bram Oke")) == ["A03", "B01"]
+    # Without deeds it stays as its author wrote it.
+    assert places() == places(said=dict(SQ001="Done when the hound is gone.")) == places(quests=[_forge_quest("SQ001")]) == ["A01"]
 
 
 def test_only_what_is_wrong_is_asked_again_and_the_last_step_once_more(forge_writer):
@@ -10220,6 +10241,8 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         rooms = {room["locationId"]: room for path in sorted((folder / "areas").glob("*_BU.json")) for room in json.loads(path.read_text())["locations"]}
         named = [part["locationId"] for own in parts.values() for part in own.values()]
         assert set(named) <= set(rooms) and named[0] == named[3]
+        side = plot["plotPoints"][0]["sideQuests"][0]
+        assert side["involvedLocations"] == [named[0], named[1]] == list(dict.fromkeys(part["locationId"] for part in side["parts"]))
         room = rooms[named[0]]
         assert sorted(row["itemKey"] for row in room["lootItems"]) == ["bent_poker", "brass_bellows_valve"] and room["lootTable"] == ["3 sp"]
         assert len(_forge_read(folder, "module_items.json")["items"]) == 2
