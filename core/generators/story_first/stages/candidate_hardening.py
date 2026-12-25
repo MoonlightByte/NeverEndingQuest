@@ -19,12 +19,18 @@ from ..contracts import (
     AcceptedAreas,
     AcceptedOutline,
     AcceptedPlot,
+    StageEvidence,
     StorySeed,
     hardening_schema,
     mutable_copy,
     strict_internal_contract,
 )
-from ..execution import CompletionGateway, execute_structured_stage
+from ..execution import (
+    CompletionGateway,
+    SemanticCorrectionError,
+    StageExecutionError,
+    execute_structured_stage,
+)
 from ..settings import STAGE_POLICIES, StagePolicy
 from ..validators import (
     require_ascii,
@@ -36,6 +42,15 @@ from .plot_derivation import trusted_mappings
 
 TASK_ID = "T102"
 SCHEMA_NAME = "story_first_candidate_hardening"
+SCENE_MARKER = "POTENTIAL SCENE GUIDANCE (not completed history):"
+LEVEL_MARKER = "\n\nLEVEL GUIDANCE:"
+
+
+def _same_entity(name):
+    return (
+        f"\n\nSAME ENTITY: {name} has both an NPC record and a creature "
+        "record here; they are one entity, so never instantiate both."
+    )
 
 
 def _render_hardening(repair):
@@ -43,16 +58,56 @@ def _render_hardening(repair):
     text = ""
     for guard in repair["sameEntityGuards"]:
         text += (
-            f"\n\nSAME ENTITY: {guard['name']} has both an NPC record and a creature "
-            "record here; they are one entity, so never instantiate both. Switch "
+            f"{_same_entity(guard['name'])} Switch "
             f"representations when: {guard['switchWhen']}"
         )
     entries = sorted(repair["levelGuidance"], key=lambda entry: entry["level"])
     if entries:
-        text += "\n\nLEVEL GUIDANCE:" + "".join(
+        text += LEVEL_MARKER + "".join(
             f"\nLevel {entry['level']}: {entry['guidance']}" for entry in entries
         )
     return text
+
+
+def _check_entries(repairs, overlaps, climax_id, level_min, level_max):
+    """Refuse a reply that has not exactly the entries that are due, and say which are."""
+    issues = []
+    for repair in repairs:
+        place = repair["locationId"]
+        levels = range(level_min, level_max + 1) if place == climax_id else ()
+        for what, kind, given, due in (
+            ("sameEntityGuards", "name", [guard["name"] for guard in repair["sameEntityGuards"]], overlaps.get(place, ())),
+            ("levelGuidance", "level", [entry["level"] for entry in repair["levelGuidance"]], levels),
+        ):
+            if sorted(given) != sorted(due):
+                offending = "entries for " + ", ".join(map(str, given)) if given else "no entries"
+                expectation = f"exactly one entry for each {kind}: " + ", ".join(map(str, due)) if due else "no entries"
+                issues.append({
+                    "invariant": f"{what} at {place}" + (", the climax location" if place == climax_id else ""),
+                    "offending": offending[:240],
+                    "expectation": expectation[:240],
+                })
+    if issues:
+        raise SemanticCorrectionError(issues)
+
+
+def _without_advice(migrated, overlaps):
+    """The accepted rooms as they are, with the one rule that needs no model: where a
+    person is also a creature, the game says that they are one (#2577)."""
+    result = copy.deepcopy(migrated)
+    for area in result:
+        for location in area["locations"]:
+            rules = "".join(_same_entity(name) for name in overlaps.get(location["locationId"], ()))
+            if not rules:
+                continue
+            text = location["dmInstructions"]
+            if SCENE_MARKER in text:
+                at = text.index(SCENE_MARKER)
+                text = text[:at] + rules.lstrip() + "\n\n" + text[at:]
+            else:
+                text = (text + rules).lstrip()
+            location["dmInstructions"] = text
+    return result
 
 
 def _apply_hardening(
@@ -72,26 +127,12 @@ def _apply_hardening(
     by_id = {item["locationId"]: item for item in repairs}
     if set(by_id) != set(target_ids):
         raise ValueError("hardening IDs differ from targets")
+    _check_entries(repairs, overlaps, climax_id, level_min, level_max)
     for area in result:
         for location in area["locations"]:
             location_id = location["locationId"]
             if location_id in by_id:
                 repair = by_id[location_id]
-                guarded = sorted(guard["name"] for guard in repair["sameEntityGuards"])
-                if guarded != sorted(overlaps.get(location_id, [])):
-                    raise ValueError(
-                        f"same-entity guards at {location_id} differ from the overlaps"
-                    )
-                levels = sorted(entry["level"] for entry in repair["levelGuidance"])
-                expected = (
-                    list(range(level_min, level_max + 1))
-                    if location_id == climax_id
-                    else []
-                )
-                if levels != expected:
-                    raise ValueError(
-                        f"level guidance at {location_id} must cover exactly {expected}"
-                    )
                 location["dmInstructions"] = preserve_potential_scene_guidance(
                     location["dmInstructions"],
                     repair["dmInstructions"],
@@ -170,6 +211,8 @@ occurred, change any other field, or require combat to solve noncombat paths. Re
     user = (
         "LEVEL RANGE:\n"
         + json.dumps({"min": level_min, "max": level_max})
+        + "\nCLIMAX LOCATION:\n"
+        + json.dumps(climax_id)
         + "\nOVERLAPS:\n"
         + json.dumps(overlaps, indent=2)
         + "\nAFFECTED:\n"
@@ -199,21 +242,42 @@ occurred, change any other field, or require combat to solve noncombat paths. Re
             "targetLocationIds": target_ids,
         }
 
-    execution = execute_structured_stage(
-        stage="candidate_hardening",
-        task_id=TASK_ID,
-        schema_name=SCHEMA_NAME,
-        provider=provider,
-        model=model,
-        model_options=model_options,
-        temperature=policy.temperature,
-        schema=contract,
-        system_prompt=system,
-        user_prompt=user,
-        max_attempts=policy.max_attempts,
-        semantic_gate=gate,
-        gateway=gateway,
-    )
+    try:
+        execution = execute_structured_stage(
+            stage="candidate_hardening",
+            task_id=TASK_ID,
+            schema_name=SCHEMA_NAME,
+            provider=provider,
+            model=model,
+            model_options=model_options,
+            temperature=policy.temperature,
+            schema=contract,
+            system_prompt=system,
+            user_prompt=user,
+            max_attempts=policy.max_attempts,
+            semantic_gate=gate,
+            gateway=gateway,
+        )
+    except StageExecutionError as exc:
+        # The outline, the plot and every room are accepted by now: advice that did
+        # not come is no reason to throw them away.
+        return AcceptedAreas(
+            areas=tuple(_without_advice(migrated, overlaps)),
+            evidence=(
+                StageEvidence(
+                    stage="candidate_hardening",
+                    attempts=exc.evidence.attempts,
+                    result="accepted",
+                    failure_classes=exc.evidence.failure_classes,
+                ),
+            ),
+            metrics={
+                "overlaps": overlaps,
+                "migratedEncounterCount": moved,
+                "targetLocationIds": target_ids,
+                "adviceMissing": True,
+            },
+        )
     hardened = _apply_hardening(
         migrated,
         mutable_copy(execution.value["repairs"]),

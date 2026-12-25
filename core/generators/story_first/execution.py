@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol
@@ -19,6 +20,9 @@ from utils.capture.multi_model_capture import (
     register_callsite,
 )
 
+
+# The steps after the last room: the adventure is finished without their answer (#2577).
+AFTER_THE_ROOMS = frozenset({"T101", "T102", "T103"})
 
 register_callsite("T098", "core/generators/story_first/execution.py", 183)
 register_callsite("T099", "core/generators/story_first/execution.py", 183)
@@ -44,9 +48,12 @@ _ALLOWED_FAILURE_CLASSES = frozenset(
         "capacity",
         "authentication",
         # #2046: the provider declined or did not answer after the send
-        # layer's one quiet retry: the stage is not retried and the build
-        # fails (no fallback to the legacy generator).
+        # layer's one quiet retry: the stage is not retried. Up to the rooms
+        # the build fails (no fallback to the legacy generator); a stage
+        # after them (T101 to T103) goes on without its answer (#2577).
         "provider_declined",
+        # The same for a stage after the rooms, when the line itself is lost.
+        "line_lost",
     }
 )
 
@@ -226,7 +233,9 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
     """Execute one snapshotted production request through the normal capture path."""
     from core.ai import api_client
     from utils.capture.multi_model_capture import capture_and_fanout
+    from utils.openai_usage_tracker import provisional_module_request
 
+    optional = request.task_id in AFTER_THE_ROOMS
     call_options = mutable_copy(request.model_options)
     if request.provider in {"openai", "lmstudio", "claude"}:
         call_options["response_format"] = {
@@ -249,18 +258,19 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
     else:
         raise GatewayFailure("provider")
     try:
-        response = capture_and_fanout(
-            request.task_id,
-            api_client.create_completion,
-            _request_provider=request.provider,
-            messages=[
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
-            model=request.model,
-            temperature=request.temperature,
-            **call_options,
-        )
+        with provisional_module_request() if optional else nullcontext():
+            response = capture_and_fanout(
+                request.task_id,
+                api_client.create_completion,
+                _request_provider=request.provider,
+                messages=[
+                    {"role": "system", "content": request.system_prompt},
+                    {"role": "user", "content": request.user_prompt},
+                ],
+                model=request.model,
+                temperature=request.temperature,
+                **call_options,
+            )
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:
@@ -274,8 +284,14 @@ def production_completion_gateway(request: StructuredRequest) -> CompletionPaylo
 
         if is_wall_cut(exc):
             # #1981 S3 O1: a wall cut is not sent again (one long try is the limit): the stage ends as a declined send does (#2046): it is not
-            # sent again and the build fails, with no fallback generator.
+            # sent again, with no fallback generator.
             raise GatewayFailure("provider_declined") from None
+        if optional:
+            from utils.provider_errors import connection_class
+
+            if connection_class(exc):
+                # The line is lost and the call's own tries are spent: the step goes on without its answer.
+                raise GatewayFailure("line_lost") from None
         raise GatewayFailure(_provider_failure_class(exc)) from None
     try:
         choice = response.choices[0]
@@ -340,6 +356,22 @@ def _failure_class(exc: BaseException, phase: str) -> str:
     if phase == "semantic":
         return "semantic"
     return "provider"
+
+
+def _correction_of(exc: BaseException, phase: str) -> str:
+    """The reason the next try is told, or "" where there is none in the game's own
+    words: a refusal without its reason is refused again (#2577)."""
+    if phase == "semantic" and type(exc) is ValueError:
+        said = " ".join(str(exc).split())
+        try:
+            exc = SemanticCorrectionError([{
+                "invariant": "check by the game",
+                "offending": said if len(said) <= 240 else said[:237] + "...",
+                "expectation": "mend this",
+            }])
+        except ValueError:
+            return ""
+    return exc.prompt_fragment() if isinstance(exc, SemanticCorrectionError) else ""
 
 
 def execute_structured_stage(
@@ -429,25 +461,21 @@ def execute_structured_stage(
             if is_module_build_stop(exc):
                 raise
             failures.append(_failure_class(exc, phase))
-            focused_issues.append(
-                exc.prompt_fragment()
-                if isinstance(exc, SemanticCorrectionError)
-                else ""
-            )
+            focused_issues.append(_correction_of(exc, phase))
             typed_issues.append(
                 tuple(dict(issue) for issue in exc.issues)
                 if isinstance(exc, SemanticCorrectionError)
                 else ()
             )
-            if failures[-1] == "provider_declined":
+            if failures[-1] in ("provider_declined", "line_lost"):
                 # #2046: the send layer already made its one quiet retry; the
-                # stage is not sent again and the build fails.
+                # stage is not sent again. A lost line has had its tries too.
                 raise StageExecutionError(
                     StageEvidence(
                         stage=stage,
                         attempts=attempt,
                         result="rejected",
-                        failure_class="provider_declined",
+                        failure_class=failures[-1],
                         failure_classes=tuple(failures),
                     ),
                 ) from None

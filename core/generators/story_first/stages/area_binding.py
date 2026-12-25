@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Tuple
 
-from ..compilers import compile_area_binding, compile_redundant_binding_mechanics
+from utils.enhanced_logger import warning
+
+from ..compilers import compile_area_binding, compile_redundant_binding_mechanics, leave_out_undrawable_ways
 from ..contracts import (
     AcceptedAreaBinding,
     AcceptedOutline,
@@ -32,7 +34,8 @@ roles. Preserve its facts and canonical actors. Every place must have a distinct
 Within each area, roleKey connections must be reciprocal, fully reachable, and drawable on a
 two-dimensional orthogonal grid: every declared passage joins adjacent cells and adjacent
 cells never imply an undeclared passage. Prefer simple paths, turns, branches, and small
-cycles; no room may have more than four local connections. Declare one
+cycles; no room may have more than four local connections. In each area of four places or more,
+at least one place opens on three others, so that the party can choose its way. Declare one
 cross-area passage per connected area pair. Bind every beat and give every beat one canonical
 anchor. Anchor successive required main-path beats in the same location or connected locations
 when that makes story sense. When an important non-adjacent hop is needed, make the intervening
@@ -48,7 +51,7 @@ explicit public, open, or complex space for a large scene. Use ASCII
 text and return only JSON matching the response contract."""
     user = (
         "IMMUTABLE SEED:\n"
-        + json.dumps(seed.to_prompt_value(), indent=2)
+        + json.dumps(seed.without_the_party(), indent=2)
         + "\nACCEPTED OUTLINE:\n"
         + json.dumps(mutable_copy(outline.value), indent=2)
     )
@@ -85,7 +88,11 @@ def run(
         }
         if semantic_attempt > 1:
             candidate, compile_metrics = compile_redundant_binding_mechanics(candidate)
+        candidate, left_out = leave_out_undrawable_ways(candidate)
         metrics = semantic_area_binding_checks(candidate, seed_value, outline_value)
+        for area, ways in left_out.items():
+            warning(f"T099: {area} goes on without these ways, which no grid can draw: {ways}", category="module_generation")
+        compile_metrics["deterministicUndrawableWaysLeftOut"] = sum(map(len, left_out.values()))
         accepted_binding = candidate
         return {**metrics, **compile_metrics}
 

@@ -13,6 +13,7 @@ import jsonschema
 
 from utils.status_words import status_word_refusal
 from .compilers import (
+    loose_ends,
     GraphEmbeddingError,
     compile_grid_embedding,
     compile_side_thread_projection,
@@ -173,7 +174,7 @@ def semantic_outline_checks(
     for beat in outline["beats"]:
         for prerequisite in beat["prerequisites"]:
             successors[prerequisite].add(beat["id"])
-    final_beat_id = outline["beats"][-1]["id"]
+    leads_nowhere = loose_ends(outline["beats"])
     progression_issues = []
     for beat in outline["beats"]:
         beat_successors = successors[beat["id"]]
@@ -195,7 +196,7 @@ def semantic_outline_checks(
                         ),
                     }
                 )
-        elif beat["id"] != final_beat_id and not beat_successors:
+        elif beat["id"] in leads_nowhere:
             progression_issues.append(
                 {
                     "invariant": "non_final_successor",
@@ -1037,7 +1038,7 @@ def semantic_plot_checks(
         for prerequisite in beat["prerequisites"]:
             expected_forward[beat_to_plot[prerequisite]].add(current)
     optional_terminal_ids = []
-    final_beat_id = outline["beats"][-1]["id"]
+    leads_nowhere = loose_ends(outline["beats"])
     for beat in outline["beats"]:
         point_id = beat_to_plot[beat["id"]]
         successors = expected_forward[point_id]
@@ -1052,7 +1053,7 @@ def semantic_plot_checks(
                     },
                     "optional-terminal beats must not unlock a later plot point",
                 )
-        elif beat["id"] != final_beat_id and not successors:
+        elif beat["id"] in leads_nowhere:
             add(
                 "non_final_successor",
                 {"plotPointId": point_id, "beatId": beat["id"]},

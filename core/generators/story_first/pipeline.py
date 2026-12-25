@@ -20,6 +20,7 @@ import jsonschema
 from .compilers import (
     compile_area_binding,
     migrate_initial_encounters_to_dm_guidance,
+    optional_steps_to_side_quests,
     safe_filename,
 )
 from .compatibility import derive_entry_projection
@@ -851,6 +852,9 @@ class StoryFirstPipeline:
                 model=self._model_for("npc_repair")[0],
                 model_options=self._model_for("npc_repair")[1],
                 gateway=self.gateway,
+                climax_location_id=world.beat_locations[next(
+                    beat["id"] for beat in accepted_outline.value["beats"] if beat["isCrescendo"]
+                )],
             ),
             _accepted_areas_value,
             restore_repaired,
@@ -924,6 +928,7 @@ class StoryFirstPipeline:
             climax_source = migrated_by_id[climax_id]["dmInstructions"]
             if (
                 "POTENTIAL SCENE GUIDANCE (not completed history):" in climax_source
+                and candidate_hardening.LEVEL_MARKER.casefold() in climax_text
                 and "level-specific roster limits above override" not in climax_text
             ):
                 raise ValueError("accepted climax scaling precedence is missing")
@@ -981,21 +986,20 @@ class StoryFirstPipeline:
             ):
                 raise ValueError("creature guidance must map names to text")
             refs = creature_compile.referenced_creatures(_json_value(hardened.areas))
-            filenames = [safe_filename(name) for name in refs]
-            if any(not name for name in filenames) or len(filenames) != len(
-                set(filenames)
-            ):
-                raise ValueError(
-                    "creature references have unsafe or colliding filenames"
-                )
+            sheetless = accepted.metrics["sheetsMissing"]
+            if set(sheetless) - set(refs) or set(
+                creature_compile.without_a_file_of_their_own(refs)
+            ) - set(sheetless):
+                raise ValueError("creatures without a sheet changed")
+            compiled = [name for name in refs if name not in sheetless]
             briefs = {
                 brief["name"].strip().casefold(): brief
                 for brief in accepted_outline.value["creatureBriefs"]
             }
-            if [monster["name"] for monster in accepted.monsters] != refs:
+            if [monster["name"] for monster in accepted.monsters] != compiled:
                 raise ValueError("compiled creature identity/order changed")
             creature_metrics = accepted.metrics["creatures"]
-            if len(creature_metrics) != len(refs):
+            if len(creature_metrics) != len(compiled):
                 raise ValueError("compiled creature metrics count changed")
             if refs and len(accepted.evidence) != len(refs):
                 raise ValueError("compiled creature evidence count changed")
@@ -1006,6 +1010,9 @@ class StoryFirstPipeline:
                     or accepted.evidence[0].attempts != 0
                 ):
                     raise ValueError("skipped creature evidence changed")
+            evidence_of = dict(zip(refs, accepted.evidence))
+            if any(evidence_of[name].result != "skipped" for name in sheetless):
+                raise ValueError("compiled creature evidence identity changed")
             for index, monster in enumerate(accepted.monsters):
                 name = monster["name"]
                 response_value = _json_value(monster)
@@ -1021,7 +1028,7 @@ class StoryFirstPipeline:
                     or metric["challengeRating"] != normalized["challengeRating"]
                 ):
                     raise ValueError("restored creature CR is inconsistent")
-                evidence = accepted.evidence[index]
+                evidence = evidence_of[name]
                 expected_stage = f"creature_compile:{safe_filename(name)}"
                 if evidence.stage != expected_stage or evidence.result != "accepted":
                     raise ValueError("compiled creature evidence identity changed")
@@ -1100,11 +1107,17 @@ class StoryFirstPipeline:
                     finale = next((loc for loc in area["locations"] if loc["locationId"] == finale_id), None)
                     finale_choice = surviving_choice(choice, area["areaId"], _json_value(finale), STORY_FIRST_ROSTERS)
                     break
+        final_plot, told_areas = optional_steps_to_side_quests(
+            _json_value(accepted_plot.value),
+            _json_value(final_areas.areas),
+            _json_value(accepted_outline.value),
+            plot_derivation.trusted_mappings(accepted_outline)[0],
+        )
         result = StoryFirstBuildResult(
             outline=accepted_outline.value,
-            areas=final_areas.areas,
+            areas=tuple(told_areas),
             maps=world.maps,
-            plot=accepted_plot.value,
+            plot=final_plot,
             monsters=creatures.monsters,
             evidence=tuple(evidence),
             entry=entry,
