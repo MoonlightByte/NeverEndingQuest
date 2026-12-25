@@ -539,6 +539,18 @@ def _with_won_checks(module_name, quests):
         return quests
 
 
+def _as_they_ended(module_name, quests):
+    """#2577: the quests, those that ended with parts of their own as the engine knows them (as_it_ended in
+    utils/quest_record.py). The source digest does not know the difference: no new journal for it. Never raises."""
+    try:
+        from utils.quest_record import as_it_ended
+
+        return as_it_ended(module_name, quests)
+    except Exception as exc:  # noqa: BLE001 - optional; the journal is written as before
+        warning(f"The journal has the bare ends of the quests ({type(exc).__name__})", category="quest_formatting")
+        return quests
+
+
 def _begun(plot_data):
     """{id: entry} of what the journal tells: the main steps that are begun or over, each
     with those of its side quests that are."""
@@ -620,7 +632,7 @@ def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, 
         debug(f"Found {len(quests_to_format)} quests to format", category="quest_formatting")
         
         # What the writer reads; the entries below are built from the plot itself.
-        told = _with_won_checks(module_name, quests_to_format)
+        told = _as_they_ended(module_name, _with_won_checks(module_name, quests_to_format))
 
         # Send to AI for reformatting in batches (to handle large modules)
         batch_size = 10

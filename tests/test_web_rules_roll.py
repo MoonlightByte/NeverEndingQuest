@@ -7768,6 +7768,58 @@ def test_a_deed_done_there_ends_the_begun_step_before_it(salt_road):
     assert quest_record.apply_typed_completions("No_Such_Module") == []
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_journal_tells_what_was_done(salt_road, monkeypatch):
+    """The first of three smithies: its smith is heard, the bellows stay cold, for the check was lost. The second is freed of
+    its bandits before its turn, and the third is begun."""
+    from core.managers import checks_state
+    from utils import quest_player_formatter, quest_record
+
+    game, sent = salt_road, []
+    parts = {1: [{"id": "ask", "label": "Hear the first smith", "done": {"visited": ["RO02"]}},
+                 {"id": "bellows", "label": "Mend the bellows of the first smithy", "done": {"checks": [
+                     {"locationId": "RO02", "stat": "skill:athletics", "dc": 12}]}}],
+             2: [{"id": "free", "label": "Get past the bandits in the second smithy", "done": {"resolved": [
+                 {"locationId": "RO06", "occupant": "bandit"}]}}]}
+
+    def journal(outcome="died", said=""):
+        """The log of each step as the writer of the journal reads it. said: why the storyteller ends the second one."""
+        game.begin(("RO02", None), ("RO06", None), ("RO03", None), parts=parts)
+        game.go("RO02"), game.tell(1), game.look()
+        checks_state.add_result("a roll", won=_won(game.module, "RO02", missed=True))
+        game.go("RO06"), game.tell(2), game.end(outcome), game.look()
+        ended = ["PP002"] if said and game.tell(2, "completed", aheadReason=said) == "applied" else []
+        game.go("RO03"), game.tell(3)
+        assert sorted(game.look() + game.look() + ended) == ["PP001", "PP002"]
+        plot = quest_record.module_plot(game.module, told=True)
+        monkeypatch.setattr(quest_player_formatter, "format_quest_batch", lambda batch: sent.append(batch) or dict.fromkeys(batch, "Text."))
+        built = quest_player_formatter._build_player_quests(game.module, plot, "digest")
+        assert built["sourceDigest"] == "digest" and list(built["quests"]) == ["PP001", "PP002", "PP003"]
+        return {key: quest_player_formatter._log_projection(row) for key, row in sent[-1].items()}
+
+    log = journal()
+    assert log["PP001"] == [
+        {"kind": "started", "text": "Told 1."},
+        {"kind": "completed", "text": "", "ahead": ["PP001.bellows"], "reason": "the story went on to Step 2"}]
+    # Done before its turn: the engine had to be told what stood open, the reader is told what was done.
+    freed = "Get past the bandits in the second smithy. How it ended: %s (2 died)."
+    name = log["PP002"][1]["text"].partition(": ")[2].partition(" (")[0]
+    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": freed % name}]
+    assert name.lower().startswith("bandit") and game.step(2)["plotImpact"] == freed % name
+    assert game.step(2)["aheadOf"] == ["PP001"] and game.step(1)["aheadOf"] == ["PP001.bellows"]  # the engine's own record
+    assert journal(outcome="surrendered")["PP002"][-1]["text"].endswith(" (2 surrendered).")
+    # The storyteller's own reason stays, and what it is the reason for. A label that ends with ! or ? has its end.
+    parts[2][0]["label"] = "Free the second smithy!"
+    log = journal(said="They took the salt boat past the first smithy.")
+    assert log["PP002"][-1] == {"kind": "completed", "text": "Told 2.", "ahead": ["PP001"],
+                                "reason": "They took the salt boat past the first smithy."}
+    assert journal()["PP002"][-1]["text"] == "Free the second smithy! How it ended: %s (2 died)." % name
+    # A record that cannot be read leaves the journal as it was.
+    quests = {"PP002": game.step(2)}
+    monkeypatch.setattr(quest_record, "played_parts", lambda *_: 1 / 0)
+    assert quest_player_formatter._as_they_ended(game.module, quests) is quests
+
+
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 def test_a_step_with_two_deeds_is_over_when_both_are_done(salt_road):
     """The foe has fallen and the furnace still burns: the step does not end, whoever says that the next one began."""

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New adventures: the way between two steps of the main story now goes by the place where somebody asks you for help, where the map allows it. Until now many of them lived at the end of a side way, and you could finish the adventure without hearing of their side quest (#2577).
 - An enemy who becomes your friend or joins you now pays XP, the same as one you beat, once. Until now it did so only when the storyteller also wrote down that the enemy gave up (#2577).
 - When a step of a quest is about a foe and you win its Animal Handling, Persuasion or Intimidation check, the game now notes that the foe has calmed down or given in, and you get the XP for it, once (#2577).
+- The journal tells the truth about how a step ended: what you did is told as done even when an earlier step was still open, and it says what became of the enemy. Until now it could say that you went another way, or that you got past an enemy whom you had killed (#2577).
 
 ## [1.2.56] - 2026-12-25
 
