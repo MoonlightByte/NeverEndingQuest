@@ -110,7 +110,7 @@ response contract. Every plotImpact is an empty string because this is a new gam
 and return only JSON matching the narrative response contract."""
     user = (
         "SEED:\n"
-        + json.dumps(seed.to_prompt_value(), indent=2)
+        + json.dumps(seed.without_the_party(), indent=2)
         + "\nOUTLINE:\n"
         + json.dumps(mutable_copy(outline.value), indent=2)
         + "\nPLOT NARRATIVE SLOTS (same output order):\n"

@@ -132,9 +132,12 @@ def build_story_first_summary(
         "",
         "## Ordered Plot Beats",
     ]
-    if len(outline["beats"]) != len(plot["plotPoints"]):
-        raise ValueError("story-first summary beat/plot cardinality drifted")
-    for index, (beat, point) in enumerate(zip(outline["beats"], plot["plotPoints"]), 1):
+    # A beat that became a side quest has no plot point any more.
+    beats = {f"PP{index:03d}": beat for index, beat in enumerate(outline["beats"], 1)}
+    if not {point["id"] for point in plot["plotPoints"]} <= set(beats):
+        raise ValueError("story-first summary beat/plot identity drifted")
+    for index, point in enumerate(plot["plotPoints"], 1):
+        beat = beats.pop(point["id"])
         bound = locations_by_id.get(point["location"])
         if bound is None:
             raise ValueError("story-first summary plot location is unknown")
@@ -163,7 +166,9 @@ def build_story_first_summary(
                 f"- {thread['title']} [{thread['id']}]: {thread['hook']} "
                 f"Payoff: {thread['mainStoryPayoff']}"
             )
-    else:
+    for beat in beats.values():
+        lines.append(f"- {beat['title']} [{beat['id']}]: {beat['purpose']}")
+    if not outline["sideThreads"] and not beats:
         lines.append("- None")
 
     lines.extend(["", "## Creature Provenance"])

@@ -2540,6 +2540,8 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
         num_attacks=actor.get("numAttacks"),
         sequence=actor.get("multiattackSequence"),
     )
+    if intent.get("oneSwing") is True and selected_entry:
+        attack_entries = [selected_entry]  # one spell cast is one attack
     target = combatant_by_id(encounter, intent.get("targetId"))
     target_ac = _combatant_ac(encounter, characters, target)
 
@@ -3058,6 +3060,8 @@ def resolve_intent(encounter, characters, intent, rolls, event_id, mode_override
 
     if swings and selected_entry:
         _spend_recharge(resolution, event, actor, selected_entry)
+    if swings and resolve_creature_controller(actor, encounter.get("combatState")) != "human":
+        _settle_row_spell(encounter, characters, intent, resolution, actor, target, selected_entry, rolls, event_id)
     if resolution.get("effectOps"):
         event["effects"] = deepcopy(resolution["effectOps"])
     item = _ammunition_row(sheet, ranged_entry) if ranged_swings else None
@@ -3436,6 +3440,41 @@ def resolve_player_weapon_attack(encounter, characters, intent, record, event_id
 # phase: the d20, then the spell's damage dice on a hit. The stored intent
 # keeps the model's resources (the slot) and effects; code scores the
 # attack and the damage. Typed fields only.
+def recorded_hit_effects(record, target):
+    """The effect ops that a recorded spell attack leaves on whom it hits."""
+    ops = []
+    for rider in record.get("onHit") or []:
+        op = {"op": "add", "applyOn": "hit", "hitTargetId": target["combatantId"], "effect": deepcopy(rider["effect"])}
+        if target.get("type") in ("player", "npc"):
+            op["owner"] = target["name"]
+        else:
+            op["combatantId"] = target["combatantId"]
+        ops.append(op)
+    return ops
+
+
+def _settle_row_spell(encounter, characters, intent, resolution, actor, target, entry, rolls, event_id):
+    """What a spell cast as a row of the attack list does besides its damage:
+    its slot is spent, and on a hit its recorded effects are staged, both by
+    the ruling every other cast goes through."""
+    from core.ai import srd_spell_attacks
+
+    event = resolution["event"]
+    slots = [row for row in intent.get("resources") or [] if isinstance(row, dict) and row.get("kind") == "spellSlot"
+             and intent.get("oneSwing") is True]
+    status, record, _phase = srd_spell_attacks.lookup(entry.get("name"))
+    ops = recorded_hit_effects(record, target) if status == "recorded" and not entry.get("onHit") else []
+    if not slots and not ops:
+        return
+    settled = resolve_adjudicated(
+        encounter, characters,
+        {"actorId": intent.get("actorId"), "action": "rowSpell", "targets": [], "resources": slots, "effects": ops},
+        rolls, "%s-S" % event_id, attack_hits={target["combatantId"]: bool(event["outcome"].get("hit"))}, riders=[])
+    event["resources"].extend(settled["event"]["resources"])
+    resolution.setdefault("effectOps", []).extend(settled["effectOps"])
+    resolution["violations"].extend(settled["violations"])
+
+
 def player_spell_attack_entry(encounter, characters, intent):
     """The roll phase's spell entry when the intent is a cast of a recorded
     spell attack at exactly one hostile, targetable creature; None otherwise.
@@ -3505,19 +3544,11 @@ def player_spell_attack_entry(encounter, characters, intent):
     if dice is None:
         return None
     # The record owns all effects of this attack on its target, regardless of name.
-    riders = record.get("onHit") or []
-    if riders:
+    recorded = recorded_hit_effects(record, target)
+    if recorded:
         intent["effects"] = [op for op in effects
                              if op.get("combatantId") != target["combatantId"]
-                             and op.get("owner") != target["name"]]
-        for rider in riders:
-            op = {"op": "add", "applyOn": "hit", "hitTargetId": target["combatantId"],
-                  "effect": deepcopy(rider["effect"])}
-            if target.get("type") in ("player", "npc"):
-                op["owner"] = target["name"]
-            else:
-                op["combatantId"] = target["combatantId"]
-            intent["effects"].append(op)
+                             and op.get("owner") != target["name"]] + recorded
     entry = {
         "name": record["name"],
         "type": record["attack"],

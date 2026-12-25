@@ -5922,7 +5922,7 @@
                             inputDiv.innerHTML = `
                                 <label for="area-${i}-locations" style="font-size: 0.9em;">Area ${i}:</label>
                                 <input type="number" id="area-${i}-locations" class="game-input" 
-                                       min="1" max="50" placeholder="${defaultLocationsInput.value}"
+                                       min="1" max="30" placeholder="${defaultLocationsInput.value}"
                                        style="margin-top: 5px;">
                             `;
                             perAreaInputsDiv.appendChild(inputDiv);
@@ -6090,7 +6090,7 @@
             builderRunning = false;
             if (progressSection) progressSection.style.display = 'none';
             if (resultsSection) resultsSection.style.display = 'block';
-            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\nThe module has been created successfully and is ready to use!`;
+            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\n${data.notOpenYet || ''}`;
             const moduleOutput = document.getElementById('module-output');
             if (moduleOutput) moduleOutput.textContent = output;
             socket.emit('request_module_list');

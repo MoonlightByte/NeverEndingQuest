@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 from types import MappingProxyType
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from core.generators.location_prefixes import location_prefix
+from utils.xp import normalize_authored_cr
 
 
 ASCII_TYPOGRAPHY_REPLACEMENTS = MappingProxyType(
@@ -195,6 +197,73 @@ def normalize_ascii_typography(value: Any) -> Tuple[Any, int]:
         return "".join(normalized)
 
     return visit(value), replacements
+
+
+# How often another drawing of one area is tried, and how far each is searched: together less than one full search.
+_WAYS_TRIES, _WAYS_STATES = 100, 2_000
+
+
+def _without(ways: Mapping[str, Set[str]], gone: Iterable[Tuple[str, str]]) -> Dict[str, Set[str]]:
+    gone = set(gone)
+    return {
+        place: {other for other in others if tuple(sorted((place, other))) not in gone}
+        for place, others in ways.items()
+    }
+
+
+def _is_whole(ways: Mapping[str, Set[str]]) -> bool:
+    """Every place can be reached from every other one."""
+    todo = [next(iter(ways))]
+    reached = set(todo)
+    while todo:
+        new = ways[todo.pop()] - reached
+        reached |= new
+        todo.extend(new)
+    return len(reached) == len(ways)
+
+
+def _too_many_ways(ways: Mapping[str, Set[str]], order: Mapping[str, int]) -> Tuple[Tuple[str, str], ...]:
+    """The fewest ways without which a grid can draw the area; of those the longest jump in the author's order first.
+    () when it can be drawn as it is, or when nothing is found within the limit."""
+    try:
+        compile_grid_embedding(ways)
+        return ()
+    except GraphEmbeddingError:
+        pass
+    spare = [way for way in _local_graph_edges(ways) if _is_whole(_without(ways, [way]))]
+    spare.sort(key=lambda way: (-abs(order[way[0]] - order[way[1]]), way))
+    sets = itertools.chain.from_iterable(
+        itertools.combinations(spare, size) for size in range(1, len(spare) + 1)
+    )
+    for gone in itertools.islice(sets, _WAYS_TRIES):
+        try:
+            compile_grid_embedding(_without(ways, gone), _WAYS_STATES)  # refuses an area that is no longer whole
+            return gone
+        except GraphEmbeddingError:
+            continue
+    return ()
+
+
+def leave_out_undrawable_ways(binding: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, List[str]]]:
+    """(the binding, {area: its ways left out}). A ring of five places, say, has no drawing on a grid (#2577). The map
+    is made before the plot and the rooms, so no quest step and no door can name a way yet. Any other fault stays."""
+    compiled, left_out = copy.deepcopy(binding), {}
+    for area in compiled["areas"]:
+        roles = area["locationRoles"]
+        order = {role["roleKey"]: number for number, role in enumerate(roles)}
+        ways = {role["roleKey"]: set(role["connections"]) for role in roles}
+        if len(order) != len(roles) or not all(
+            other != place and place in ways.get(other, ()) for place, others in ways.items() for other in others
+        ):
+            continue  # a place named twice, or a way that one side does not know: asked for again
+        gone = _too_many_ways(ways, order)
+        if not gone:
+            continue
+        kept = _without(ways, gone)
+        for role in roles:
+            role["connections"] = [other for other in role["connections"] if other in kept[role["roleKey"]]]
+        left_out[area["areaRoleId"]] = ["-".join(way) for way in gone]
+    return compiled, left_out
 
 
 def compile_redundant_binding_mechanics(
@@ -411,13 +480,239 @@ def compile_side_thread_projection(
     thread: Mapping[str, Any], quest_id: str
 ) -> Dict[str, str]:
     """Project one accepted creative thread into exact runtime prose fields."""
-    title = str(thread["title"])
-    description = f"{thread['hook']} Main-story payoff: {thread['mainStoryPayoff']}"
+    title, hook = str(thread["title"]), str(thread["hook"])
+    # The player reads the description in the journal: what the thread is good for in
+    # the main story is told to the DM alone (#2577).
     return {
         "title": title,
-        "description": description,
-        "plotHook": f"[{quest_id}] {title}: {description}",
+        "description": hook,
+        "plotHook": f"[{quest_id}] {title}: {hook} Main-story payoff: {thread['mainStoryPayoff']}",
     }
+
+
+def side_story_count(outline: Mapping[str, Any]) -> int:
+    """The side threads, and the beats that become side quests in the end."""
+    return len(outline["sideThreads"]) + sum(_may_be_left_out(beat) for beat in outline["beats"])
+
+
+def foes_without_a_brief(outline: Mapping[str, Any]) -> List[str]:
+    """The foes of areas that creatureBriefs does not know, each once."""
+    known = {brief["name"].strip().casefold() for brief in outline["creatureBriefs"]}
+    names = [area["foe"]["creature"].strip() for area in outline["areas"]]
+    return list(dict.fromkeys(name for name in names if name.casefold() not in known))
+
+
+def settle_foes(outline: Dict[str, Any], level: int) -> None:
+    """Each area's foe is a creature of creatureBriefs, spelled as there, and stands at a beat of its own area or at
+    none: then the game chooses the place. Never at the entry beat. In place; nothing here loses an outline (#2577)."""
+    for name in foes_without_a_brief(outline):
+        guards = next(area["foe"]["guards"] for area in outline["areas"] if area["foe"]["creature"].strip() == name)
+        outline["creatureBriefs"].append({
+            "name": name, "concept": guards, "storyRole": guards,
+            "targetCR": normalize_authored_cr(max(0.25, level / 4)),  # an easy foe for one hero of this level
+            "requiresSubmergedMovement": False, "requiresUnsupportedSense": False,
+        })
+    known = {brief["name"].strip().casefold(): brief["name"] for brief in outline["creatureBriefs"]}
+    area_of = {beat["id"]: beat["areaRoleId"] for beat in outline["beats"][1:]}
+    ids = [beat["id"] for beat in outline["beats"]]
+    for area in outline["areas"]:
+        foe = area["foe"]
+        foe["creature"] = known[foe["creature"].strip().casefold()]
+        # The areas are written before the beats have their ids: "B2" is then the second beat.
+        number = re.fullmatch(r"B([0-9]{1,3})", foe["beatId"])
+        if foe["beatId"] not in ids and number and 1 <= int(number[1]) <= len(ids):
+            foe["beatId"] = ids[int(number[1]) - 1]
+        if area_of.get(foe["beatId"]) != area["roleId"]:
+            foe["beatId"] = ""
+
+
+def foe_places(outline: Mapping[str, Any], areas: Iterable[Mapping[str, Any]], beat_locations: Mapping[str, str]) -> Dict[str, Dict[str, Any]]:
+    """{locationId: the foe that is met there}, one for each area: where its beat is played, else at a place of the area
+    without a beat, rather where many ways meet. Never where the party begins (#2577)."""
+    entry = beat_locations[outline["beats"][0]["id"]]
+    foe_of = {area["roleId"]: area.get("foe") for area in outline["areas"]}
+    places = {}
+    for area in areas:
+        foe = foe_of.get(area["areaId"])
+        rooms = [room for room in area["locations"] if room["locationId"] != entry]
+        if not foe or not rooms:
+            continue
+        place = beat_locations.get(foe["beatId"])
+        if place not in {room["locationId"] for room in rooms}:
+            place = min(rooms, key=lambda room: (bool(room.get("beatIds")), -len(room["connectivity"])))["locationId"]
+        places[place] = dict(foe)
+    return places
+
+
+def _may_be_left_out(beat: Mapping[str, Any]) -> bool:
+    return bool(beat["optionalTerminal"] and beat["prerequisites"] and not beat["isCrescendo"])
+
+
+def the_end(beats: Iterable[Mapping[str, Any]]) -> str:
+    """The beat that ends the story: the height that none of these beats follows, wherever it is listed, else the last
+    of them. What may be left out was often listed after the height, and a right story was refused (#2577)."""
+    beats = list(beats)
+    leads_on = {before for beat in beats for before in beat["prerequisites"]}
+    heights = [beat for beat in beats if beat["isCrescendo"] and not beat["optionalTerminal"] and beat["id"] not in leads_on]
+    return (heights or beats)[-1]["id"]
+
+
+def loose_ends(beats: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """The beats that lead nowhere, though they are not the end and may not be left out."""
+    beats = list(beats)
+    leads_on = {before for beat in beats for before in beat["prerequisites"]}
+    return {beat["id"] for beat in beats if not beat["optionalTerminal"] and beat["id"] not in leads_on} - {the_end(beats)}
+
+
+def drop_spare_beats(outline: Dict[str, Any], wanted: int) -> List[str]:
+    """A beat that may be left out ends as a side quest. Where the side threads asked for are all there, it is one too
+    many: in 10 of 12 recorded cases it told one of those threads again, and the player would have had the same quest
+    twice (#2577). It stays where its area's foe is met, where its area has no beat that leads to it, and where a
+    beat would lead nowhere without it. What it finds out goes to the beat before it. In place; returns the ids that went."""
+    foes, gone = {area["foe"]["beatId"] for area in outline["areas"]}, []
+    for beat in list(outline["beats"]) if len(outline["sideThreads"]) >= wanted else ():
+        rest = [row for row in outline["beats"] if row is not beat]
+        before = [row for row in rest if row["id"] in beat["prerequisites"] and row["areaRoleId"] == beat["areaRoleId"]]
+        if not _may_be_left_out(beat) or beat["id"] in foes or not before or loose_ends(rest):
+            continue
+        before[-1]["discoveries"] += [found for found in beat["discoveries"] if found not in before[-1]["discoveries"]]
+        for thread in outline["sideThreads"]:
+            if thread["anchorBeatId"] == beat["id"]:
+                thread["anchorBeatId"] = before[-1]["id"]
+        outline["beats"].remove(beat)
+        gone.append(beat["id"])
+    return gone
+
+
+def threads_off_the_last_step(outline: Dict[str, Any]) -> int:
+    """A side thread at the beat that ends the story is found when it is over: it goes to another main beat of the same
+    area, else to the beat before the end (#2577). In place; returns how many went."""
+    main = [beat for beat in outline["beats"] if not _may_be_left_out(beat)]
+    last = next(beat for beat in main if beat["id"] == the_end(main))
+    earlier = [beat for beat in main if beat is not last]
+    choices = [beat["id"] for beat in earlier if beat["areaRoleId"] == last["areaRoleId"]] or [
+        beat["id"] for beat in earlier if beat["id"] in last["prerequisites"]
+    ]
+    anchored = [thread["anchorBeatId"] for thread in outline["sideThreads"]]
+    moved = 0
+    for thread in outline["sideThreads"] if choices else ():
+        if thread["anchorBeatId"] == last["id"]:
+            # The one with the fewest threads, and of those the latest.
+            thread["anchorBeatId"] = min(reversed(choices), key=anchored.count)
+            anchored.append(thread["anchorBeatId"])
+            moved += 1
+    return moved
+
+
+def optional_steps_to_side_quests(
+    plot: Mapping[str, Any],
+    areas: Iterable[Mapping[str, Any]],
+    outline: Mapping[str, Any],
+    beat_to_plot: Mapping[str, str],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """A beat that may be left out ends as a side quest: as a main step it would have to be done before the module is
+    complete (#2577). Done last of all, on the finished plot: the step has its own place by then, its area was told of
+    it, and T100 has written its text for the player. A step that does not fit stays a main step."""
+    plot, areas = copy.deepcopy(plot), copy.deepcopy(list(areas))
+    rooms = {room["locationId"]: room for area in areas for room in area["locations"]}
+    points = plot["plotPoints"]
+    taken = {quest["id"] for point in points for quest in point["sideQuests"]}
+    free = (ident for ident in (f"SQ{number:03d}" for number in range(1, 1000)) if ident not in taken)
+    left_out = {beat_to_plot[beat["id"]]: beat for beat in outline["beats"] if _may_be_left_out(beat)}
+    left_out = {row["id"]: left_out[row["id"]] for row in points if row["id"] in left_out and not row["nextPoints"]}
+    *_, last = [None, *(row for row in points if row["id"] not in left_out)]
+    if last is None or set(last["nextPoints"]) - set(left_out):
+        return plot, areas  # the last step leads on
+    for ident, beat in left_out.items():
+        point = next(row for row in points if row["id"] == ident)
+        before = [row for row in points if ident in row["nextPoints"]]
+        if not before or any(row is not last and row["nextPoints"] == [ident] for row in before):
+            continue  # nothing leads to it, or a main step would lead nowhere
+        # Beside the last step it would be found when the story is over.
+        host = next((row for row in reversed(before) if row is not last),
+                    next((row for row in reversed(points) if last["id"] in row["nextPoints"]), last))
+        for row in before:
+            row["nextPoints"].remove(ident)
+        quest_id = next(free)
+        payoff = " ".join(beat["consequences"]) or beat["purpose"]
+        told = compile_side_thread_projection(
+            {"title": point["title"], "hook": point["description"], "mainStoryPayoff": payoff}, quest_id
+        )
+        host["sideQuests"] += [
+            {
+                "id": quest_id,
+                "title": told["title"],
+                "description": told["description"],
+                "involvedLocations": [point["location"]],
+                "status": "not started",
+                "plotImpact": "",
+            },
+            *point["sideQuests"],
+        ]
+        rooms[point["location"]]["plotHooks"].append(told["plotHook"])
+        points.remove(point)
+    return plot, areas
+
+
+def treasure_of(level: int) -> Tuple[List[int], int]:
+    """(the gold of each purse, the number of healing potions) for one area (#2577).
+
+    Counted in the shipped adventures: 24 gold pieces for each area of level 1 to 2
+    and 39 for each of level 3 to 5, coins and goods together; with the potions that
+    each hero is given, about two potions for each area in the first and one in the second."""
+    gold = 20 + 5 * max(1, level)
+    small = 5 * round(gold * 0.4 / 5)
+    return [small, gold - small], 2 if level <= 2 else 1
+
+
+def _is_foe(being: Mapping[str, Any], default: str) -> bool:
+    return str(being.get("disposition") or default).casefold() == "hostile"
+
+
+def place_treasure(
+    areas: List[Dict[str, Any]], entry_location_id: str
+) -> List[Dict[str, Any]]:
+    """Give each area its coins and potions as loot lines, in the words of the shipped
+    adventures. Coins lie where a foe is, with or without a friend beside it (a guarded
+    prisoner), else where nobody lives; what lies among friendly people alone is theirs. Potions lie where nobody is, else with a foe or a friend, and
+    rather in the first places than in the last; coins the other way round.
+    An area without such a place leaves its coins to the others. Never where the party
+    begins. Only typed facts choose; nothing here can fail a build."""
+    placed = copy.deepcopy(areas)
+    rooms = []
+    for number, area in enumerate(placed):
+        for room in area["locations"]:
+            if room["locationId"] == entry_location_id:
+                continue
+            foe = any(_is_foe(being, "hostile") for being in room["monsters"]) or any(
+                _is_foe(being, "indifferent") for being in room["npcs"]
+            )
+            friend = any(not _is_foe(being, "indifferent") for being in room["npcs"])
+            rooms.append((number, room, foe, friend))
+    given: Dict[str, int] = {}
+
+    def put(area_number: int, line: str, choices: List[Tuple[int, Dict[str, Any], int]]) -> None:
+        """``choices``: (area, room, how well it fits; lowest first), the best place first among equals."""
+        if not choices:
+            return
+        _, room, _ = min(
+            choices,
+            key=lambda choice: (
+                choice[0] != area_number, given.get(choice[1]["locationId"], 0), choice[2],
+            ),
+        )
+        given[room["locationId"]] = given.get(room["locationId"], 0) + 1
+        room["lootTable"].append(line)
+
+    for number, area in enumerate(placed):
+        purses, potions = treasure_of(area["recommendedLevel"])
+        for gold in reversed(purses):  # the larger one first: it goes to the better place
+            put(number, f"Purse with {gold} gold pieces",
+                [(at, room, 0 if foe else 1) for at, room, foe, friend in reversed(rooms) if foe or not friend])
+        for _ in range(potions):
+            put(number, "Potion of Healing (restores 2d4 + 2 hit points)",
+                [(at, room, 1 if foe else 2 if friend else 0) for at, room, foe, friend in rooms])
+    return placed
 
 
 def project_side_threads_to_locations(
