@@ -194,11 +194,37 @@ def normalize_damage_traits(kinds):
     return list(dict.fromkeys(kinds))
 
 
+def engine_stats(stat):
+    """The rules engine's stats that a modifier on a d20 roll reaches, or () for any other stat.
+
+    The one table of what a record may name and what the engine is given: a die is accepted
+    where this names a stat (attack rolls aside, whose dice combat code rolls), and
+    core/nql/genesis.py hands the engine the same stats. One ability's checks are its bare
+    check and its skills; Initiative is a Dexterity check (SRD 5.2.1)."""
+    from core.nql import srd_stats
+
+    stat = canonical_stat(stat) or ""
+    if stat == "savingThrows":
+        return ("bonus:saves",)
+    if stat == "abilityChecks":
+        return ("bonus:checks",)
+    if stat == "initiative":
+        return ("initiative",)
+    head, _, name = stat.partition(".")
+    if head == "savingThrow":
+        return ("save:" + name,)
+    if head == "abilityCheck" and name.startswith("skill."):
+        return ("skill:" + name[len("skill."):],)
+    if head == "abilityCheck":
+        return (("check:" + name,) + tuple("skill:" + skill for skill, ability in srd_stats.SKILLS.items()
+                                           if ability == name)
+                + (("initiative",) if name == "dexterity" else ()))
+    return ()
+
+
 def _die_stat(stat):
-    """The stats an added die may name (#889): attack rolls and saves (Bless),
-    every ability check, or one skill's checks (Guidance)."""
-    return (stat in ("attackRolls", "savingThrows", "abilityChecks")
-            or stat.startswith(("savingThrow.", "abilityCheck.")))
+    """The stats an added die may name (#889): attack rolls, or a roll the engine adds it to."""
+    return stat == "attackRolls" or bool(engine_stats(stat))
 
 
 def _normalize_set(stat, rule, value, die, at_least=None):
