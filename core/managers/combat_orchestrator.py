@@ -1933,6 +1933,35 @@ def _validate_bonus_actions(batch, encounter, characters):
         _raise_bonus_problem(sheet, bonus, intent.get("actorId"), problem, controller, owner)
 
 
+def _score_own_rows(batch, encounter, characters):
+    """What a companion or a foe attacks with, by spell or by weapon, is
+    scored by code when the plan states no outcome (score_own_row)."""
+    from core.combat.listed_casts import score_own_row
+
+    for intent in (batch or {}).get("intents", []) or []:
+        if isinstance(intent, dict):
+            score_own_row(encounter, characters, intent)
+
+
+def _settle_casts(batch, encounter, characters, pending):
+    """A cast is one the caster's own sheet carries, and a levelled one is
+    paid (core/combat/listed_casts.py), before any roll is asked for."""
+    from core.combat.listed_casts import settle_cast, settle_row_spell
+
+    exchanges = live_exchanges(pending)
+    asked = exchanges[-2].get("requestedSlotLevel") if len(exchanges) >= 2 and isinstance(exchanges[-2], dict) else None
+    for intent in (batch or {}).get("intents", []) or []:
+        if not isinstance(intent, dict):
+            continue
+        human = _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))
+        problem = settle_cast(encounter, characters, intent, human,
+                              asked if human and type(asked) is int else None)
+        if problem is None and not human:
+            problem = settle_row_spell(encounter, characters, intent)
+        if problem is not None:
+            raise CombatIntentError(problem[0], intent.get("actorId"), problem[1])
+
+
 def _refuse_unrolled_hit_spell(batch, encounter, characters):
     """A spell cast right after a hit (Divine Smite) needs the hit code scores.
     On an attack code does not roll it is refused as a bonusAction this actor
@@ -5063,6 +5092,9 @@ def execute_agentic_turn(
     asked_dc_corrected = set()
     damage_asked = False
     outcome_asked = False
+    # Whose cast went back because the sheet does not carry it: once per actor.
+    casts_returned = set()
+    hero_cast_returned = False
     # The player's casts sent back once for a spell attack without its d20.
     spell_rolls_corrected = set()
     unresolved_weapons = {x["weaponRowRequiredFor"] for x in live_exchanges(pending)
@@ -5224,6 +5256,16 @@ def execute_agentic_turn(
             # or resolution.
             _pause_for_refused_resource(encounter_path, pending, player_resource_refusal,
                                         immutable_voice_intents)
+        if hero_cast_returned and not any(
+            isinstance(intent, dict)
+            and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))
+            and (intent.get("action") == "cast" or (isinstance(intent.get("requiresPlayerInput"), dict)
+                                                    and intent["requiresPlayerInput"].get("kind") == "choice"))
+            for intent in ((batch.get("intents") if isinstance(batch, dict) else None) or [])
+        ):
+            # The player's spell is not on the sheet and the re-rule chose
+            # another act for them: code asks, as above.
+            _pause_for_refused_resource(encounter_path, pending, [], immutable_voice_intents)
 
         weapon_rolls = {}
         try:
@@ -5311,6 +5353,7 @@ def execute_agentic_turn(
             # A native takeover can persist the other actors' intents now.
             # Replace all provider roll claims before either path can use them.
             _attach_answered_rolls(batch, encounter, pending, accepted_faces)
+            _score_own_rows(batch, encounter, characters)
             _bind_weapon_rows(batch, encounter, characters, unresolved_weapons,
                               refused_weapon_humans)
             # Item 10 (r2): the answered save keeps the DC it was asked at.
@@ -5320,6 +5363,7 @@ def execute_agentic_turn(
             _validate_bonus_actions(batch, encounter, characters)
             # R3 (F3): a second weapon's swing is the Off-hand Attack, not attacks 2.
             _validate_attack_count(batch, encounter, characters)
+            _settle_casts(batch, encounter, characters, pending)
             write_options = {}
             if bound:
                 request, answer = live_exchanges(pending)[-2:]
@@ -5655,6 +5699,16 @@ def execute_agentic_turn(
                 damage_asked = True
             elif asked_issue == "1781":
                 outcome_asked = True
+            cast_refused = exc.feedback.get("castRefused") if isinstance(getattr(exc, "feedback", None), dict) else None
+            cast_again = bool(cast_refused) and exc.actor_id in casts_returned
+            if cast_refused:
+                casts_returned.add(exc.actor_id)
+                if cast_refused == "notListed" and _is_human_controlled(
+                        encounter, combatant_by_id(encounter, exc.actor_id)):
+                    if cast_again:
+                        # Nothing is staged and the turn is kept: the player chooses again.
+                        _pause_for_refused_resource(encounter_path, pending, [], immutable_voice_intents)
+                    hero_cast_returned = True
             correction = _intent_correction(exc, batch=batch)
             failure_class = _resolution_failure_class(exc)
             rules_drift = (
@@ -5695,7 +5749,7 @@ def execute_agentic_turn(
             # #146 (D-146-3 A): past the bound a refused automatic actor Defends
             # and the fight moves. A refusal of a reused batch is already past it.
             past_bound = not asked_again and (
-                repeated or reused_batch is not None
+                repeated or reused_batch is not None or cast_again
                 or refused_replies >= max(2, int(max_intent_attempts or 3))
             )
             hold = _actors_to_hold(exc, encounter, pending, held_actors) if past_bound else []
