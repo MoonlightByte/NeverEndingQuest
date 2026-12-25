@@ -924,7 +924,7 @@ def levelup_offer_note(party: Any, turn_marker: Any, *, quiet: bool) -> str:
                      seenTurn=turn_marker, longRest=False)
         checks_state.set_levelup_offer(offer)
     name = str(player.get("name"))
-    LAST_LEVELUP_OFFER = {"name": name, "characterId": cid, "targetLevel": target}
+    LAST_LEVELUP_OFFER = {"name": name, "characterId": cid, "targetLevel": target, "turn": turn_marker}
     return (f"\nADVANCEMENT (the rules engine, this turn): {name} (id {cid}) has grown enough to advance to level "
             f"{target}. In this reply, after you answer the player's input, bring it into the story. Narrate, in this "
             f"scene's own terms, that {name} has grown through what they have lived through: let it show in something "
@@ -935,6 +935,33 @@ def levelup_offer_note(party: Any, turn_marker: Any, *, quiet: bool) -> str:
             "and then answer plainly in the story's voice. That question is the offer to advance, and the player "
             "saying yes to it in any words is accepting it. Do not send levelUp in this reply; send it when the "
             "player accepts in a later turn. If the player declines, do not press.")
+
+
+def levelup_offer_seen() -> None:
+    """The reply's own words were shown before a move: its offer stays counted."""
+    if LAST_LEVELUP_OFFER:
+        LAST_LEVELUP_OFFER["shown"] = True
+
+
+def return_levelup_offer() -> None:
+    """#2577: this turn's offer never reached the player, so it is not counted
+    and is due again on the next quiet turn. Called where the engine itself
+    knows it: the reply's words gave way to the travel text or to a fight's
+    opening, or they end in a request for the player's dice."""
+    from utils.state_transaction import TransactionError
+
+    issued = LAST_LEVELUP_OFFER
+    if not issued or issued.get("shown"):
+        return
+    try:
+        offer = checks_state.levelup_offer()
+        if (offer is None or offer.get("seen") or offer.get("lastTurn") != issued["turn"]
+                or any(offer.get(key) != issued[key] for key in ("characterId", "targetLevel"))):
+            return  # another turn's or another save's offer, or taken back already
+        checks_state.set_levelup_offer(dict(offer, issues=max(0, int(offer.get("issues") or 0) - 1),
+                                            seen=LEVELUP_REASK_TURNS))
+    except (OSError, ValueError, TransactionError) as exc:
+        warning(f"LEVEL-UP: the unseen offer stays counted ({exc})", category="level_up")
 
 
 def _levelup_offer_validation() -> str:

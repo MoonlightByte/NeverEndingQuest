@@ -7185,6 +7185,8 @@ def process_action(
                     spend_standing_checks()
                 except (OSError, ValueError) as exc:
                     warning(f"SURPRISE: standing Stealth record not spent ({exc})", category="combat_processing")
+                from core.managers.checks_runtime import return_levelup_offer
+                return_levelup_offer()
 
                 # The builder persists an inactive typed candidate. Combat
                 # setup writes the complete history marker and conditionally
@@ -8043,7 +8045,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         # C2a: the DM names the check; the engine scores it. The player's own
         # dice come from their answer on a later turn (#1118 item 4); companions
         # and engine-rolled checks resolve now. Results reach the next DM Note.
-        from core.managers.checks_runtime import stage_roll_check
+        from core.managers.checks_runtime import return_levelup_offer, stage_roll_check
 
         try:
             index = action_context.get("current_index") if isinstance(action_context, dict) else None
@@ -8064,6 +8066,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             return create_return(status="error", response_data={"error_message": "The check could not be staged safely."})
         if outcome.get("error"):
             return create_return(status="error", response_data={"error_message": outcome["error"]})
+        if outcome.get("pending"):
+            return_levelup_offer()
         return create_return()
 
     elif action_type == "resolvePuzzle":
