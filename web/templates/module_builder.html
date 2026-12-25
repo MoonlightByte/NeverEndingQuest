@@ -774,7 +774,7 @@
             resultsSection.style.display = 'block';
             
             // Display module info
-            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\nThe module has been created successfully and is ready to use!`;
+            const output = `Module Name: ${data.module_name}\n\n${data.message}\n\n${data.notOpenYet || ''}`;
             document.getElementById('module-output').textContent = output;
             
             // Refresh module list

@@ -1419,6 +1419,16 @@ def _record_build_failure(record, live_history):
         )
 
 
+def _record_build_waiting(record, live_history):
+    """A finished adventure whose content check gave no answer: the player reads that its way is
+    not open yet, and the history keeps the line. The build stays open there until a start of the
+    game has joined the adventure or refused it (close_open_build_notes)."""
+    if not getattr(record, "retried", False):
+        show_player_notice(record.line, message_id=record.message_id)
+    _record_build_failure(record, live_history)
+    _remove_build_record(record.build_id, "not open yet")
+
+
 def _pump_transfers():
     """The typed control transfers a pump step lets through (as the
     welcome's service does)."""
@@ -1666,6 +1676,9 @@ def _start_next_due(live_history):
         if record.kind == "failure":
             _record_build_failure(record, live_history)
             continue
+        if record.kind == "waiting":
+            _record_build_waiting(record, live_history)
+            continue
         jobs.put_back_due(records)
         try:
             return _start_announcement(record, live_history)
@@ -1755,6 +1768,14 @@ def _live_module_for_build(build_id):
         return None
 
 
+def _adventure_joined(module_name):
+    """Whether the world registry has joined this installed adventure; yes when it cannot be read."""
+    from core.generators.module_stitcher import ModuleStitcher
+
+    registry = safe_read_json(os.path.join("modules", "world_registry.json"), quiet=True)
+    return not isinstance(registry, dict) or ModuleStitcher.is_joined_registry_module(registry, module_name)
+
+
 def close_open_build_notes(live_history):
     """Loop top, once nothing is building, due or announcing: a preparing note
     whose build was never announced, recorded as failed, or closed gets one
@@ -1762,7 +1783,9 @@ def close_open_build_notes(live_history):
     hm.build_marker (#2052): the typed field, or the id prefix on a note saved
     before it; a dropped note never ends a build. Open ids come from
     hm.open_build_ids. By the stamp (#2052 J3c): a live module carrying the
-    build's id gets the ready note; otherwise the not-finished note."""
+    build's id gets the ready note once it is joined; otherwise the
+    not-finished note. While its content check has not passed, the build stays
+    open and the history says once that the way is not open yet."""
     from utils import build_job as jobs
     from utils.capture.live_provider_call import get_live_turn_scope
 
@@ -1780,7 +1803,26 @@ def close_open_build_notes(live_history):
     closed = 0
     for build_id in hm.open_build_ids(live_history):
         module_name = _live_module_for_build(build_id)
-        if module_name:
+        waited = any(hm.build_marker(message) == (build_id, "waiting") for message in live_history)
+        if module_name and module_name not in _refused_adventures and not _adventure_joined(module_name):
+            if waited:
+                continue
+            from utils.module_title import not_open_yet_line
+
+            live_history.append({
+                "role": "system",
+                "content": not_open_yet_line(module_name),
+                "message_id": "module-build-waiting-%s" % build_id,
+                hm.MARKER_FIELD: hm.MODULE_BUILD,
+            })
+            closed += 1
+            continue
+        if module_name and module_name not in _refused_adventures:
+            if waited:
+                # The player was told that its way was not open yet.
+                _queue_library_notice(_module_joined_line({"module": module_name}))
+                if _welcome_lifecycle is None:
+                    _flush_library_notices()
             content = BUILD_READY_NOTE % module_name
             message_id = "module-build-ready-%s" % build_id
         else:
@@ -7538,6 +7580,16 @@ def _module_join_refusal_line(refusal):
     )
 
 
+# Installed adventures whose files or content this start's check refused.
+_refused_adventures = set()
+
+
+def _note_refused_adventures(refusals):
+    """For close_open_build_notes: which adventures this start's check refused."""
+    _refused_adventures.clear()
+    _refused_adventures.update(row["module"] for row in refusals if row.get("cause") == "check_refused")
+
+
 def _show_module_refusals(refusals, playing=""):
     """Remember delivered check notices per installed adventure in this game root.
     A check without a verdict only keeps the way in shut: no line for the one being played."""
@@ -7579,10 +7631,9 @@ def _module_not_joined_line(refusal):
             % _module_label(refusal.get("module"))
         )
     if cause == "check_unavailable":
-        return (
-            "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start."
-            % _module_display_title(refusal.get("module"))
-        )
+        from utils.module_title import not_open_yet_line
+
+        return not_open_yet_line(refusal.get("module"))
     if cause == "unproven":
         # Publication was indeterminate (issue #608): the files could not be
         # verified, and neither "nothing was changed" nor a retry is proven,
@@ -13206,6 +13257,7 @@ def _main_game_loop(startup_authority, turn_authority):
                 _queue_library_notice(_module_joined_line(imported))
             for refusal in refresh_result.get("import_required", []):
                 show_player_notice(_module_join_refusal_line(refusal))
+            _note_refused_adventures(refresh_result.get("not_joined", []))
             _show_module_refusals(refresh_result.get("not_joined", []),
                                   str(party_tracker_data.get("module") or "").replace(" ", "_"))
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):

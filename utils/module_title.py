@@ -33,3 +33,15 @@ def module_display_title(module_id, modules_root="modules"):
         except Exception:
             declared = ""
     return declared or fallback
+
+
+def not_open_yet_line(module_id):
+    """The player's line for an installed adventure whose content check has not passed yet:
+    the start of the game asks for it and joins the adventure then."""
+    return "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start." % module_display_title(module_id)
+
+
+def finished_line(module_id):
+    """The player's line for an adventure made outside a game: a game looks for new ones when it starts,
+    and a Load starts it again."""
+    return "%s is finished. It opens the next time you start or load the game." % module_display_title(module_id)

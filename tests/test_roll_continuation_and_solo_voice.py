@@ -10227,6 +10227,292 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
 
 
 @pytest.fixture
+def forge_makers(tmp_path, monkeypatch):
+    """A creator whose adventure is always the three smithies, with the real publication. ``.check``: what T033 brings,
+    below the game's own tries ("gone", "cut" or its text); ``.asked``: how often it was sent; ``.make(name, checked)``."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    from core.ai import api_client
+    from core.generators import module_builder, module_declaration, module_stitcher
+    from core.generators.module_generator import CreatorCasting
+    from utils import build_inputs
+    from utils.capture import multi_model_capture
+
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")  # the real sender is used; what this stand-in answers is no record
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(Path(__file__).resolve().parents[1] / "schemas", tmp_path / "schemas")
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "modules/world_registry.json").write_text(json.dumps(dict(modules={}, areas={})))
+    makers = SimpleNamespace(check="gone", asked=0, folder=tmp_path / "modules")
+
+    def build(self, *_):
+        Path(self.config.output_directory).rmdir()
+        _forge_files(Path(self.config.output_directory))
+        self.party_start_source, self.module_data = "entry", dict(moduleName=self.config.module_name, mainPlot={})
+
+    def line(messages, model, **_):
+        assert "content safety reviewer" in messages[0]["content"]
+        makers.asked += 1
+        if makers.check in ("gone", "cut"):
+            why = (openai.APIConnectionError(request=httpx.Request("POST", "http://nobody")) if makers.check == "gone"
+                   else api_client.TryWallReached(180))
+            raise api_client.ProviderCallError("openai", model, original_error=why)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=makers.check))])
+
+    def make(name="Three Forges", checked=True, **more):
+        details = {}
+        done, final = module_builder.ai_driven_module_creation(
+            dict(narrative="Cold smithies.", module_name=name, num_areas=2, locations_per_area=3, level_range=dict(min=1, max=2), adventure_type="mixed", plot_themes="fire"),
+            policy="toolkit", result_details=details, **more,
+            **(dict(prepare_candidate=module_stitcher.ModuleStitcher().build_publication_registry_bytes) if checked else {}))
+        assert done
+        return final, details
+
+    def start():
+        """The start of the game looks for adventures that are not joined yet: (joined, {the others: why})."""
+        stitcher = module_stitcher.ModuleStitcher()
+        joined = stitcher.scan_and_integrate_new_modules()
+        return joined, {row["module"]: row["cause"] for row in stitcher.not_joined}
+
+    makers.make, makers.start = make, start
+    monkeypatch.setattr(module_builder, "parse_narrative_to_module_params", lambda *a, **k: dict(
+        module_name="Three_Forges", num_areas=2, locations_per_area=3, level_range=dict(min=1, max=2), adventure_type="mixed", plot_themes="fire"))
+    makers.joined = lambda name: module_stitcher.ModuleStitcher.is_joined_registry_module(_forge_read(makers.folder, "world_registry.json"), name)
+    monkeypatch.setattr(module_builder.ModuleBuilder, "build_module", build)
+    monkeypatch.setattr(module_builder.ModuleBuilder, "_build_story_first_module", build)
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: False)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    monkeypatch.setattr(CreatorCasting, "choose", lambda self, *a, **k: None)
+    monkeypatch.setattr(module_declaration, "type_routes", lambda *a, **k: None)
+    monkeypatch.setattr(module_declaration, "type_joining_module", lambda *a, **k: None)
+    monkeypatch.setattr(module_declaration, "side_by_side", lambda task, name, jobs, **_: [None for _ in jobs])
+    monkeypatch.setattr(api_client, "create_completion", line)
+    monkeypatch.setattr(multi_model_capture, "_route_p_wait", lambda *_: None)
+    return makers
+
+
+_NOT_YET = "The way to %s isn\u2019t open yet. We\u2019ll try again next time you start."
+
+
+@pytest.mark.parametrize("story_first", [False, True])
+@pytest.mark.parametrize("check, tries", [("gone", 3), ("cut", 1), ("I cannot say.", 1)])
+def test_a_check_without_an_answer_keeps_the_adventure_and_its_way_shut(forge_makers, monkeypatch, check, tries, story_first):
+    from core.ai.atlas_builder import format_installed_module_references
+    from utils import build_inputs
+
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: story_first)
+    forge_makers.check = check
+    name, details = forge_makers.make()
+    assert forge_makers.asked == tries and details["notOpenYet"] == _NOT_YET % "Three Forges"
+    assert _forge_read(forge_makers.folder / name, "module_declaration.json") and _forge_read(forge_makers.folder / name, "module_plot.json")["plotPoints"]
+    # Nothing offers it before the next start has asked.
+    assert not forge_makers.joined(name) and name not in format_installed_module_references("Elsewhere")
+    assert forge_makers.start() == ([], {name: "check_unavailable"}) and not forge_makers.joined(name)
+    forge_makers.check = '{"safe": false, "reason": "No."}'
+    assert forge_makers.start() == ([], {name: "check_refused"}) and not forge_makers.joined(name)
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    assert forge_makers.start() == ([name], {}) and forge_makers.joined(name) and name in format_installed_module_references("Elsewhere")
+
+
+def test_an_answered_check_decides_as_before(forge_makers):
+    from core.generators.module_builder import ModuleCreationFailedError
+
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    name, details = forge_makers.make()
+    assert forge_makers.joined(name) and "notOpenYet" not in details and forge_makers.asked == 1
+    forge_makers.check = '{"safe": false, "reason": "No."}'
+    with pytest.raises(ModuleCreationFailedError):
+        forge_makers.make("Dark Forges")
+    assert not (forge_makers.folder / "Dark_Forges").exists()
+
+
+def test_the_same_wish_again_leaves_the_waiting_adventure_as_it_is(forge_makers):
+    first, _ = forge_makers.make()
+    before = {path: path.read_bytes() for path in (forge_makers.folder / first).rglob("*") if path.is_file()}
+    second, _ = forge_makers.make()
+    assert (first, second) == ("Three_Forges", "Three_Forges_v2") and len(before) > 5
+    assert before == {path: path.read_bytes() for path in (forge_makers.folder / first).rglob("*") if path.is_file()}
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    third, _ = forge_makers.make()
+    assert third == "Three_Forges_v3" and forge_makers.joined(third) and not forge_makers.joined(first)
+    assert forge_makers.start() == ([first, second], {})
+    assert [path.name for path in before if not path.exists()] == [".check-pending"]
+    assert all(path.read_bytes() == text for path, text in before.items() if path.exists())
+
+
+@pytest.fixture
+def forge_wish(forge_makers, monkeypatch):
+    """wish(): a new adventure wished for in play; (its id, the history the storyteller reads, what the player was shown)."""
+    import main
+    from core.ai import action_handler, history_markers
+    from utils import build_job
+    from web import shared_state
+
+    shown, history = [], [dict(role="user", content="We look for the smithies.")]
+    monkeypatch.setattr(shared_state, "has_player_output_sink", lambda: True)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda message: shown.append((message["type"], message["content"])) or True)
+    monkeypatch.setattr(main, "_strictly_persist_conversation_history", lambda history: None)
+    monkeypatch.setattr(main, "_welcome_lifecycle", None)
+    monkeypatch.setattr(main, "_pending_library_notices", [])
+    monkeypatch.setattr(main, "_refused_adventures", set())
+    monkeypatch.setattr(main, "_start_announcement", lambda record, live: shown.append(("announced", record.module_name)))
+
+    forge_makers.check = "cut"
+    def wish():
+        answer = action_handler.process_action(
+            dict(action="createNewModule", parameters=dict(narrative="Three cold smithies wait for somebody who lights them again.")), {}, {}, history)
+        assert answer["status"] == "build_started", answer
+        history.append({"role": "user", "content": main.BUILD_PREPARING_NOTE, "message_id": "module-build-preparing-" + answer["build_id"],
+                        history_markers.MARKER_FIELD: history_markers.MODULE_BUILD})
+        assert build_job.wait_for_job(120)
+        main.service_build_due(history)
+        main.close_open_build_notes(history)
+        return answer["build_id"], history, shown
+
+    build_job.drop_due()
+    yield wish
+    build_job.drop_due()
+
+
+def _build_notes(history, build):
+    from core.ai import history_markers
+
+    return [note[1] for note in map(history_markers.build_marker, history) if note and note[0] == build]
+
+
+def test_an_adventure_wished_for_in_play_waits_for_its_check_and_is_told_open_later(forge_makers, forge_wish):
+    import main
+    from utils import build_record
+
+    build, history, shown = forge_wish()
+    # The player reads the one line; nobody is told that the place can be reached.
+    assert shown == [("system", _NOT_YET % "Three Forges")] and history[-1]["content"] == _NOT_YET % "Three Forges"
+    assert _build_notes(history, build) == ["started", "waiting"] and build_record.read_record() is None
+    main.close_open_build_notes(history)
+    assert forge_makers.start() == ([], {"Three_Forges": "check_unavailable"})
+    main.close_open_build_notes(history)
+    assert len(history) == 3 and len(shown) == 1
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    forge_makers.start()
+    main.close_open_build_notes(history)
+    main.close_open_build_notes(history)
+    assert history[-1]["content"] == main.BUILD_READY_NOTE % "Three_Forges" and _build_notes(history, build) == ["started", "waiting", "ready"]
+    assert shown[1:] == [("system", main._module_joined_line(dict(module="Three_Forges")))]
+
+
+def test_an_adventure_the_later_check_refuses_is_never_told_open(forge_makers, forge_wish):
+    import main
+
+    build, history, shown = forge_wish()
+    forge_makers.check = '{"safe": false, "reason": "No."}'
+    _, others = forge_makers.start()
+    refusals = [dict(module=module, cause=cause) for module, cause in others.items()]
+    main._note_refused_adventures(refusals)
+    main._show_module_refusals(refusals)
+    main.close_open_build_notes(history)
+    assert history[-1]["content"] == main.BUILD_NOT_FINISHED_NOTE and _build_notes(history, build)[-1] == "not_finished"
+    assert len(shown) == 2 and "did not pass the checks" in shown[1][1]
+
+
+def test_a_checked_adventure_wished_for_in_play_is_announced_as_before(forge_makers, forge_wish):
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    _, history, shown = forge_wish()
+    assert ("announced", "Three_Forges") in shown and not [kind for kind, _ in shown if kind == "system"]
+
+
+def test_an_older_game_loaded_while_the_adventure_waits_does_not_call_it_ready(forge_makers, forge_wish):
+    import main
+
+    build, history, shown = forge_wish()
+    loaded = history[:2]  # saved while it was being made
+    main.close_open_build_notes(loaded)
+    main.close_open_build_notes(loaded)
+    assert _build_notes(loaded, build) == ["started", "waiting"] and loaded[-1]["content"] == _NOT_YET % "Three Forges"
+
+
+def _offered_to_a_new_hero():
+    from utils import startup_wizard
+
+    return sorted(row["name"] for row in startup_wizard.scan_available_modules())
+
+
+@pytest.mark.parametrize("answer", ["cut", '{"safe": false, "reason": "No."}'])
+def test_a_new_hero_is_offered_an_adventure_made_in_play_once_it_is_joined(forge_makers, forge_wish, monkeypatch, answer):
+    from utils import reset_campaign
+
+    monkeypatch.setattr(reset_campaign, "create_backup", lambda: "none")  # named by the second; two resets here take less
+    forge_wish()
+    by_toolkit, _ = forge_makers.make("Other Forges", checked=False)
+    by_hand = forge_makers.folder / "Hand_Forges"
+    own = dict(R001="H001", K001="J001", A01="C01", A02="C02", A03="C03", B01="D01")
+    _forge_files(by_hand, own)
+    for path in sorted((by_hand / "areas").iterdir()):
+        path.rename(path.with_name(own[path.name[:4]] + path.name[4:]))
+    others = [by_hand.name, by_toolkit]
+    assert _offered_to_a_new_hero() == others
+    forge_makers.check = answer
+    forge_makers.start()
+    assert not forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == others
+    reset_campaign.perform_reset_logic()
+    assert _offered_to_a_new_hero() == others  # a reset is no answer
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    forge_makers.start()
+    assert forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == others + ["Three_Forges"]
+    reset_campaign.perform_reset_logic()
+    assert not (forge_makers.folder / "world_registry.json").exists()  # what was joined is forgotten
+    assert _offered_to_a_new_hero() == others + ["Three_Forges"]
+
+
+def test_a_later_start_offers_an_adventure_whose_mark_could_not_be_taken(forge_makers, forge_wish, monkeypatch):
+    forge_wish()
+    forge_makers.check = '{"safe": true, "reason": ""}'
+    unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path.name == ".check-pending":
+            raise PermissionError(13, "held open")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", held)
+        assert forge_makers.start() == (["Three_Forges"], {})
+    assert forge_makers.joined("Three_Forges") and _offered_to_a_new_hero() == []
+    assert forge_makers.start() == ([], {})
+    assert _offered_to_a_new_hero() == ["Three_Forges"]
+
+
+def test_the_toolkit_and_the_headless_build_say_when_the_adventure_opens(forge_makers, monkeypatch, capsys):
+    """Both make an adventure without the check; the start of the game asks for it."""
+    import json
+    import sys
+
+    import run_headless
+    from web import map_art, web_interface
+
+    said, finished = [], "%s is finished. It opens the next time you start or load the game."
+    monkeypatch.setattr(web_interface.socketio, "emit", lambda name, body, **_: said.append((name, body)))
+    monkeypatch.setattr(map_art, "generate_module_art", lambda *a, **k: "")
+    wish = dict(narrative="Cold smithies.", module_name="Three Forges", num_areas=2, locations_per_area=3)
+    web_interface.simulate_build_process(wish)
+    assert said[-1][0] == "module_complete" and said[-1][1]["notOpenYet"] == finished % "Three Forges"
+    assert not [body for _, body in said if "published successfully" in str(body.get("message"))]
+    monkeypatch.setattr("core.headless.bootstrap.ensure_config", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", ["run_headless.py", "build-module", "--name", "Other Forges", "--narrative", "Cold smithies.", "--areas", "2", "--locations-per-area", "3"])
+    capsys.readouterr()
+    assert run_headless.main() == 0
+    last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (last["type"], last["notOpenYet"]) == ("build_complete", finished % "Other Forges") and forge_makers.asked == 0
+    for page in ("module_toolkit.html", "module_builder.html"):
+        text = (Path(__file__).parents[1] / "web/templates" / page).read_text(encoding="utf-8")
+        assert "data.notOpenYet" in text and "ready to use!" not in text
+
+
+@pytest.fixture
 def salt_road(tmp_path, monkeypatch):
     """A made-up party; hand it the levels of its heroes, none for no game."""
     import json

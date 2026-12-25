@@ -70,11 +70,13 @@ CHECK_CONTINUATION = "check_continuation"
 # game's, never as player speech; build_marker reads its build and state.
 MODULE_BUILD = "module_build"
 # #2052: a build note's message_id prefix and the state it records. ready,
-# failed, closed and not_finished end a build; started and dropped do not (a
-# dropped note says a second build was refused while this one is still open).
+# failed, closed and not_finished end a build; started, dropped and waiting do
+# not (a dropped note says a second build was refused while this one is still
+# open; a waiting one that the finished adventure's content check has not passed yet).
 BUILD_NOTE_IDS = (
     ("module-build-preparing-", "started"),
     ("module-build-dropped-", "dropped"),
+    ("module-build-waiting-", "waiting"),
     ("module-followup-", "ready"),
     ("module-build-ready-", "ready"),
     ("module-build-failure-", "failed"),

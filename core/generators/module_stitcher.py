@@ -427,6 +427,12 @@ class _ModuleCheckCouldNotRun(_ModuleFilesRefused):
     """
 
 
+# In the folder of an adventure made in play whose content check gave no answer: a new hero is not
+# offered it (startup_wizard) until a start of the game has joined it, which takes the file away.
+# A reset leaves it alone: it forgets the registry, and with it what was joined before.
+CHECK_PENDING = ".check-pending"
+
+
 class _ModuleCheckUnavailable(ValueError):
     """The safety check produced no verdict while building registry bytes."""
 
@@ -4644,6 +4650,19 @@ Respond with JSON:
                 )
             finally:
                 _SCAN_CHECK.reset(scan)
+                self._offer_joined_modules()
+
+    def _offer_joined_modules(self) -> None:
+        """Take the mark of a check without an answer from every joined adventure, also from one
+        that an earlier start joined and could not take it from."""
+        registry, _reason = self._read_registry_snapshot()
+        for mark in sorted(Path(self.modules_dir).glob("*/" + CHECK_PENDING)):
+            if registry and self.is_joined_registry_module(registry, mark.parent.name):
+                try:
+                    mark.unlink()
+                except OSError as exc:
+                    warning(f"Module {mark.parent.name} is joined, but a new hero is not offered it: {exc}",
+                            category="module_integration")
 
     def _note_lifecycle_blocked(self, reason) -> None:
         """List the modules a lifecycle-blocked scan left waiting.
