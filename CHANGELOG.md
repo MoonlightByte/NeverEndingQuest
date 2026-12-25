@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.55] - 2026-12-25
+
+### Added
+- Companions in a fight know their own spells and slots, so they no longer deny a spell that they have ready (#2577).
+
+### Fixed
+- Guidance, Bless, Pass without Trace and other effects that help a check now count on every kind of roll they are made for. The check line names a flat number with its source. Until now a Guidance cast for a Strength check, for example, was never rolled (#2577).
+- In a fight, a hero, companion or enemy casts only spells that are on their own sheet, a levelled spell always costs its slot, and a spell that lasts is never paid twice. A companion's spell attack that was declared without a result is now rolled instead of hitting nobody (#2577).
+- An adventure that you had made is no longer thrown away when its last content check gives no answer. It is kept, and the next start of the game asks again. The toolkit page says: "X is finished. It opens the next time you start or load the game." (#2577).
+- Several adventures that wait for the next start can no longer block each other because their places use the same codes, and texts inside an adventure keep pointing to the right places when the codes change (#2577).
+- New adventures: the plot of each area knows what the other areas have told, the last main step really ends the story, a side quest belongs to the places where its deeds are, and overcoming an enemy or solving the puzzle that belongs to it counts as one and the same deed (#2577).
+- New adventures no longer use the name of somebody in your party for a new person (#2577).
+
 ## [1.2.54] - 2026-12-24
 
 ### Added
