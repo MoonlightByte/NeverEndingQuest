@@ -7,10 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.54] - 2026-12-24
+
+### Added
+- Every new adventure from the module creator gets the full quest build: each main step says how it can end, things that belong to a quest are placed where you can find them, a quest with several parts is counted part by part, and the finished adventure is checked for things and tasks nobody could reach (#2577).
+- The game keeps a book of the things that matter to a quest: who has them, where they lie, and whether they were handed over (#2577).
+- Enemies that you drive off or send away pay their full experience once, shared equally, as after talking them out of a fight or winning it. If you only hide until they have gone, they pay nothing; beating them later still pays in full (#2577).
+- Once in a fight the dice card reminds a Paladin after a hit: "Divine Smite can still join this hit: say "I cast Divine Smite" before you roll the damage." (#2577).
+
 ### Fixed
+- Whoever is healed from 0 hit points in a fight wakes, whatever healed them, and acts again. Until now only a potion did that; after a healing spell a hero could stay "unconscious" until the fight was lost. A hero left like that in an older save wakes when you load it or after a long rest (#2577).
+- A Rage, a breath weapon or another feature named in the line that starts a fight no longer costs you the turn, and it is paid once (#2577).
+- Shouting enemies off no longer runs into "I lost my place" lines because two rules of the game disagreed about how they left (#2577).
 - The main story of an adventure made by the module creator could stop for good at beasts that you had already got past, or at a friendly person whom you had left. When you have been where they are and go on to the place of the next step, the story now goes with you, also over ground you know. They stay where you left them. Other people and the great enemy of a story still have to be dealt with (#2577).
 - In adventures made by the module creator somebody could be told as standing in a room, not be shown when you arrived there, and join you as a second person of the same name while the first one stayed at home. The person whom the story needs in a room is now there when you come in, and it is the same one (#2577).
-- An adventure from the builder page for which you name no level is now made for the level of your party, or for level 1 without a party. Until now it was made for levels 3 to 5, too hard for a new hero. The page says beside the wish for which levels it will be made; name another level in your wish if you want one.
+- An adventure from the builder page for which you name no level is now made for the level of your party, or for level 1 without a party. Until now it was made for levels 3 to 5, too hard for a new hero. The page says beside the wish for which levels it will be made; name another level in your wish if you want one (#2577).
+- Fights are told the way you described your move: what you call out and how you go in can be in the scene (#2577).
+- A spell you cast right before a fight is no longer lost or paid twice, also when it is laid on a friend (#2577).
+- When the connection drops while you make your hero or in the first half hour, your line stays in the box, also after you reload the page, and the game says what it is doing (#2577).
+- The same refused step is no longer tried again and again behind the scenes while you wait (#2577).
+- When a room of an older save has lost its files, its enemies are still counted when you beat them (#2577).
+- Smaller things: the time of your last visit to a place is right, a hit and a miss are told as the dice fell, and the saving throws on the sheet are the ones the game uses (#2577).
 
 ## [1.2.53] - 2026-12-24
 
