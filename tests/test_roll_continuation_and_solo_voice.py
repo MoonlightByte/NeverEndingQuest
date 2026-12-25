@@ -5129,6 +5129,17 @@ def test_the_reviewer_ends_a_wait_in_the_next_reply():
     assert "\n   1b. %s\n" % rule in (root / "prompts/validation/validation_prompt.txt").read_text(encoding="utf-8")
 
 
+def test_the_reviewer_leaves_the_way_of_a_gift_open():
+    """Kit 216: a thing for a person who is not of the party went by transferItem, and today's words refused it 3 times of 3 (#2577)."""
+    from main import load_validation_prompt
+
+    rule = (" A thing that goes to a person who is here and not in the party may leave by transferItem or by updateCharacterInfo on"
+            " the giver: never reject a draft for the choice between the two. ")
+    root = Path(__file__).resolve().parents[1]
+    assert "with storageInteraction, or one-sided.%sCoins between party" % rule in load_validation_prompt()
+    assert "or as a one-sided action.%sA trade is two" % rule in (root / "prompts/validation/validation_prompt.txt").read_text(encoding="utf-8")
+
+
 def _after(game, here, moves, **map_view):
     """The party at `here` after these moves; the player's map shows their ends as visited too."""
     import json
