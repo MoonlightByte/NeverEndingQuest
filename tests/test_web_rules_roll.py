@@ -6466,7 +6466,7 @@ def test_what_is_told_of_the_parts(forges):
     told, review = at("RO04")
     assert review.endswith(judged + marks("Reach the smithy yard", "transitionLocation brings the party to RO05")
                            + marks("Take the crystal", "acquireItem takes the " + entry(row["catalog_id"])["name"])
-                           + marks("Mend the gate forge", "resolvePuzzle solves PZ1 or resolveOccupant ends bandit at RO06") + closes)
+                           + marks("Mend the gate forge", "resolvePuzzle solves PZ1") + closes)
     assert "The game itself marks" not in told
     # A check won in this very turn is on record before the draft: calls 1739 and 1928 of seat 44 asked for its report.
     won = ' The game has already marked "Mend the upper forge" as done by the check Athletics DC 9: ask for no updatePlot for it,' + stand
@@ -6476,6 +6476,19 @@ def test_what_is_told_of_the_parts(forges):
     assert review.count(won) == 1 and "already marked" not in told and "already marked" not in at("RO04")[1]
     game.tell("SQ001.thanks", "completed")
     assert at("RO05")[1].count("already marked") == 1  # done by the storyteller's word: no check to name
+    # The game marks a part once. One that was taken back is the storyteller's to report, and so is a foe who only fled.
+    parts = [{"id": "yard", "label": "Reach the smithy yard", "done": {"visited": ["RO05"]}},
+             {"id": "foe", "label": "Rid the gate forge of its foe", "done": {"resolved": [{"locationId": "RO06", "occupant": "bandit"}]}},
+             {"id": "thanks", "label": "Thank the smith"}]
+    yard = marks("Reach the smithy yard", "transitionLocation brings the party to RO05")
+    game.anew(parts), game.tracker(world={"currentLocationId": "RO04"}), game.tell("SQ001", "in progress")
+    assert at("RO04")[1].endswith(judged + yard + closes)
+    game.tell("SQ001.yard", "completed"), game.tell("SQ001.yard", "reopened")
+    assert yard in at("RO04")[1]  # closed by the storyteller's word: the game can still mark it
+    at("RO05"), game.look()
+    assert game.states()["yard"] == "completed" and game.tell("SQ001.yard", "reopened")["outcome"] == "applied"
+    game.look()
+    assert game.states()["yard"] == "started" and at("RO04")[1].endswith(judged + closes)
 
     # Two such quests at one place: the one with a deed here stands first; the other goes before a name is cut.
     def two(label):

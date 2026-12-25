@@ -378,6 +378,13 @@ class Seen:
 
         return self._once("solved", lambda: solved_puzzles(self.module, self.root))
 
+    @property
+    def marked(self) -> set:
+        """The parts that the game has closed by itself (quest_record.parts_marked)."""
+        from utils.quest_record import parts_marked
+
+        return self._once("marked", lambda: parts_marked(self.module, root=self.root))
+
     def item(self, key) -> Optional[str]:
         from core.nql.item_catalog import module_catalog_id
 
@@ -579,15 +586,15 @@ def _scored_here(part, seen: Seen) -> str:
 def _marked_by_draft(part, seen: Seen) -> List[str]:
     """The actions of a draft by which the game sees this open part done, for the reviewer: it demanded a report that
     nobody has to send, and three good drafts were lost (seat 45, call 176). A won check is on record before the draft
-    is written, and what is handed over counts only at its own place (_seen_here)."""
+    is written, and what is handed over counts only at its own place (_seen_here). Not the end of somebody: who only
+    fled, or keeps a truce, is no end for the game, and that part must still be reported."""
     from core.nql import item_catalog
 
     way = ways(part)
     things = [name for name in ((item_catalog.entry(seen.item(key)) or {}).get("name") for key in way.get("found", ())) if name]
     return (["transitionLocation brings the party to %s" % room for room in way.get("visited", ())]
             + ["acquireItem takes the %s" % name for name in things]
-            + ["resolvePuzzle solves %s" % puzzle for puzzle in way.get("solved", ())]
-            + ["resolveOccupant ends %s at %s" % (row["occupant"], row["locationId"]) for row in way.get("resolved", ())])
+            + ["resolvePuzzle solves %s" % puzzle for puzzle in way.get("solved", ())])
 
 
 def _only_told(part, seen: Seen) -> bool:
@@ -621,7 +628,7 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
         elif _only_told(row["part"], seen):
             told += _ONLY_YOU % (row["label"], row["id"])
         by_draft = _marked_by_draft(row["part"], seen)
-        if by_draft:
+        if by_draft and row["id"] not in seen.marked:  # taken back: the game marks no part a second time
             review += _REVIEW_MARKS % (row["label"], " or ".join(by_draft))
     return told, review + (_REVIEW_LOST if lost else _REVIEW_LEAVE % ident)
 
