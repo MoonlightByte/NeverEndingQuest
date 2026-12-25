@@ -2227,6 +2227,26 @@ def test_who_is_won_over_as_the_party_leaves_is_paid_before_it_goes(barred_smith
     assert game.shown == []
 
 
+@CAMP
+def test_a_foe_without_a_stat_block_who_is_won_over_gets_one_first(group_game, stat_block_route):
+    """As before a stand-down that a reply names."""
+    game, route = group_game, stat_block_route
+    ids, _ = camp(game)
+    assert game.xp.win_over(ids[1]) and len(route.plain) == 1 and min(game.each()) > 0
+    paid, route.plain[:] = game.each(), []
+    assert not game.xp.win_over(ids[1]) and route.plain == [] and game.each() == paid
+
+
+@CAMP
+def test_a_puzzle_beside_a_new_friend_leaves_the_reply_as_it_is(group_game, tmp_path):
+    game = group_game
+    origin, solve, _, gorvek = _with_puzzles(game, tmp_path)
+    for puzzle in solve.values():
+        for friend in (gorvek, camp(game)[0][1]):
+            for reply in ([puzzle, befriend(friend)], [befriend(friend), puzzle]):
+                assert game.xp.with_friends_made(reply, origin) is reply
+
+
 @THIRD_SMITHY
 @pytest.mark.parametrize("full", [True, False])
 @pytest.mark.parametrize("beside", ["the player's die", "the game's die", "a fight"])
@@ -5294,6 +5314,152 @@ def forges(quest_game, monkeypatch):
     return game
 
 
+RIVAL = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
+TALKS = ("skill:animal-handling", "skill:persuasion", "skill:intimidation")
+
+
+@pytest.fixture
+def rivals(forges):
+    """A rival bars the third forge, and a step of the quest can be done by a check on them. `roll` makes one through the
+    game's own steps: the game rolls it, or the die waits for the player's word."""
+    import json
+    from core.managers import checks_runtime, checks_state
+
+    game = forges
+
+    def step(stat, dc=1, room="RO06", foe="RO06", ident="upper", **more):
+        done = {"checks": [dict(locationId=room, stat=stat, dc=dc, **more)]}
+        if foe:
+            done["resolved"] = [{"locationId": foe, "occupant": "rival"}]
+        return {"id": ident, "label": "Reach the %s forge" % ident, "done": done}
+
+    def roll(stat, dc=1, waits=False):
+        roll = {"characterName": "Mara", "stat": stat, "dc": dc, "reason": "facing the rival"}
+        out = checks_runtime.stage_roll_check(roll if waits else dict(roll, roller="engine"))
+        if waits:
+            assert out["pending"] and checks_runtime.settle_pending_rolls("roll", [])["settled"]
+        return [row["dc"] for row, _ in checks_state.kept_checks(checks_state.load_checks_state(), "placeWon")]
+
+    def feels():
+        live = json.loads((game.root / "live_state.json").read_text())
+        return next(row for row in live["occupants"] if row["id"] == game.oid)["attitude"]
+
+    game.step, game.roll, game.feels = step, roll, feels
+    return game
+
+
+@RIVAL
+@pytest.mark.parametrize("waits", [True, False])
+@pytest.mark.parametrize("stat", TALKS)
+def test_a_won_check_that_a_step_ties_to_a_foe_deals_with_them(rivals, monkeypatch, tmp_path, stat, waits):
+    """The owner, 2026-12-22: a foe neutralised without a fight pays. The storyteller need not say so; what it says
+    afterwards is taken and pays no more, nor does a second check, a LOAD or a fight after a betrayal."""
+    from updates.save_game_manager import SaveGameManager
+
+    game, saves = rivals, SaveGameManager()
+    game.begin([game.step(stat), game.step("skill:athletics", foe=None, ident="lower")])
+    game.tell("SQ001", "in progress")
+    before = game.each()
+    made, said = saves.create_save_game("Before the talk.")
+    assert made, said
+    for turn in range(2):  # played, then loaded and played again
+        assert game.each() == before and game.feels() == "hostile"
+        assert game.roll(stat, waits=waits) == [1]
+        paid = game.each()
+        assert [now - then for now, then in zip(paid, before)] == [25 // 2] * 2 and game.feels() == "indifferent"
+        if turn == 0:
+            loaded, said = saves.restore_save_game(saves.list_save_games()[0]["save_folder"])
+            assert loaded, said
+    game.roll(stat, waits=waits)
+    game.look()
+    assert [name for name, state in game.states().items() if state == "completed"] == ["upper"]
+    for act in (stand_down(game.oid), befriend(game.oid), GOES(game.oid, "departed", "parley")):
+        origin = game.xp.freeze(game.party)
+        assert game.xp.problem([act], origin) is None
+    assert commit_all(game, [stand_down(game.oid)]) is None
+    game.engine('set occupant "%s" attitude hostile;')
+    game.roll(stat, waits=waits)
+    assert game.fight(1, 1) == 0 and game.each() == paid
+
+
+@RIVAL
+def test_the_player_sees_the_dice_before_the_foe_is_settled(rivals, monkeypatch):
+    """A foe without a stat block gets one first, and that can take half a minute."""
+    from core.managers import checks_runtime
+
+    game, order = rivals, []
+    game.begin([game.step("skill:persuasion")])
+    game.tell("SQ001", "in progress")
+    settle = game.xp.dealt_with
+    monkeypatch.setattr(checks_runtime, "_show_check_receipt", lambda *a, **k: order.append("dice"))
+    monkeypatch.setattr(game.xp, "dealt_with", lambda won: (order.append("foe"), settle(won))[1])
+    game.roll("skill:persuasion", waits=True)
+    assert order == ["dice", "foe"] and game.feels() == "indifferent"
+
+
+@RIVAL
+@pytest.mark.parametrize("case", ["other kind", "lost", "other number", "other room", "nobody named", "foe elsewhere",
+                                  "not begun", "step done", "its thing is missing", "no foe any more"])
+def test_any_other_check_leaves_the_foe_as_they_are(rivals, monkeypatch, case):
+    from core.nql import checks
+    from utils import quest_parts
+
+    game, stat, rolls = rivals, "skill:persuasion", [("skill:persuasion", 1)]
+    step = game.step(stat)
+    if case == "other kind":
+        kinds = [kind for kind in checks.STATS if kind not in TALKS and not kind.startswith("save:")]
+        step["done"]["checks"] = [{"locationId": "RO06", "stat": kind, "dc": 1} for kind in kinds]
+        rolls = [(kind, 1) for kind in ("skill:survival", "skill:nature", "skill:deception", "skill:stealth", "skill:athletics")]
+    elif case == "lost":
+        step, rolls = game.step(stat, dc=40, missedToo=True), [(stat, 40)]
+    elif case == "other number":
+        rolls = [(stat, 2)]
+    elif case == "other room":
+        step = game.step(stat, room="RO05")
+    elif case == "nobody named":
+        step = game.step(stat, foe=None)
+    elif case == "foe elsewhere":
+        step = game.step(stat, foe="RO05")
+    elif case == "its thing is missing":
+        monkeypatch.setattr(quest_parts.Seen, "ready", lambda self, check: False)
+    game.begin([step, game.step("skill:athletics", foe=None, ident="lower")])
+    if case != "not begun":
+        game.tell("SQ001", "in progress")
+    if case == "step done":
+        game.tell("SQ001.upper", "completed")
+    if case == "no foe any more":
+        game.engine('set occupant "%s" attitude indifferent;')
+    before, felt = game.each(), game.feels()
+    for kind, number in rolls:
+        game.roll(kind, number)
+    assert game.each() == before and game.feels() == felt == ("indifferent" if case == "no foe any more" else "hostile")
+    assert game.oid not in game.ledger()["subjects"]
+
+
+@RIVAL
+def test_a_step_that_ends_without_its_check_pays_for_no_foe(rivals):
+    """Seat 44: such a step was closed while its beast sat there untouched."""
+    game = rivals
+    game.begin([game.step("skill:animal-handling")])
+    game.tell("SQ001", "in progress")
+    before = game.each()
+    game.tell("SQ001.upper", "completed")
+    game.look()
+    assert game.states() == {"upper": "completed"} and game.each() == before and game.feels() == "hostile"
+
+
+@RIVAL
+def test_a_check_stands_when_its_foe_cannot_be_read(rivals, monkeypatch):
+    from utils import quest_parts
+
+    game = rivals
+    game.begin([game.step("skill:persuasion")])
+    game.tell("SQ001", "in progress")
+    before = game.each()
+    monkeypatch.setattr(quest_parts, "standing", lambda *a, **k: 1 / 0)
+    assert game.roll("skill:persuasion") == [1] and game.each() == before
+
+
 def _with_a_guard(game):
     """The Rival at RO06 guards the upper forge, and lets the party pass who answers a riddle."""
     import json
@@ -5315,7 +5481,6 @@ def _with_a_guard(game):
 
 GUARD = {"resolved": [{"locationId": "RO06", "occupant": "rival"}]}
 TALKED_DOWN = {"resolved": [{"locationId": "RO06", "occupant": "rival", "standsDown": True}]}
-RIVAL = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
 
 
 @RIVAL

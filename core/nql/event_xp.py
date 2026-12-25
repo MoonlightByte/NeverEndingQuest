@@ -64,6 +64,8 @@ PASSED = frozenset(("updatePlot", "updateTime", "moveOccupant"))
 # very one the settlement hangs on.
 SEARCHES = frozenset(("skill:investigation", "skill:perception"))
 STAND_DOWN = "standDown"
+# The checks that deal with a foe. Any other may only have got the party past them.
+DEALS = frozenset(("skill:animal-handling", "skill:persuasion", "skill:intimidation"))
 
 
 class SettlementChanged(RuntimeError):
@@ -221,6 +223,8 @@ class Origin:
     foes: tuple = field(default=(), compare=False, repr=False)
     # Who of the foes, still hostile on the record, has never noticed the party: it hides here.
     unaware: tuple = field(default=(), compare=False, repr=False)
+    # (occupant id, the engine's row) of each foe who is hostile on the record.
+    hostile: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -967,7 +971,9 @@ def _origin(root, tracker, live, paid, owed=()):
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  foes=foes, unaware=unaware, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, unaware=unaware,
+                  hostile=tuple((oid, rows[oid]) for oid in foes if rows[oid].get("attitude") == "hostile"),
+                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 
@@ -1680,10 +1686,33 @@ def _stage(root, live, origin, action, request, group=None):
     return stage(root, live, origin, action["parameters"], request, group)
 
 
-def win_over(oid, *, joined=False, root="."):
-    """A listed foe at the party's place becomes a friend or joins: their stand-down is recorded and paid here, once, as
-    if a reply had named it (#2577). True when it was. Nobody else is touched, and a fault costs only the pay.
-    ``joined``: they are on the roster already and share nothing."""
+def dealt_with(won, root="."):
+    """A won check deals with the foe at whom it was aimed (#2577): one of the kinds in DEALS, that an open part of a quest
+    names beside a foe of the same place. It hangs on the check alone, whatever becomes of the part. ``won``: the check's
+    typed record (checks_runtime._won_record), or None."""
+    if not isinstance(won, dict) or won.get("missed") or won["stat"] not in DEALS:
+        return
+    from core.combat.invocation import InvocationSupersededError
+    from utils import quest_parts
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        foes = quest_parts.aimed_at(won, root=root)
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # these end the turn by design (#1108)
+    except Exception as exc:  # fail forward: the check stands
+        warning("EVENT XP: the foe of a won check was not read (%s: %s)" % (type(exc).__name__, exc), category="xp_tracking")
+        return
+    for oid in foes:
+        win_over(oid, "indifferent", hostile=True, root=root)
+
+
+def win_over(oid, attitude="friendly", *, joined=False, hostile=False, root="."):
+    """A listed foe at the party's place becomes a friend, joins, or was dealt with by a won check: their stand-down is
+    recorded and paid here, once, as if a reply had named it (#2577). True when it was. Nobody else is touched, and a
+    fault costs only the pay. ``joined``: they are on the roster already and share nothing. ``hostile``: only one who is
+    hostile on the record."""
     from core.combat.invocation import InvocationSupersededError
     from utils.capture.live_provider_call import LiveProviderSuperseded
     from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
@@ -1692,10 +1721,10 @@ def win_over(oid, *, joined=False, root="."):
         without = oid if joined else None
         tracker = _without(load_json_file(os.path.join(root, "party_tracker.json")) or {}, without)
         origin = freeze(tracker, root)
-        if oid not in origin.foes:
+        if oid not in origin.foes or hostile and oid not in dict(origin.hostile):
             return False
         action = {"action": "setOccupantAttitude", "parameters": {
-            "occupantId": oid, "attitude": "friendly", "resolutionMethod": STAND_DOWN}}
+            "occupantId": oid, "attitude": attitude, "resolutionMethod": STAND_DOWN}}
         rate([action], origin)
         candidate = json.dumps({"actions": [action]})
         commit(candidate, action, Approval(candidate, origin), current=raise_if_save_stopped, root=root, without=without)

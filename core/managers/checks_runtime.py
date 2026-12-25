@@ -137,6 +137,8 @@ def stat_block_here(name: Any, party: Any) -> Optional[Dict[str, Any]]:
 
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
+    from core.nql import event_xp
+
     if "hazardId" in parameters:
         from core.managers import check_damage
         return check_damage.stage(parameters, check_id, claim, expected_place)
@@ -173,10 +175,11 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if roller == "engine" or not _is_player(role):
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
+        won = _won_record(resolved, role, result, reason)
         checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
                                 # A creature's failed roll is not the party's failure: the turn keeps its leads.
-                                failed=result.success is False and block is None,
-                                won=_won_record(resolved, role, result, reason))
+                                failed=result.success is False and block is None, won=won)
+        event_xp.dealt_with(won)
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     net = checks.net_mode(sheet, stat, mode)
@@ -336,6 +339,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
     leaves it waiting: the DM answers the line and asks again (#1118 item 4)."""
     from core.combat.invocation import InvocationSupersededError
     from core.managers import check_damage
+    from core.nql import event_xp
     from utils.capture.live_provider_call import (
         LiveProviderCompletedError, LiveProviderSuperseded, get_live_turn_scope)
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -404,10 +408,10 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
             return result
         result_line = checks.describe(scored) + (f" [{entry['reason']}]" if entry.get("reason") else "")
         settlement = CheckSettlement(entry, scored) if scored.ok and _is_player(_role) else None
+        won = _won_record(name, _role, scored, entry.get("reason"))
         if not checks_state.complete_pending(entry, result_line, settlement=settlement,
                                              stealth=_stealth_record(name, entry.get("stat"), scored),
-                                             failed=scored.success is False,
-                                             won=_won_record(name, _role, scored, entry.get("reason"))):
+                                             failed=scored.success is False, won=won):
             return result
         result["settled"] = True
         if settlement is not None:
@@ -415,6 +419,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         if scored.ok:
             _show_check_receipt(checks.describe(scored), stat=scored.stat)
         info(f"CHECK: {result_line}", category="character_updates")
+        event_xp.dealt_with(won)  # after the dice are shown: a foe without a stat block gets one first
         return result
     except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
         raise

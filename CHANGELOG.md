@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - When an adventure is over and you take on the next job that somebody told you about, the game now makes that adventure. Until now the storyteller sometimes tried to travel to it, and you were told that the place cannot be reached yet (#2577).
 - An enemy who becomes your friend or joins you now pays XP, the same as one you beat, once. Until now it did so only when the storyteller also wrote down that the enemy gave up (#2577).
+- When a step of a quest is about a foe and you win its Animal Handling, Persuasion or Intimidation check, the game now notes that the foe has calmed down or given in, and you get the XP for it, once (#2577).
 
 ## [1.2.56] - 2026-12-25
 
