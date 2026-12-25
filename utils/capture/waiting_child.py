@@ -159,22 +159,23 @@ class WaitingChild:
         )
 
     def stop(self):
-        """End it at once: it holds nothing, so nothing can be lost."""
+        """End it at once: it holds nothing, so nothing can be lost. Never raises, and one step that fails keeps no
+        other from being done."""
         self.taken.set()
         try:
             self.process.kill()
-        except OSError:
-            pass
+        except Exception:
+            pass  # its stdin closes below, and that ends it too
         for stream in (self.process.stdin, self.process.stdout):
-            if stream is self.process.stdout and self.reader.is_alive():
-                self.reader.join(timeout=1)
             try:
+                if stream is self.process.stdout and self.reader.is_alive():
+                    self.reader.join(timeout=1)
                 stream.close()
-            except (OSError, ValueError, AttributeError):
+            except Exception:
                 pass
         try:
             self.process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
+        except Exception:
             pass
 
 
@@ -239,7 +240,9 @@ def take(provider):
 
 
 def drop():
-    """End the waiting child: settings, provider or key changed, or the game ends."""
+    """End the waiting child: settings, provider or key changed, or the game ends.
+    Never raises: what the player changes does not depend on it. From the first
+    line on no call can take that child any more."""
     global _waiting
     with _lock:
         child, _waiting = _waiting, None

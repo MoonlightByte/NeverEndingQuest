@@ -1183,6 +1183,39 @@ def test_every_answer_restarts_the_idle_time_of_the_waiting_child(monkeypatch):
     assert started == ["openai"]
 
 
+@pytest.mark.parametrize("fault", ["kill", "wait", "join"])
+def test_a_child_that_could_not_be_ended_is_never_taken(monkeypatch, fault):
+    """A swallowed error leaves nothing of the old settings behind: the child is out of reach at once, and its stdin
+    ends it. It never held a key: that comes with a request, and it gets none."""
+    from types import SimpleNamespace
+    from utils.capture import waiting_child
+
+    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, env=waiting_child.environment())
+    reader = SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+
+    def refuses(*_args):
+        raise RuntimeError("the system refuses")
+
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    try:
+        waiting_child.prepare("openai", lambda packages: (process, reader))
+        child = waiting_child._waiting
+        assert child is not None
+        with monkeypatch.context() as patch:
+            if fault == "join":
+                patch.setattr(reader, "is_alive", refuses)
+            else:
+                patch.setattr(process, fault, refuses)
+            waiting_child.drop()
+        assert waiting_child._waiting is None and waiting_child.take("openai") is None
+        assert process.wait(timeout=5) == (0 if fault == "kill" else -signal.SIGKILL)
+    finally:
+        process.kill()
+        process.wait()
+
+
 def test_a_folder_that_cannot_be_read_costs_no_answer(monkeypatch):
     """``prepare`` runs while a paid call is on its way and after its answer: it never raises."""
     from types import SimpleNamespace

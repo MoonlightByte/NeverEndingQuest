@@ -8692,6 +8692,7 @@ def handle_generate_unified_assets(data):
 @socketio.on('trigger_update')
 def handle_trigger_update():
     """Handle auto-update request from client"""
+    from utils.capture import waiting_child
     from utils.provider_gateway import hosted_settings_refusal
     if hosted_settings_refusal(emit, 'trigger_update'):
         return
@@ -8707,7 +8708,6 @@ def handle_trigger_update():
         emit('update_error', {'error': 'An update is already in progress.', 'busy': True})
         return
 
-    from utils.capture import waiting_child
     try:
         error_payload = _run_web_update()
     finally:
