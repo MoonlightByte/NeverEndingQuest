@@ -8707,9 +8707,11 @@ def handle_trigger_update():
         emit('update_error', {'error': 'An update is already in progress.', 'busy': True})
         return
 
+    from utils.capture import waiting_child
     try:
         error_payload = _run_web_update()
     finally:
+        waiting_child.release()
         # A requester can retry as soon as it receives the owner's failure.
         with _web_update_admission_lock:
             _web_update_active = False
@@ -8727,6 +8729,7 @@ def _notify_web_update(event_type, payload):
 
 def _run_web_update():
     import subprocess
+    from utils.capture import waiting_child
 
     update_state = {
         'status': 'running', 'log': [], 'error': None, 'complete': None,
@@ -8781,6 +8784,7 @@ def _run_web_update():
         emit_update('update_log', {'message': f'Git: {result.stdout.strip()}'})
 
         # Step 2: Pip install
+        waiting_child.hold()  # until the restart, or handle_trigger_update's release
         emit_update('update_log', {'message': 'Updating dependencies...'})
 
         pip_cmd = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt", "--upgrade"]
@@ -8814,8 +8818,6 @@ def _run_web_update():
 
         # Restart the server process
         from utils.provider_gateway import child_argv
-        from utils.secret_store import drop_waiting_child
-        drop_waiting_child()
         os.execv(sys.executable, ['python'] + child_argv(sys.argv))
 
     except Exception as e:

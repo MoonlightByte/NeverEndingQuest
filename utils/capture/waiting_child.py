@@ -45,6 +45,8 @@ _SECRET_NAME = re.compile("KEY|TOKEN|SECRET|PASSW|CREDENTIAL", re.IGNORECASE)
 
 _lock = threading.Lock()
 _waiting = None
+# True while an update replaces the packages that a child would load.
+_held = False
 
 
 def environment():
@@ -140,6 +142,8 @@ def prepare(provider, start):
         return
     stale = None
     with _lock:
+        if _held:
+            return
         key = _key(provider)
         if _waiting is not None:
             if _waiting.usable(key):
@@ -179,6 +183,21 @@ def drop():
         child, _waiting = _waiting, None
     if child is not None:
         child.stop()
+
+
+def hold():
+    """End the waiting child and start no other until ``release``: Windows
+    replaces no library that a running process has open."""
+    global _held
+    with _lock:
+        _held = True
+    drop()
+
+
+def release():
+    global _held
+    with _lock:
+        _held = False
 
 
 def _watch(child):

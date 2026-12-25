@@ -8029,3 +8029,45 @@ def test_the_reviewer_reads_the_die_of_an_effect():
 
     assert [modifier_amount(m) for m in ({"stat": "abilityCheck.strength", "die": "1d4"}, {"stat": "speed", "value": 10},
                                          {"stat": "armorClass", "atLeast": 17})] == ["1d4", "+10", "at least 17"]
+
+
+def test_an_update_holds_back_the_waiting_provider_child_while_pip_runs(monkeypatch):
+    """Windows replaces no library that a waiting child has open; a failed update lets children start again."""
+    from types import SimpleNamespace
+    from utils.capture import waiting_child
+    from web import web_interface as web
+
+    started, seen = [], []
+
+    def start(packages):
+        ended = []
+        process = SimpleNamespace(poll=lambda: 0 if ended else None, kill=lambda: ended.append(1),
+                                  wait=lambda timeout: 0, stdin=None, stdout=None)
+        started.append(process)
+        return process, SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+
+    def run(command, **_kwargs):
+        if "pip" in command:
+            # A call that is still running asks for the next child just now.
+            waiting_child.prepare("openai", start)
+            seen.append(("pip", len(started), [process.poll() for process in started]))
+            return SimpleNamespace(returncode=1, stdout="", stderr="stopped here")
+        seen.append(("git", len(started), [process.poll() for process in started]))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr(web, "request", SimpleNamespace(sid="requester"))
+    monkeypatch.setattr(web, "emit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(web, "desktop_mode", lambda: False)
+    monkeypatch.setattr(web, "_remember_ui_operation", lambda *_args, **_kwargs: None)
+    try:
+        waiting_child.prepare("openai", start)
+        web.handle_trigger_update()
+        assert seen == [("git", 1, [None]), ("pip", 1, [0])]
+        waiting_child.prepare("openai", start)
+        assert len(started) == 2, "No child was started after the failed update"
+    finally:
+        waiting_child.release()
+        waiting_child.drop()
