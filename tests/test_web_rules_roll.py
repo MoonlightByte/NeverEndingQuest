@@ -5678,6 +5678,134 @@ def forges(quest_game, monkeypatch):
     return game
 
 
+# #2577: the words of kit 236, byte for byte.
+_LEFT_OPEN = (
+    'Engine note for this review. The quest "%s" (%s) is in progress on the game\'s record, and the game cannot see its end by '
+    'itself: only updatePlot with "completed" for %s closes it, and this draft sends none. If this draft tells, or the story '
+    'before it shows, that its aim is reached, the draft needs that action: reject it when it is missing. If its aim is not '
+    'reached yet, the draft needs none: do not reject it for that.')
+_FORGES_OPEN = _LEFT_OPEN % ("Mend three forges", "SQ001", "SQ001")
+
+
+@pytest.fixture
+def open_quest(told_turn, forges):
+    """The third smithy, its foes gone, and the quest for all three: an adventure whose author wrote no parts for it."""
+    game = forges
+    game.settle()
+
+    def start(parts=(), **side):
+        game.begin(list(parts), **side)
+        game.tell("SQ001", "in progress")
+
+    def told(*actions):
+        game.turn(list(actions))
+        return game.reads[-1][-3]["content"]
+
+    game.start, game.hears = start, told
+    game.report = lambda status="completed", ident="SQ001": {"action": "updatePlot", "parameters": {
+        "plotPointId": ident, "newStatus": status, "plotImpact": "All three forges burn."}}
+    return game
+
+
+@THIRD_SMITHY
+def test_a_quest_that_only_the_storyteller_can_end_is_closed_and_paid_once(open_quest):
+    """Seat 42: the keeper was home, no draft said so, and the quest stood open for good. The whole way: the draft that only
+    tells it, the refusal, the draft that records it, the pay."""
+    import json
+    import main
+
+    game = open_quest
+    game.start()
+    before = game.each()
+    result = game.turn([], [game.report()], verdicts=(False, True))
+    first, second = game.reads
+    assert first[-3] == {"role": "system", "content": "R " + _FORGES_OPEN} and first[-2]["content"] == "Then go."
+    assert second[-3] == {"role": "system", "content": "R"}  # the draft that ends it gets no such words
+    assert not any("cannot see its end" in ask for ask in game.asks)
+    for _ in "ab":
+        main.process_ai_response(result["candidate"], game.party, {}, [{"role": "user", "content": "Player: Then go."}],
+                                 player_input="Then go.", review_context={"candidate": result["candidate"]})
+        game.quests.settle()
+        assert [now - then for now, then in zip(game.each(), before)] == [100, 100]
+    assert game.hears() == "R"  # it is over
+    assert json.loads(result["candidate"])["actions"] == [game.report()]
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("case", ["its end names only places", "its area", "names no place", "told on", "another one ends"])
+def test_the_reviewer_hears_of_every_such_quest_here(open_quest, case):
+    game = open_quest
+    game.start(**{"its end names only places": {"completion": {"version": 1, "visited": ["RO06"], "impact": "Mended."}},
+                  "its area": {"involvedLocations": ["RO001"]}, "names no place": {"involvedLocations": []}}.get(case, {}))
+    acts = {"told on": [game.report("in progress")], "another one ends": [game.report("completed", "PP001")]}.get(case, [])
+    assert game.hears(*acts) == "R " + _FORGES_OPEN
+
+
+@THIRD_SMITHY
+@pytest.mark.parametrize("case", [
+    "not begun", "over", "failed", "has parts", "its end names a foe", "being there ends it", "elsewhere", "this draft ends it",
+    "this draft ends it by its long id", "this draft gives it up", "no turn of the player", "unread", "unusable"])
+def test_without_a_quest_left_to_the_story_the_request_is_what_it_was(open_quest, monkeypatch, case):
+    """Byte for byte. A record that cannot be read costs the note and never the turn."""
+    import json
+    import main
+    from utils import quest_record
+
+    game, acts, more = open_quest, [], {}
+    side = {"its end names a foe": {"completion": {"version": 1, "resolved": [{"locationId": "RO04", "occupant": "x"}], "impact": "x"}},
+            "being there ends it": {"completion": {"version": 1, "visited": ["RO04"], "impact": "Mended."}},
+            "elsewhere": {"involvedLocations": ["RO04", "TW001"]}}.get(case, {})
+    if case == "being there ends it":
+        path = game.root / "modules" / game.module / "module_declaration.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), arrivals=["SQ001"])))
+    if case == "not begun":
+        game.begin([])
+    else:
+        game.start([{"id": "upper", "label": "Mend the upper forge", "done": {"visited": ["RO04"]}}] if case == "has parts" else (), **side)
+    if case in ("over", "failed"):
+        game.tell("SQ001", "completed" if case == "over" else "failed")
+    elif case.startswith("this draft"):
+        acts = [game.report("failed" if "gives" in case else "completed", "quest:%s/SQ001" % game.module if "long" in case else "SQ001")]
+    elif case == "no turn of the player":
+        more = {"player_turn": False}
+    elif case == "unread":
+        monkeypatch.setattr(quest_record, "quest_view", lambda *a, **k: None)
+    elif case == "unusable":
+        monkeypatch.setattr(quest_record, "_played_blocks", lambda *a: 1 / 0)
+    game.turn(acts, **more)
+    monkeypatch.setattr(main, "_quests_left_open", lambda *a: None)
+    game.turn(acts, **more)
+    assert game.reads[0] == game.reads[1] and "cannot see its end" not in str(game.reads[0])
+
+
+@THIRD_SMITHY
+def test_two_such_quests_have_a_note_each(open_quest):
+    import json
+
+    game = open_quest
+    game.begin([])
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        path = game.root / "modules" / game.module / name
+        plot = json.loads(path.read_text())
+        side = plot["plotPoints"][0]["sideQuests"]
+        side.append(dict(side[0], id="SQ002", title="Bring the coke"))
+        path.write_text(json.dumps(plot))
+    for ident in ("PP001", "SQ001", "SQ002"):
+        game.tell(ident, "in progress")
+    second = _LEFT_OPEN % ("Bring the coke", "SQ002", "SQ002")
+    assert game.hears() == "R " + _FORGES_OPEN + " " + second  # never the main step
+    assert game.hears(game.report()) == "R " + second
+
+
+@SMITHS
+def test_the_quest_is_named_after_the_foes(told_turn, forges):
+    game = forges
+    game.begin([])
+    game.tell("SQ001", "in progress")
+    game.turn([])
+    assert game.reads[0][-3]["content"] == "R " + _STILL % ("Smiths [%s]" % game.oid) + " " + _FORGES_OPEN
+
+
 RIVAL = pytest.mark.parametrize("group_game", [("The_Three_Smithies", "RO06", ("Rival", 1, 1))], indirect=True)
 TALKS = ("skill:animal-handling", "skill:persuasion", "skill:intimidation")
 

@@ -1349,6 +1349,22 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
+def left_to_the_story(module, *, root=".") -> List[Tuple[str, str]]:
+    """[(id, title)] of the side quests in progress, with the party at a place that they name, whose end the game cannot
+    see: no parts, and no typed end that it closes them by. Only the storyteller's "completed" ends them. A main step is
+    none of them: the party's own ways end it (_go_on, _visit_pass)."""
+    module = (module or "").replace(" ", "_")
+    view = quest_view(module, root=root)
+    if not view:
+        return []
+    plot, titles, here = played_plot(root, module), _titles(module, root), _party_at(module, root)
+    seen = {ident for ident, _ in _played_blocks(plot, module, root)} | set(played_parts(root, module))
+    return [(ident, titles[ident]) for ident, parent, entry in entries(plot)
+            if parent is not None and ident in titles and ident not in seen
+            and str((view.get(ident) or {}).get("status")) == "started"
+            and (not entry.get("involvedLocations") or here.intersection(entry["involvedLocations"]))]
+
+
 def parts_marked(module, *, root=".") -> set:
     """The parts that the game has closed by itself, open again or not: it does so once for each (_close_parts)."""
     from core.nql import occupants

@@ -15696,6 +15696,14 @@ def _foes_still_here(draft, event_origin):
         event_origin.hostile, json.loads(draft)["actions"], action_handler.named_occupants(draft)))
 
 
+def _quests_left_open(draft, party):
+    """#2577: the reviewer's note on the quests here that only the storyteller can end and this draft does not, or None."""
+    from utils import quest_leads
+
+    return _optional_turn_note("Quests open", lambda: quest_leads.left_open(
+        str(party.get("module") or "").replace(" ", "_"), json.loads(draft)["actions"]))
+
+
 def _spent_check_refusal(actions, party, told, last_attempt):
     """#2577: why a draft's rollCheck is sent back before anything is shown, or None: at
     this place that skill and DC belong to a part of a quest that is over. Said once in
@@ -17016,7 +17024,8 @@ def _review_dm_candidate_body(
             # Who is told to have left and is not recorded would stand here for ever, unpaid. It reads the
             # draft, so each one gets its own; it stands behind the turn's other notes for the reviewer.
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
-            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here)))
+            quests_open = _quests_left_open(ai_response_content, party) if player_turn else None
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quests_open)))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
