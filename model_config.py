@@ -1088,6 +1088,16 @@ MODEL_TIER_MAP = {
 }
 
 
+def _drop_waiting_child():
+    """End a provider child that waits for the next call. Imports nothing, so that no fault of another file can stop a
+    change of the provider or the settings."""
+    import sys
+    waiting = sys.modules.get("utils.capture.waiting_child")
+    drop = getattr(waiting, "drop", None)  # none yet while the module is still being loaded, and then no child either
+    if drop is not None:
+        drop()
+
+
 def set_provider(provider_name):
     """Switch all model variables to the specified provider's models.
 
@@ -1098,6 +1108,8 @@ def set_provider(provider_name):
     global MODEL_PROVIDER
     if provider_name not in PROVIDER_MODELS:
         raise ValueError(f"Unknown provider: {provider_name}. Valid: {list(PROVIDER_MODELS.keys())}")
+    if provider_name != MODEL_PROVIDER:
+        _drop_waiting_child()
     MODEL_PROVIDER = provider_name
     models = PROVIDER_MODELS[provider_name]
     for var_name, tier in MODEL_TIER_MAP.items():
@@ -1188,6 +1200,7 @@ def _save_user_settings(settings):
     with os.fdopen(fd, 'w') as f:
         json.dump(settings, f, indent=2)
     os.replace(tmp_path, _USER_SETTINGS_FILE)
+    _drop_waiting_child()
     try:
         os.chmod(_USER_SETTINGS_FILE, 0o600)
     except OSError:

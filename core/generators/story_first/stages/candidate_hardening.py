@@ -14,6 +14,7 @@ import jsonschema
 from ..compilers import (
     migrate_initial_encounters_to_dm_guidance,
     preserve_potential_scene_guidance,
+    the_height,
 )
 from ..contracts import (
     AcceptedAreas,
@@ -175,9 +176,7 @@ def run(
         if location.get("encounters")
     }
     overlaps = social_monster_overlaps(migrated)
-    crescendo = next(
-        beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"]
-    )
+    crescendo = the_height(outline.value["beats"])
     beat_to_plot, _ = trusted_mappings(outline)
     climax_id = next(
         point["location"]

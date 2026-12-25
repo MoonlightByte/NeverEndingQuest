@@ -1217,14 +1217,14 @@ def _puzzles_of_foes(plot, module, root) -> List[Tuple[str, str, str]]:
     if not pairs:
         return []
     main = {ident for ident, parent, _ in entries(plot) if parent is None}
-    steps = [(key, quest_parts.ways(part)) for own in quest_parts.declared(plot).values() for key, part in own.items()]
-    steps += _typed_blocks(plot, module)
+    steps = [(ident, key, quest_parts.ways(part)) for ident, own in quest_parts.declared(plot).items() for key, part in own.items()]
+    steps += [(ident, ident, block) for ident, block in _typed_blocks(plot, module)]
 
     def one_deed(puzzle, place, occupant):
-        solve = {key for key, way in steps if puzzle in (way.get("solved") or ())}
-        end = {key for key, way in steps if any((row.get("locationId"), row.get("occupant")) == (place, occupant)
-                                                for row in way.get("resolved") or ())}
-        return (not solve or end <= solve and len(solve) == 1) and len(end & main) < 2
+        solve = {key for _, key, way in steps if puzzle in (way.get("solved") or ())}
+        end = {key: ident for ident, key, way in steps if any((row.get("locationId"), row.get("occupant")) == (place, occupant)
+                                                              for row in way.get("resolved") or ())}
+        return (not solve or end.keys() <= solve and len(solve) == 1) and len(main.intersection(end.values())) < 2
 
     return [pair for pair in pairs if one_deed(*pair)]
 
@@ -1349,6 +1349,16 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
+def parts_marked(module, *, root=".") -> set:
+    """The parts that the game has closed by itself, open again or not: it does so once for each (_close_parts)."""
+    from core.nql import occupants
+    from utils.encoding_utils import safe_json_load
+
+    prefix, live = "part:%s:" % module, safe_json_load(occupants.document_path(root))
+    asked = [str(row.get("id")) for row in (live or {}).get("requests") or [] if isinstance(row, dict)]
+    return {ident[len(prefix):] for ident in asked if ident.startswith(prefix)}
+
+
 def _part_done(module, key, row, root) -> bool:
     from core.nql import occupants
 
@@ -1439,7 +1449,9 @@ def _completion_places(blocks, module) -> Tuple[str, ...]:
 def _completion_met(block, module, places, root=None) -> bool:
     """True when any visited place is on the engine's map as visited, or any
     named occupant has ended there, none of it left, by an outcome other than
-    fleeing (who fled can come back), or, for an entry read from ``root``, their puzzle is solved."""
+    fleeing (who fled can come back). With ``root`` also when the engine has it on record that
+    a puzzle of `solved` is, or that they stood down (#2577). That only where the author says so by `standsDown`: a
+    truce with the villain does not end "Defeat the villain"."""
     from core.nql import event_xp, occupants
     if root is not None and block.get("solved") and event_xp.solved_puzzles(module, root) & set(block["solved"]):
         return True
@@ -1449,6 +1461,8 @@ def _completion_met(block, module, places, root=None) -> bool:
     for item in block.get("resolved") or []:
         place = places.get(occupants.place_id(module, item.get("locationId"))) or {}
         ids = {"occ:%s/%s/%s" % (module, item.get("locationId"), item.get("occupant")), item.get("home")}
+        if root is not None and item.get("standsDown") is True and ids & event_xp.stood_down(root):
+            return True
         if any(o.get("id") in ids for o in place.get("present") or []):
             continue
         for occupant in place.get("resolved") or []:
@@ -1475,7 +1489,7 @@ def _close_parts(module, parts, places, done, root) -> None:
     too_early, by = dict(seen.checks.get("partsAfter") or {}), {}
     for key, own in sorted(waiting.items(), key=lambda row: len(quest_parts.before(row[1], row[0]))):
         name = "%s/%s" % (module, key)
-        after = max([too_early.get(name, quest_parts.NOT_BY_CHECK),
+        after = max([too_early.get(name, quest_parts.NOT_BY_CHECK), quest_parts.without_its_thing(own[key], seen),
                      *(by.get(other, seen.checks.get("placeCount", 0)) for other in quest_parts.needs(own, key, waiting))])
         number = None if "part:%s:%s" % (module, key) in done else quest_parts.met(own[key], seen, _completion_met, after)
         if number is not None and _part_done(module, key, own[key], root):

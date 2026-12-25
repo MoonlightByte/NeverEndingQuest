@@ -22,6 +22,7 @@ from .compilers import (
     migrate_initial_encounters_to_dm_guidance,
     optional_steps_to_side_quests,
     safe_filename,
+    the_height,
 )
 from .compatibility import derive_entry_projection
 from .contracts import (
@@ -852,9 +853,7 @@ class StoryFirstPipeline:
                 model=self._model_for("npc_repair")[0],
                 model_options=self._model_for("npc_repair")[1],
                 gateway=self.gateway,
-                climax_location_id=world.beat_locations[next(
-                    beat["id"] for beat in accepted_outline.value["beats"] if beat["isCrescendo"]
-                )],
+                climax_location_id=world.beat_locations[the_height(accepted_outline.value["beats"])],
             ),
             _accepted_areas_value,
             restore_repaired,
@@ -886,11 +885,7 @@ class StoryFirstPipeline:
                 _json_value(repaired.areas)
             )
             overlaps = social_monster_overlaps(migrated)
-            crescendo = next(
-                beat["id"]
-                for beat in accepted_outline.value["beats"]
-                if beat["isCrescendo"]
-            )
+            crescendo = the_height(accepted_outline.value["beats"])
             beat_to_plot, _ = plot_derivation.trusted_mappings(accepted_outline)
             climax_id = next(
                 point["location"]
@@ -1100,8 +1095,7 @@ class StoryFirstPipeline:
         finale_choice = None
         choice = _json_value(filled.finale_choice)
         if isinstance(choice, dict):
-            crescendo = next(beat["id"] for beat in accepted_outline.value["beats"] if beat["isCrescendo"])
-            finale_id = world.beat_locations[crescendo]
+            finale_id = world.beat_locations[the_height(accepted_outline.value["beats"])]
             for area in final_areas.areas:
                 if area["areaId"] == choice.get("areaId"):
                     finale = next((loc for loc in area["locations"] if loc["locationId"] == finale_id), None)

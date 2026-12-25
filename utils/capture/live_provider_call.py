@@ -2257,15 +2257,52 @@ class _HttpcoreTraceHandler(logging.Handler):
                 return
 
 
+_LOAD_AHEAD_FLAG = "--load-ahead"
+
+
+def _load_ahead(packages):
+    """Import outside packages before the request is here. Nothing of the game:
+    no config, no settings, no key. Returns the web client's certificates."""
+    if packages == "gemini":
+        from google import genai
+        from google.genai import types  # noqa: F401
+        return None
+    if packages == "openai":
+        # The SDK imports these two (and the types they need) on first use.
+        import openai.resources.chat.completions  # noqa: F401
+        import openai.resources.responses  # noqa: F401
+    import httpcore  # noqa: F401
+    import httpx
+
+    return httpx.create_ssl_context()
+
+
 def _child_main():
     """Private subprocess entry: provider call only, primitive IPC only."""
     request_kwargs = {}
     protocol_stdout = sys.stdout.buffer
+    first = b""
+    certificates = None
+    if _LOAD_AHEAD_FLAG in sys.argv:
+        # utils/capture/waiting_child.py: this child was started before its call.
+        at = sys.argv.index(_LOAD_AHEAD_FLAG)
+        packages = sys.argv[at + 1]
+        del sys.argv[at:at + 2]
+        try:
+            certificates = _load_ahead(packages)
+        except Exception:
+            return 3
+        protocol_stdout.write(b"R\n")
+        protocol_stdout.flush()
+        first = sys.stdin.buffer.read(1)
+        if not first:
+            return 0  # not needed, or the game is gone
     started = time.monotonic()
     phase = _ChildPhaseWriter(protocol_stdout, started)
     try:
-        payload = sys.stdin.buffer.read()
+        payload = first + sys.stdin.buffer.read()
         request = pickle.loads(payload)
+        os.environ.update(request.get("environment") or {})
         messages = request["messages"]
         request_kwargs = request["request_kwargs"]
         correlation = request["correlation"]
@@ -2288,9 +2325,10 @@ def _child_main():
         apply_data_root_path()
         # #1981 S3 (e) H2: each piece of the request body written, so the
         # parent's send bound cuts a stalled upload, never a moving one.
-        from utils.openai_client import set_upload_progress
+        from utils.openai_client import set_loaded_certificates, set_upload_progress
 
         set_upload_progress(lambda written: phase("upload", written))
+        set_loaded_certificates(certificates)
         from core.ai import api_client
 
         response = api_client.create_completion(
@@ -2359,6 +2397,18 @@ class _GenerationReader(threading.Thread):
         self.peer = {}
         self.output = None
         self.finished = False
+        # A child started ahead has its packages loaded.
+        self.ready = False
+        self._ended = threading.Event()
+
+    def wait_ended(self, process, seconds):
+        """Wait up to ``seconds``, or only until the answer is in and the child
+        has exited: the pause between two looks must not add to every call."""
+        if self._ended.wait(seconds) and process.poll() is None:
+            try:
+                process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                pass
 
     def _record(self, line):
         import json
@@ -2435,6 +2485,8 @@ class _GenerationReader(threading.Thread):
                     break
                 if line.startswith(b"P "):
                     self._record(line[2:].decode("ascii", "replace"))
+                elif line == b"R\n":
+                    self.ready = True
                 elif line.startswith(b"E "):
                     try:
                         length = int(line[2:].strip())
@@ -2448,6 +2500,7 @@ class _GenerationReader(threading.Thread):
             pass
         finally:
             self.finished = True
+            self._ended.set()
 
 
 WAIT_PURPOSES = frozenset({
@@ -2551,6 +2604,32 @@ def _reap_stalled_capture_transport(process, reader, writer):
             time.sleep(0.05)
     reader.join()
     writer.join()
+
+
+def _start_child(packages=None, environment=None):
+    """One provider child; with ``packages`` it loads those and then waits."""
+    from utils.provider_gateway import child_argv
+
+    argv = [sys.executable, os.path.abspath(__file__), "--provider-child"]
+    if packages:
+        argv += [_LOAD_AHEAD_FLAG, packages]
+    return subprocess.Popen(
+        child_argv(argv),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=os.getcwd(),
+        env=environment,
+    )
+
+
+def _start_waiting_child(packages):
+    from utils.capture import waiting_child
+
+    process = _start_child(packages, waiting_child.environment())
+    reader = _GenerationReader(process.stdout, time.monotonic())
+    reader.start()
+    return process, reader
 
 
 def _feed_request(request_stdin, request_payload):
@@ -3729,28 +3808,21 @@ def _call_live_provider(
         request_kwargs_sent = frozen_kwargs
         if local_silent_task and silent_reissues >= _LOCAL_SILENT_REISSUE_LIMIT:
             request_kwargs_sent = dict(frozen_kwargs, _local_plain_reply=True)
-        request_payload = pickle.dumps(
-            {
-                "messages": frozen_messages,
-                "request_kwargs": request_kwargs_sent,
-                "correlation": {
-                    "operation_id": operation_id,
-                    "generation": generation,
-                },
+        request = {
+            "messages": frozen_messages,
+            "request_kwargs": request_kwargs_sent,
+            "correlation": {
+                "operation_id": operation_id,
+                "generation": generation,
             },
-            protocol=pickle.HIGHEST_PROTOCOL,
-        )
+        }
+        request_payload = pickle.dumps(request, protocol=pickle.HIGHEST_PROTOCOL)
         check_creator_time()
-        helper_path = os.path.abspath(__file__)
-        from utils.provider_gateway import child_argv
+        from utils.capture import waiting_child
+        waiting = None
         try:
-            process = subprocess.Popen(
-                child_argv([sys.executable, helper_path, "--provider-child"]),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                cwd=os.getcwd(),
-            )
+            waiting = waiting_child.take(request_provider)
+            process = waiting.process if waiting is not None else _start_child()
         except BaseException:
             _log_generation(
                 task_id,
@@ -3835,20 +3907,25 @@ def _call_live_provider(
         process.stdin = None
         writer = threading.Thread(
             target=_feed_request,
-            args=(request_stdin, request_payload),
+            args=(request_stdin, request_payload if waiting is None else pickle.dumps(
+                dict(request, environment=waiting_child.withheld()), protocol=pickle.HIGHEST_PROTOCOL)),
             name="live-provider-request",
             daemon=True,
         )
         writer.start()
         # The child's stdout carries phase lines and then the framed final
         # envelope; one reader thread per generation owns it (#409 Task 1).
-        reader = _GenerationReader(process.stdout, started)
+        if waiting is not None:
+            reader = waiting.reader
+        else:
+            reader = _GenerationReader(process.stdout, started)
+            reader.start()
         process.stdout = None
-        reader.start()
         current_reader["reader"] = reader
         current_reader["started"] = started
         current_reader["window"] = window
         next_heartbeat = started + _HEARTBEAT_SECONDS
+        next_child_prepared = False
         envelope = None
         superseded_error = None
         spend_recorded = False
@@ -3871,9 +3948,37 @@ def _call_live_provider(
                     break
                 check_creator_time()
                 if process.poll() is not None and reader.finished:
+                    if waiting is not None and reader.output is None and not reader.phases:
+                        # The waiting child ended before it read the request,
+                        # so nothing was sent: this try goes on with a child
+                        # of its own, as without a waiting one.
+                        waiting = None
+                        writer.join()
+                        try:
+                            process = _start_child()
+                        except OSError:
+                            break
+                        request_stdin, process.stdin = process.stdin, None
+                        writer = threading.Thread(
+                            target=_feed_request, args=(request_stdin, request_payload),
+                            name="live-provider-request", daemon=True,
+                        )
+                        writer.start()
+                        started = time.monotonic()
+                        reader = _GenerationReader(process.stdout, started)
+                        process.stdout = None
+                        reader.start()
+                        current_reader["reader"] = reader
+                        current_reader["started"] = started
+                        continue
                     output = reader.output
                     break
                 state = reader.snapshot()
+                if "sent" in state["phases"] and not next_child_prepared:
+                    # The model has the request now: the time to start the
+                    # next call's child without anyone waiting for it.
+                    next_child_prepared = True
+                    waiting_child.prepare(request_provider, _start_waiting_child)
                 now = time.monotonic()
                 if (
                     # #1981 S3 (owner, 2026-12-11): off the ladder, today's
@@ -3989,7 +4094,7 @@ def _call_live_provider(
                 if background_capture:
                     scope.sealed.wait(max(0, min(0.025, remaining)))
                 else:
-                    time.sleep(max(0, min(0.25, remaining)))
+                    reader.wait_ended(process, max(0, min(0.25, remaining)))
                 if time.monotonic() >= next_heartbeat and not creator_check:
                     emit_status(
                         wizard_heartbeat() if setup_line else (
@@ -4016,6 +4121,9 @@ def _call_live_provider(
                 ).start()
             end_build_attempt(shown.pop("build_attempt", None))
         phase_state = reader.snapshot()
+        if output and superseded_error is None:
+            # Its idle time starts now; or the answer came between two looks.
+            waiting_child.prepare(request_provider, _start_waiting_child)
         if superseded_error is None:
             try:
                 _check_live_authority(scope, authority_check)
@@ -4577,4 +4685,9 @@ def _call_live_provider(*args, **kwargs):
 
 
 if __name__ == "__main__":
-    sys.exit(_child_main())
+    # The answer is framed and flushed, and this process holds nothing else to
+    # save. Taking the interpreter apart (over a thousand SDK modules) only
+    # keeps the player waiting: the parent goes on once this process is gone.
+    child_status = _child_main()
+    logging.shutdown()
+    os._exit(child_status)

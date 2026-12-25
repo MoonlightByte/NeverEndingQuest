@@ -1837,7 +1837,8 @@ def test_the_player_can_change_the_adventure_in_the_hero_talk(scoped, monkeypatc
     assert scoped._startup_progress(conversation)["module"] == "Low_Road"
     out = capsys.readouterr().out
     assert "Low Road it is!" in out and "Not heard." not in out
-    assert not any('"adventure"' in m["content"] or "Not heard." in m["content"] for m in conversation)
+    assert not any('"adventure"' in m["content"] for m in conversation if m["role"] == "assistant")
+    assert not any("Not heard." in m["content"] for m in conversation)
 
 
 def test_a_change_to_a_harder_adventure_brings_its_warning(scoped, monkeypatch):
@@ -1878,6 +1879,57 @@ def test_an_empty_word_that_is_an_adventures_name_is_that_adventure(wizard):
     assert wizard._wanted_adventure(dict(adventure="none"), here, []) is None
     with pytest.raises(ValueError, match="can only be one of: None"):
         wizard._wanted_adventure(dict(adventure="nothing"), here, [none])
+
+
+def _taken(wizard, wanted, here, *others):
+    """The name of the adventure the talk goes on with, or what is sent back."""
+    try:
+        found = wizard._wanted_adventure(dict(adventure=wanted), here, list(others))
+    except ValueError as fault:
+        return str(fault).split(": ", 1)[1]
+    return found["name"] if found else here["name"]
+
+
+def test_the_label_the_note_lists_is_that_adventure(scoped, monkeypatch):
+    # replay200: 6 of 32 answers that changed the adventure wrote it as the note does, with its levels.
+    here, low = _adventure("High_Keep", 3, 5), _adventure("Low_Road", 1, 2)
+    assert scoped._change_note([low]).endswith("The others: %s." % _LOW)
+    assert _taken(scoped, _LOW, here, low) == "Low_Road" and _taken(scoped, _HIGH, here, low) == "High_Keep"
+    assert _taken(scoped, _HIGH, here) == "High_Keep"  # no other can be named in this turn
+    for near in ("Low Road (Levels 1-3)", "Low Road (1-2)", "The Low Road", "Low Road, please", "low road (levels 1-2)", _LOW + "."):
+        assert _taken(scoped, near, here, low) == "Low Road", near
+    bare = {k: v for k, v in _adventure("Dry_Well").items() if k != "level_range"}
+    assert _taken(scoped, "Dry Well (Level range unknown)", here, bare) == "Dry_Well"
+    conversation, calls = _change_talk(scoped, monkeypatch, "High_Keep", (None, [_change_turn("High Keep, then!", _HIGH)]),
+                                       ("The other one.", [_change_turn("x", _LOW), _change_turn("Low Road it is!", _LOW)]))
+    assert len(calls) == 3 and not any("can only be" in str(note.get("engine_answer")) for note, _ in calls)
+    assert scoped._startup_progress(conversation)["module"] == "Low_Road"
+
+
+def test_two_adventures_of_one_title_stay_apart(wizard):
+    tower = lambda name, *levels: dict(_adventure(name, *levels), display_name="Tower")  # noqa: E731
+    here, one, two = _adventure("High_Keep", 3, 5), tower("Tower", 1, 2), tower("Tower_2", 3, 4)
+    labels = "Tower (Levels 1-2), Tower (Levels 3-4)"
+    # The title alone decides nothing, also when one of the two is the adventure of the talk.
+    assert _taken(wizard, "Tower", here, one, two) == _taken(wizard, "Tower", one, two) == labels
+    for start in ((here, one, two), (one, two), (two, one)):
+        assert _taken(wizard, "Tower (Levels 1-2)", *start) == "Tower"
+        assert _taken(wizard, "Tower (Levels 3-4)", *start) == _taken(wizard, "Tower_2", *start) == "Tower_2"
+    # Of the same levels as well: the name of the installed adventure.
+    twin = tower("Tower_3", 3, 4)
+    assert _taken(wizard, "Tower (Levels 3-4)", here, two, twin) == "Tower_2, Tower_3"
+    alike = tower("Tower_4", 1, 2)  # and one of the two is named as both are titled
+    assert _taken(wizard, "Tower (Levels 1-2)", here, one, alike) == "Tower, Tower_4"
+    assert _taken(wizard, "Tower", here, one, alike) == "Tower" and _taken(wizard, "Tower_4", one, alike) == "Tower_4"
+    assert _taken(wizard, "Tower_3", two, twin) == "Tower_3" and _taken(wizard, "Tower_2", two, twin) == "Tower_2"
+
+
+def test_the_guides_form_has_the_field_its_note_asks_for():
+    from utils.startup_contract import _scoped_reply_schema, startup_response_schema
+    shown = startup_response_schema(scoped=True)
+    assert list(shown["properties"])[:4] == ["version", "decision", "adventure", "narration"]
+    assert shown["properties"]["adventure"] == {"type": ["string", "null"]} == _scoped_reply_schema()["properties"]["adventure"]
+    assert "adventure" not in shown["required"] and "adventure" not in startup_response_schema()["properties"]
 
 
 def test_the_plain_words_after_a_handed_back_turn_name_no_other_adventure(scoped, monkeypatch):
@@ -2280,8 +2332,9 @@ def test_the_engine_author_offers_only_the_scope_options():
     # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
     # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
     # language from a species (beyond Common, only the class's and the language choice's), W7 what the choice
-    # itself does, before its options; the options as data (choice_turn.options, in place of listed; replay73).
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "97fe758b3b01"
+    # itself does, before its options; the options as data (choice_turn.options, in place of listed; replay73);
+    # the field adventure in the form, before narration, no other word (replay200).
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "40fdf3c33304"
 
 
 @pytest.mark.parametrize("decision, items, digest", [

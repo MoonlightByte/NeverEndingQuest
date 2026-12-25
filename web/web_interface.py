@@ -559,7 +559,14 @@ def _flush_learned_record():
     """#1981 S3 (d), the auditor's R1: the game's own exits end the process
     with os._exit, which skips atexit; write the learned record's last tries
     first, waiting at most response_times.EXIT_FLUSH_SECONDS (1 s). Never
-    raises, so the exit always follows."""
+    raises, so the exit always follows. A provider child that waits for the
+    next call ends here too."""
+    try:
+        from utils.secret_store import drop_waiting_child
+
+        drop_waiting_child()
+    except BaseException:
+        pass
     try:
         from utils import response_times
 
@@ -8685,6 +8692,7 @@ def handle_generate_unified_assets(data):
 @socketio.on('trigger_update')
 def handle_trigger_update():
     """Handle auto-update request from client"""
+    from utils.capture import waiting_child
     from utils.provider_gateway import hosted_settings_refusal
     if hosted_settings_refusal(emit, 'trigger_update'):
         return
@@ -8703,6 +8711,7 @@ def handle_trigger_update():
     try:
         error_payload = _run_web_update()
     finally:
+        waiting_child.release()
         # A requester can retry as soon as it receives the owner's failure.
         with _web_update_admission_lock:
             _web_update_active = False
@@ -8720,6 +8729,7 @@ def _notify_web_update(event_type, payload):
 
 def _run_web_update():
     import subprocess
+    from utils.capture import waiting_child
 
     update_state = {
         'status': 'running', 'log': [], 'error': None, 'complete': None,
@@ -8774,6 +8784,7 @@ def _run_web_update():
         emit_update('update_log', {'message': f'Git: {result.stdout.strip()}'})
 
         # Step 2: Pip install
+        waiting_child.hold()  # until the restart, or handle_trigger_update's release
         emit_update('update_log', {'message': 'Updating dependencies...'})
 
         pip_cmd = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt", "--upgrade"]

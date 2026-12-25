@@ -58,6 +58,7 @@ FOR EVERY QUEST THAT YOU WRITE, by its id:
    - label: the deed in plain words, 8 to 64 characters, beginning with a verb. The player reads it in the journal, so it gives away nothing that the quest's text does not tell.
    - locationId: the place where it is done. Every way of the deed must be in this place.
    - after: ids of deeds that stand before it in the same quest and without which it cannot be done. Leave it empty if the order does not matter.
+   - needs: only beside a check, and empty for most checks. The keys of the things without which nobody could do this work: the fuel of a fire that is to be lit, the one tool that a lock yields to. One of them is enough, and without any of them nobody can try the check. Such a thing lies in one of the places, or a deed adds it as newThing. Taking it is a deed of its own that stands before this one. No deed before this one gives the thing away, and what one piece of work uses up, no second one needs. Where skill, bare hands or any common tool will do, leave needs empty. Where giving the thing away is the whole deed, it is handedOver, not needs.
    - Give the ordinary way first. Where the deed is to get past a person or creature, it is also done when that one is gone: give that way too.
    - A deed that takes a thing is done by taking it and by nothing else. Beating, persuading or finding out something does not put the thing into the party's hands.
    - A check, thing, puzzle, person or creature marks one deed only in the whole adventure. Where one of them plainly belongs to another quest, leave it to that quest and give yours a way of its own.
@@ -76,7 +77,7 @@ REPAIR. The quests have been answered already. The game has held the whole answe
 # For a local model only: the others are given the form itself (answer_schema).
 FORM = '''
 Return ONLY one JSON object of this form, with the ids of the places, checks, people, things and puzzles as they stand above:
-{"quests": [{"id": "PP001", "text": null, "title": null, "deeds": [{"id": "first", "label": "...", "locationId": "A01", "after": [], "checks": [], "newCheck": null, "found": [], "newThing": null, "handedOver": [], "gone": [], "solved": [], "beingThere": false}], "doneWhen": "Done when ...", "search": false, "tells": [{"locationId": "A01", "line": "..."}]}]}
+{"quests": [{"id": "PP001", "text": null, "title": null, "deeds": [{"id": "first", "label": "...", "locationId": "A01", "after": [], "checks": [], "newCheck": null, "needs": [], "found": [], "newThing": null, "handedOver": [], "gone": [], "solved": [], "beingThere": false}], "doneWhen": "Done when ...", "search": false, "tells": [{"locationId": "A01", "line": "..."}]}]}
 The last main step also has "ending": "...", the id of one of its deeds.
 A newCheck that is not null: {"stat": "skill:athletics", "dc": 12, "does": "..."}, its stat one of %s.
 A newThing that is not null: {"itemKey": "...", "name": "...", "description": "...", "lies": "...", "loot": null}.'''
@@ -209,14 +210,21 @@ class Adventure:
         alike = collections.Counter(stat for stat, _ in found)
         return {"%s/%s/%d" % (ident, *stat): line for stat, line in found if alike[stat] == 1}
 
-    def reached(self):
-        """The places to which a way leads from the start."""
+    def reached(self, openly=False):
+        """The places to which a way leads from the start; ``openly``: without the ways that the signpost keeps to
+        itself (utils/quest_leads.py), the hidden ones and those by a secret door."""
+        from utils.quest_leads import HIDDEN_WAYS, _secret
+
+        nodes = {ident: {"location_data": room} for ident, room in self.rooms.items()}
+        marks = self.declaration.get(HIDDEN_WAYS)
+        marks = None if marks is None else {(row["from"], row["to"]) for row in marks}
         start = self.start or next(iter(self.rooms))
         seen, todo = {start}, [start]
         while todo:
-            room = self.rooms[todo.pop()]
+            here = todo.pop()
+            room = self.rooms[here]
             for to in [*(room.get("connectivity") or []), *(room.get("areaConnectivityId") or [])]:
-                if to in self.rooms and to not in seen:
+                if to in self.rooms and to not in seen and not (openly and _secret(nodes, marks, (), here, to)):
                     seen.add(to)
                     todo.append(to)
         return seen
@@ -336,6 +344,7 @@ def answer_schema(adv, only):
     if marks:
         deed["checks"] = _list(_one_of(marks))
     deed["newCheck"] = _or_null(_object(stat=_one_of(NEW_STATS), dc=number, does=text))
+    deed["needs"] = _list(text)
     if adv.lies:
         deed["found"] = _list(_one_of([key for key in adv.items if key in adv.lies]))
     deed["newThing"] = _or_null(_object(itemKey=text, name=text, description=text, lies=text, loot=_or_null(number)))
@@ -406,6 +415,14 @@ def ways(deed):
     return out + ([("visit", where)] if deed.get("beingThere") else [])
 
 
+TO_FIND = "Find: %s"  # the label of a deed that the code adds; the player reads it, so it says no more than the name
+
+
+def needs(deed):
+    """The keys of the things of which the deed's check needs one. No way of its own, and nothing without a check."""
+    return list(dict.fromkeys(deed.get("needs") or [])) if deed.get("checks") or deed.get("newCheck") else []
+
+
 SPOKEN = {"gone": "end of"}  # how a way is called in a fault, where that is not its kind
 
 
@@ -468,6 +485,7 @@ class _Tidy:
             quest["ending"] = names.get(quest["ending"], quest["ending"])
         for deed in quest["deeds"]:
             deed["handedOver"] = [keys.get(key, key) for key in deed.get("handedOver") or []]
+            deed["needs"] = [keys.get(key, key) for key in needs(deed)]
         goals = {deed["locationId"] for deed in quest["deeds"]}
         # Who stands at the goal need not tell the way.
         quest["tells"] = [row for row in quest["tells"] if row["locationId"] not in goals]
@@ -545,6 +563,15 @@ def joined(adv, answers, before=None):
 
 # The check --------------------------------------------------------------------
 
+def _out_of_reach(adv, key, new, reached):
+    """Why the party cannot get this thing at all, or None."""
+    if key not in adv.lies and key not in new:
+        return "nobody can get %r: it lies nowhere, and no deed adds it as newThing" % key
+    if key not in new and not reached.intersection(adv.lies[key]):
+        return "nobody can get %r: no way leads from the start to %s" % (key, " or ".join(adv.lies[key]))
+    return None
+
+
 def _way_faults(adv, quest_id, deed, new, reached):
     """What is wrong with each way of one deed."""
     where, room = deed["locationId"], adv.rooms[deed["locationId"]]
@@ -567,10 +594,9 @@ def _way_faults(adv, quest_id, deed, new, reached):
             yield "%s lies at %s, not here" % (key, " and ".join(adv.lies[key]))
         if kind == "thing" and key not in adv.lies and key not in new:
             yield "%s lies nowhere" % key
-        if kind == "handing over" and key not in adv.lies and key not in new:
-            yield "nobody can get %r: it lies nowhere, and no deed adds it as newThing" % key
-        elif kind == "handing over" and key not in new and not reached.intersection(adv.lies[key]):
-            yield "nobody can get %r: no way leads from the start to %s" % (key, " or ".join(adv.lies[key]))
+        lost = _out_of_reach(adv, key, new, reached) if kind == "handing over" else None
+        if lost:
+            yield lost
         if kind == "puzzle" and adv.puzzles.get(key, {}).get("locationId") != where:
             yield "the puzzle %s is not here" % key
 
@@ -672,6 +698,47 @@ def _ending_faults(adv, quest):
         yield "the story ends with %s, and none of its deeds is the end of that one (gone)" % " or ".join(foes)
 
 
+def _added(quests):
+    return {deed["newThing"]["itemKey"] for quest in quests for deed in quest["deeds"] if deed.get("newThing")}
+
+
+def _earlier(quest, ident):
+    """The ids of the deeds that stand before this one in its quest."""
+    after = {deed["id"]: deed["after"] for deed in quest["deeds"]}
+    out, todo = set(), [ident]
+    while todo:
+        new = set(after.get(todo.pop(), ())) - out
+        out |= new
+        todo += new
+    return out
+
+
+def _needs_faults(adv, quests, reached, new):
+    """[(quest id, deed id, what is wrong)]: a thing that a check needs lies where the party can get it, it is not taken
+    only after the check, and nobody has it given away by then."""
+    steps = [step["id"] for step in adv.steps]
+    for quest in quests:
+        for deed in quest["deeds"]:
+            for key in needs(deed):
+                lost = _out_of_reach(adv, key, new, reached)
+                if lost:
+                    yield quest["id"], deed["id"], lost
+                for other in quests:
+                    # Of two steps of the main story, the later one is not open before the earlier one is done.
+                    if {quest["id"], other["id"]} <= adv.main and steps.index(quest["id"]) < steps.index(other["id"]):
+                        continue
+                    for row in other["deeds"]:
+                        own = [kind for kind, its in ways(row) if its == key and kind in ("thing", "handing over")]
+                        later = other is quest and deed["id"] in _earlier(quest, row["id"])
+                        if "thing" in own and later:
+                            yield quest["id"], deed["id"], "it needs %r, and the deed that takes it comes after it" % key
+                        if "handing over" in own and not later:
+                            yield quest["id"], deed["id"], (
+                                'it needs %r, and the deed "%s" of %s may have given it away by then; %s' % (
+                                    key, row["label"], other["id"], "let that deed stand behind this one and name this one "
+                                    "in its after" if other is quest else "name another thing, or none"))
+
+
 def _double_faults(adv, quests):
     """What marks two deeds, for the one that has the lesser right to it."""
     users, label = collections.defaultdict(list), {}
@@ -704,10 +771,10 @@ def faults(adv, answer, only=None):
     quests = answer["quests"]
     got = {quest["id"] for quest in quests}
     out = [(ident, "is missing") for ident in only or [quest["id"] for quest, _ in adv.quests] if ident not in got]
-    new = {deed["newThing"]["itemKey"] for quest in quests for deed in quest["deeds"] if deed.get("newThing")}
-    reached = adv.reached()
+    new, reached = _added(quests), adv.reached()
     for quest in quests:
         out += [(quest["id"], text) for text in _quest_faults(adv, quest, reached, new)]
+    out += [(ident, 'deed "%s": %s' % (deed, text)) for ident, deed, text in _needs_faults(adv, quests, reached, new)]
     return list(dict.fromkeys([*out, *_double_faults(adv, quests)]))
 
 
@@ -721,7 +788,7 @@ def _lean(adv, answer):
     quest keeps a deed that is more than a visit. A deed without any way is done by a search, in its own words: nearly
     always it is a thing to find that the answer forgot to add (17 of 18 in 749 recorded deeds)."""
     out = copy.deepcopy(answer)
-    none = {"checks": [], "newCheck": None, "handedOver": [], "gone": [], "solved": [], "beingThere": False}
+    none = {"checks": [], "newCheck": None, "needs": [], "handedOver": [], "gone": [], "solved": [], "beingThere": False}
     for quest in out["quests"]:
         for deed in quest["deeds"]:
             if {kind for kind, _ in ways(deed)} > {"thing"}:
@@ -770,12 +837,19 @@ def _mend_ending(quest):
         deed["after"] = [ident for ident in deed["after"] if ident != quest.get("ending")]
 
 
+def _without_lost(adv, quests):
+    """The same quests. A check whose thing cannot be had by then needs nothing: anybody can try it, as any other check."""
+    lost = {row[:2] for row in _needs_faults(adv, quests, adv.reached(), _added(quests))}
+    return [dict(quest, deeds=[dict(deed, needs=[]) if (quest["id"], deed["id"]) in lost else deed for deed in quest["deeds"]])
+            for quest in quests] if lost else quests
+
+
 def usable(adv, answer):
     """What can be taken. A quest that something is still wrong with stays as T037 wrote it."""
     whole = _lean(adv, answer)["quests"]
 
     def kept(ids):
-        return {"quests": [quest for quest in whole if quest["id"] in ids]}
+        return {"quests": _without_lost(adv, [quest for quest in whole if quest["id"] in ids])}
 
     ids = {quest["id"] for quest in whole}
     while True:
@@ -834,6 +908,32 @@ def ask_for_deeds(adv, ask, once=False):
     good = usable(adv, answer)
     last = {quest["id"]: quest for quest in [*whole, *answer["quests"]]}  # the last round leaves out what cannot be used
     return dict(good, said=only_said(adv, {"quests": list(last.values())}, good))
+
+
+def with_needed_things(adv, answer):
+    """A step of the main story that gives away a thing which no main step up to it finds, only a side quest or nobody:
+    it gets the finding as a deed of its own, so that the main story alone can be played to its end. The side quest
+    keeps its deed: taking the thing does both. Not where only a hidden way leads: the signpost would not name the place,
+    and the giving would wait for it."""
+    out = copy.deepcopy(answer)
+    lies = {deed["newThing"]["itemKey"]: [deed["locationId"]] for deed in _deeds(out) if deed.get("newThing")}
+    names = {deed["newThing"]["itemKey"]: deed["newThing"]["name"] for deed in _deeds(out) if deed.get("newThing")}
+    lies, names = {**adv.lies, **lies}, {**adv.items, **names}
+    found, reached, rows = set(), adv.reached(openly=True), {quest["id"]: quest for quest in out["quests"]}
+    for quest in (rows[quest["id"]] for quest, parent in adv.quests if parent is None and quest["id"] in rows):
+        found |= {key for deed in quest["deeds"] for kind, key in ways(deed) if kind == "thing"}
+        for deed in list(quest["deeds"]):
+            wanted = [key for _, key in ways(deed)] if {kind for kind, _ in ways(deed)} == {"handing over"} else []
+            where = next((room for key in wanted[:1] for room in lies.get(key, ()) if room in reached), None)
+            if where is None or found.intersection(wanted):
+                continue
+            key, ids = wanted[0], {other["id"] for other in quest["deeds"]}
+            ident = next(name for name in ("d%d" % n for n in range(1, 99)) if name not in ids)
+            quest["deeds"].insert(quest["deeds"].index(deed), {
+                "id": ident, "label": TO_FIND % _text(names[key]), "locationId": where, "after": [], "found": [key]})
+            deed["after"] = [*deed["after"], ident]
+            found.add(key)
+    return out
 
 
 # Asking, before the publication lock --------------------------------------------
@@ -975,14 +1075,16 @@ def _part(deed):
         by_kind[kind].append(key)
     done = {}
     if by_kind["check"]:
-        done["checks"] = [{"locationId": ident, "stat": stat, "dc": int(dc)}
+        wanted = {"needs": needs(deed)} if needs(deed) else {}
+        done["checks"] = [{"locationId": ident, "stat": stat, "dc": int(dc), **wanted}
                           for ident, stat, dc in (key.split("/") for key in by_kind["check"])]
     if by_kind["thing"]:
         done["found"] = by_kind["thing"]
     if by_kind["handing over"]:
         done["handedOver"] = [{"itemKey": key, "locationId": where} for key in by_kind["handing over"]]
     if by_kind["gone"]:
-        done["resolved"] = [dict(zip(("locationId", "occupant"), key.split("/", 1))) for key in by_kind["gone"]]
+        # Who stands down lets the party pass, and is paid for it: here that does the deed as well (#2577).
+        done["resolved"] = [dict(zip(("locationId", "occupant"), key.split("/", 1)), standsDown=True) for key in by_kind["gone"]]
     if by_kind["puzzle"]:
         done["solved"] = by_kind["puzzle"]
     if by_kind["visit"]:
@@ -1121,6 +1223,9 @@ def publish_quests(builder, folder, module, normalization):
             else:
                 fit.add(quest["id"])
         good = usable(adv, {"quests": [quest for quest in answer["quests"] if quest["id"] in fit]})
+        whole = with_needed_things(adv, good)
+        if whole != good and not _refused(folder, adv, module, whole, {quest["id"] for quest in whole["quests"]}):
+            good = whole
         answer = dict(good, said={**planned.get("said", {}), **only_said(adv, planned, good)})
         if not answer["quests"] and not answer["said"]:
             return []

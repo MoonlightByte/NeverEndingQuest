@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.56] - 2026-12-25
+
+### Added
+- An enemy whom the adventure gives no rating is now worth XP too, the same for a peace, a flight or a won fight, once (#2577).
+- New adventures: when a step is about a foe, a truce with that foe can end the step, where the creator says so (#2577).
+
+### Changed
+- Every answer of the AI starts sooner: the game gets the next call ready while you read. It does so only while the computer has memory to spare (#2577).
+- New adventures: in an area for levels 1 to 4, one puzzle pays at most 450 XP. Until now it could pay 1100, more than a new hero needs for two levels (#2577).
+
+### Fixed
+- When you ask the guide of a new game for another adventure, the game now changes to it. Until now the guide sometimes agreed and nothing happened (#2577).
+- In a fight, a hero who still has a spell slot is now told far less often that none is left. Until now this happened often when they cast a healing spell on themself (#2577).
+- When you type too few or too many numbers for a roll of several dice in a fight, the game asks you again. Until now the turn could stop there (#2577).
+- When a quest asks you to give away a thing that you do not have, the journal and the storyteller now lead you to the place where it lies. New adventures: the main story itself finds every thing that one of its steps gives away, so nobody has to do a side quest to reach the end (#2577).
+- New adventures: when a check needs a certain thing, the storyteller knows it and tells you what is missing before you roll (#2577).
+- You can hand a thing to anybody who is with you, not only to somebody of your party: the bell to the one who lost it, the letter to its owner. The rules engine takes it off your sheet, and the quest counts it as handed over. The storyteller's reviewer accepts both ways in which such a gift can be written down. Until now it often had to try again (#2577).
+- The storyteller's reviewer no longer asks for a report on a quest step that the game records by itself, and no longer believes that you still have a thing of the adventure that you gave away or used up (#2577).
+
 ## [1.2.55] - 2026-12-25
 
 ### Added

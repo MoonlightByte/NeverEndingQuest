@@ -5129,6 +5129,17 @@ def test_the_reviewer_ends_a_wait_in_the_next_reply():
     assert "\n   1b. %s\n" % rule in (root / "prompts/validation/validation_prompt.txt").read_text(encoding="utf-8")
 
 
+def test_the_reviewer_leaves_the_way_of_a_gift_open():
+    """Kit 216: a thing for a person who is not of the party went by transferItem, and today's words refused it 3 times of 3 (#2577)."""
+    from main import load_validation_prompt
+
+    rule = (" A thing that goes to a person who is here and not in the party may leave by transferItem or by updateCharacterInfo on"
+            " the giver: never reject a draft for the choice between the two. ")
+    root = Path(__file__).resolve().parents[1]
+    assert "with storageInteraction, or one-sided.%sCoins between party" % rule in load_validation_prompt()
+    assert "or as a one-sided action.%sA trade is two" % rule in (root / "prompts/validation/validation_prompt.txt").read_text(encoding="utf-8")
+
+
 def _after(game, here, moves, **map_view):
     """The party at `here` after these moves; the player's map shows their ends as visited too."""
     import json
@@ -7720,6 +7731,11 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     for index, done, word in ((0, dict(checks=[dict(locationId="R09", stat="skill:athletics", dc=12)]), "'R09'"),
                               (0, dict(checks=[dict(locationId="R01", stat="skill:perception", dc=12)]), "checks"),
                               (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc="12")]), "checks"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide", "coat"])]), "'coat'"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=[])]), "`needs`"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs="hide")]), "`needs`"),
+                              (0, dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide"]),
+                                               dict(locationId="R01", stat="skill:arcana", dc=12)]), "the same things"),
                               (1, dict(found=["coat"]), "'coat'"), (1, dict(found=["coal"]), "'coal'"), (1, dict(handedOver=[dict(itemKey="coat", locationId="R01")]), "'coat'"),
                               (2, dict(resolved=[dict(locationId="R01", occupant="nobody")]), "'nobody'"),
                               (3, dict(solved=["other"]), "'other'"), (3, dict(visited="R01"), "visited"),
@@ -7730,6 +7746,9 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
         (fault,) = quest_parts.faults(dict(plotPoints=[dict(id="PP001", parts=[dict(good[4], locationId=place)])]), {"R01": room}, dict, (), ())
         assert fault == "PP001.gate: place %r is not a location" % (place,)
     assert errors([dict(good[4], locationId="R01")]) == [] and errors([dict(good[4], locationId="R09")]) == ["SQ001.gate: place 'R09' is not a location"]
+    fuelled = [dict(good[0], done=dict(checks=[dict(locationId="R01", stat="skill:athletics", dc=12, needs=["hide"]),
+                                               dict(locationId="R01", stat="skill:arcana", dc=12, needs=["hide"])]))]
+    assert errors(fuelled) == []  # what the check needs is a thing of the module
     assert errors([]) == ["SQ001: parts are not usable"]
     assert errors(good[:1]) == []  # a quest may be one deed
     assert errors(good[-1:], tells=["R01"]) == []  # a search says where the party can hear of its goal
@@ -7742,7 +7761,7 @@ def test_a_part_that_names_nothing_real_is_reported(tmp_path):
     schema = json.loads((root / "schemas/plot_schema.json").read_text())["properties"]["plotPoints"]["items"]["properties"]
     assert schema["parts"] == schema["sideQuests"]["items"]["properties"]["parts"]
     from jsonschema import Draft7Validator
-    Draft7Validator(schema["parts"]).validate(good)
+    Draft7Validator(schema["parts"]).validate(good + [dict(fuelled[0], id="coal")])
     assert quest_parts.read(dict(parts=good)) == good
 
 
@@ -7809,7 +7828,8 @@ _FORGE_ROOMS = {
 
 
 def _forge_deed(ident, label, where, **ways):
-    return dict(dict(id=ident, label=label, locationId=where, after=[], checks=[], newCheck=None, newThing=None, handedOver=[], gone=[], beingThere=False), **ways)
+    return dict(dict(id=ident, label=label, locationId=where, after=[], checks=[], newCheck=None, needs=[], newThing=None, handedOver=[], gone=[],
+                     beingThere=False), **ways)
 
 
 def _forge_quest(ident, *deeds, text=None, title=None, search=False, tells=(), **ending):
@@ -8188,7 +8208,7 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
     assert side["description"].startswith("Bram Oke misses") and side["parts"] == [
         dict(id="d1", label="Find the brass valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
         dict(id="d2", label="Bring the valve to Bram Oke", locationId="A03", after=["d1"], done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="A03")]))]
-    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound")])
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound", standsDown=True)])
     # The side quest belongs to the places of its deeds, and there the storyteller is told of it; a main step has none.
     from utils.plot_formatting import format_plot_for_ai
     assert side["involvedLocations"] == ["A02", "A03"] and not {"involvedLocations"} & {*first, *second}
@@ -8411,7 +8431,7 @@ def test_the_quests_follow_the_ids_of_the_published_adventure(forge_writer):
     assert written == ["PP001", "SQ001", "PP002"]
     assert [(p["locationId"], p["done"]["checks"][0]["locationId"]) for p in first["parts"]] == [("D02", "D02"), ("D03", "D03"), ("E01", "E01")]
     assert first["sideQuests"][0]["parts"][1]["done"] == dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="D03")])
-    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="E01", occupant="slag_hound")])
+    assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="E01", occupant="slag_hound", standsDown=True)])
     assert len(_forge_read(folder, "areas/R001.json")["locations"][0]["plotHooks"]) == 2
 
 
@@ -8993,6 +9013,48 @@ def _forge_outline(threads=3, **last):
         creatureBriefs=[_slag_hound()], continuityTreatment=[], openingWeather="Clear", openingPoliticalClimate="Calm")
 
 
+def _two_heights():
+    """The three smithies, where the second one is told as a height already, before the last."""
+    outline = _forge_outline(3, isCrescendo=True)
+    outline["beats"][1]["isCrescendo"] = True
+    return outline
+
+
+@pytest.mark.parametrize("heights, last, height", [
+    ((3,), 3, 3), ((2, 3), 3, 3),
+    ((2,), 3, 2), ((1, 2), 3, 2),  # a farewell comes after it: the fight stays where it was told
+    ((2, 3), 2, 2), ((1, 2, 3), 0, 3)])
+def test_the_last_fight_is_at_the_height_that_ends_the_story(heights, last, height):
+    """``last``: the beat that no other follows; 0: none follows another."""
+    from core.generators.story_first.compilers import the_height
+
+    before = {3: {2: [1], 3: [2]}, 2: {3: [1], 2: [3]}, 0: {}}[last]
+    beats = [dict(id="B00%d" % n, prerequisites=["B00%d" % to for to in before.get(n, [])], isCrescendo=n in heights, optionalTerminal=False) for n in (1, 2, 3)]
+    assert the_height(beats) == "B00%d" % height
+
+
+def test_every_step_of_the_making_means_the_same_last_fight(tmp_path, monkeypatch):
+    """With two heights the first one had it, and the last smithy, which ends the story, was without."""
+    def rooms(known):
+        known["A02"]["npcs"] = [dict(name="Slag Hound", disposition="hostile")]
+
+    def fight(answer):
+        if '"B01"' in str(answer).replace("'", '"'):
+            answer["combatFinale"] = [dict(roster="npcs", index=0, targetCR=1)]
+
+    outline = _two_heights()
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, {}, {}, {}, _forge_advice(1, 2), rooms=rooms, outline=outline, answers=[fight, fight])
+    assert [("Finale location ID: \"B01\"" in prompt, "Finale location ID:" in prompt) for prompt in sent["T026"]] == [(False, False), (True, True)]
+    assert len(sent["T101"]) == 3 and 'CLIMAX LOCATION:\n"B01"' in sent["T102"][0]
+    assert {room["locationId"] for area in done.areas for room in area["locations"] for npc in room["npcs"] if npc["name"] == "Slag Hound"} == {"B01"}
+    assert (done.finale_choice["locationId"], done.finale_choice["roster"]) == ("B01", "npcs")
+
+
+def test_the_advice_for_the_last_fight_is_kept_where_nobody_is_both(tmp_path, monkeypatch):
+    done, _ = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2, guards=()), rooms=lambda known: known["B01"].update(npcs=[]), outline=_two_heights())
+    assert [room["locationId"] for area in done.areas for room in area["locations"] if "LEVEL GUIDANCE:" in room["dmInstructions"]] == ["B01"]
+
+
 def _slag_hound(**other):
     return dict(dict(name="Slag Hound", concept="A hound made of slag and heat.", storyRole="It keeps the last smithy.", targetCR=1, requiresSubmergedMovement=False, requiresUnsupportedSense=False), **other)
 
@@ -9100,9 +9162,9 @@ def test_a_foe_is_as_strong_as_its_place_and_the_party(heroes, rows):
 @pytest.mark.parametrize("party, hounds, rats, wolf", [((), 0.25, 0.5, 0.25), (("Mira", "Orrin"), 0.5, 1, 0.5), (("Mira", "Orrin", "Pell"), 1, 1, 1)])
 def test_the_story_gets_its_foes_by_place_and_by_who_plays(party, hounds, rats, wolf):
     """Kit 189: the first foe of an adventure was of CR 1, and a hero of level 1 alone lost to it more often than won."""
-    out = _forge_outline()
+    out = _forge_outline(isCrescendo=True)
     out["opposition"]["name"] = "The cold"
-    out["areas"][1]["foe"]["creature"] = "Soot Rat"  # at B003, which ends the story
+    out["areas"][1]["foe"]["creature"] = "Soot Rat"  # at B003, the height that ends the story
     out["creatureBriefs"] = [_slag_hound(targetCR=3), _slag_hound(name="Soot Rat", targetCR=0), _slag_hound(name="Wolf", targetCR=4), _slag_hound(name="Moth", targetCR=0.125)]
     ratings = lambda story: {brief["name"]: brief["targetCR"] for brief in _forge_story(story, party=party)[0].value["creatureBriefs"]}  # noqa: E731
     assert ratings(out) == {"Slag Hound": hounds, "Soot Rat": rats, "Wolf": wolf, "Moth": 0.125}  # the moth is nobody's foe, and may be weak
@@ -9112,6 +9174,26 @@ def test_the_story_gets_its_foes_by_place_and_by_who_plays(party, hounds, rats, 
     assert ratings(out)["Slag Hound"] == hounds  # one sheet for both places: the easier one
     out["areas"][1]["foe"].update(creature="Soot Rat", beatId="")  # met somewhere on the way
     assert ratings(out)["Soot Rat"] == hounds
+
+
+@pytest.mark.parametrize("met, rating", [(2, 0.5), (3, 0.25)])
+def test_the_foe_of_the_height_stays_the_hard_one_when_a_farewell_follows(met, rating):
+    """Not the one who is met at the farewell."""
+    out = _forge_outline()  # B002 is the height, and B003 comes after it
+    out["areas"][met - 2]["foe"]["creature"] = "Soot Rat"
+    out["creatureBriefs"].append(_slag_hound(name="Soot Rat"))
+    out["opposition"]["name"] = "The cold"
+    assert out["areas"][met - 2]["foe"]["beatId"] == "B00%d" % met
+    assert {brief["name"]: brief["targetCR"] for brief in _forge_story(out)[0].value["creatureBriefs"]}["Soot Rat"] == rating
+
+
+def test_a_scene_that_may_be_left_out_does_not_take_the_last_fight_away():
+    """Two roads to a height each; after the second one there is a scene that may be left out."""
+    from core.generators.story_first.compilers import the_height
+
+    beats = [dict(id="B00%d" % n, prerequisites=["B00%d" % to for to in before], isCrescendo=n in (2, 3), optionalTerminal=n == 4)
+             for n, before in ((1, []), (2, [1]), (3, [1]), (4, [3]))]
+    assert the_height(beats) == "B003"
 
 
 @pytest.mark.parametrize("level, rating", [(1, 0.25), (2, 0.5), (3, 0.5), (4, 1), (5, 1), (8, 2), (20, 5)])
@@ -9592,7 +9674,7 @@ def _forge_line(monkeypatch, *lost):
     return brings.__setitem__, sent
 
 
-def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda rooms: None, **broken):
+def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda rooms: None, outline=None, **broken):
     """The whole build from the creator's entry point, with a finished story of the three smithies and T088 that finds ``merge``;
     ``broken`` = {late step: what stands in for it}; ``lost``: as in _forge_line, then the late steps are really sent.
     (the published folder, its rooms, its context) and with ``lost`` what was sent"""
@@ -9621,7 +9703,7 @@ def _forge_late(tmp_path, monkeypatch, *, merge=(), lost=None, rooms=lambda room
             unread = [{}] if lost and "repair" in lost[0] else []  # T101's answer, which gets lost
             with monkeypatch.context() as real:
                 real.setattr(pipeline, "StoryFirstPipeline", whole)
-                done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, *unread, _forge_advice(1, 2), rooms=rooms, late=late)
+                done, _ = _forge_pipeline(tmp_path / "story", monkeypatch, *unread, _forge_advice(1, 2), rooms=rooms, outline=outline, late=late)
             return SimpleNamespace(value=done.outline)
 
         def run(self, _):
@@ -9692,10 +9774,11 @@ def test_a_late_step_that_goes_well_is_as_before(tmp_path, monkeypatch):
     (["Tolm Ash", "Bram Oke"], "Tolm Ash", "North Smithy", ["North Smithy", "South Smithy"], ["Bram Oke"]),
     (["Slag Hound", "Tolm Ash"], "Tolm Ash", "Old Smithy", ["North Smithy", "Old Smithy"], ["Slag Hound"]),  # the villain is at home in the climax
     (None, None, None, None, None)])
-def test_whom_the_creator_takes_for_one_person_the_game_keeps_once(tmp_path, monkeypatch, merge, name, home, places, aliases):
+@pytest.mark.parametrize("outline", [_forge_outline(3, isCrescendo=True), _two_heights()], ids=["one height", "two heights"])
+def test_whom_the_creator_takes_for_one_person_the_game_keeps_once(tmp_path, monkeypatch, outline, merge, name, home, places, aliases):
     from utils.roster_conversion import declared_homes, slug
 
-    folder, rooms, _ = _forge_late(tmp_path, monkeypatch, merge=[merge] if merge else [])
+    folder, rooms, _ = _forge_late(tmp_path, monkeypatch, merge=[merge] if merge else [], outline=outline)
     beings = _forge_read(folder, "module_declaration.json")["beings"]
     if not merge:
         assert beings == []
@@ -9816,6 +9899,49 @@ def test_the_rooms_of_a_story_come_with_their_side_quests_and_treasure(tmp_path,
     quests = [quest for point in done.plot["plotPoints"] for quest in point["sideQuests"]]
     assert [(quest["id"], quest["description"], quest["involvedLocations"]) for quest in quests] == [
         ("SQ%03d" % n, "Smith %d has lost a hammer and asks for it." % n, (host,)) for n, host in ((1, "A01"), (2, "A02"), (3, "A02"))]
+
+
+@pytest.mark.parametrize("level, most", [(1, "major"), (4, "major"), (None, "major"), (5, "milestone"), (9, "milestone")])
+def test_no_puzzle_of_a_small_area_pays_more_than_a_major_one(tmp_path, level, most):
+    """A made adventure for level 1 paid 1100 XP for its last puzzle. Both creators publish here; the ids may change on the way."""
+    import json
+    import types
+
+    from core.generators.module_builder import ModuleBuilder
+    from core.generators.module_generator import capture_location_declarations
+
+    folder = _forge_files(tmp_path / "Three_Cold_Forges")
+    rooms = {}
+    for path in sorted((folder / "areas").glob("*.json")):
+        area = json.loads(path.read_text())
+        # The other area is of the other kind, so that each puzzle is measured by its own.
+        area["recommendedLevel"] = level if area["areaId"] == "R001" else 1 if most == "milestone" else 5
+        path.write_text(json.dumps(area))
+        rooms[area["areaId"]] = area["locations"]
+    assert sorted(rooms) == ["K001", "R001"]
+    sizes = ("minor", "standard", "major", "milestone")
+    rows = lambda area: dict(hazards=[], puzzles=[
+        dict(id="%s_%s" % (area, size), locationId=rooms[area][0]["locationId"], label="A wheel", xpTier=size, rewardSlot=None) for size in sizes])
+    sidecar = {"X" + area: capture_location_declarations(area, rooms[area], rows(area)) for area in rooms}
+    # A wheel that is the way past the hound is paid as the hound. Without a sheet the hound has no worth, and the wheel's own size counts.
+    hound = dict(id="hound_wheel", locationId="B01", label="The wheel", xpTier="milestone", rewardSlot=dict(kind="monster", index=0, resolution="terminal"))
+    sidecar["XK001"] += capture_location_declarations("K001", rooms["K001"], dict(hazards=[], puzzles=[hound]))
+    rated = level in (1, 9)
+    if rated:
+        (folder / "monsters").mkdir()
+        (folder / "monsters/slag_hound.json").write_text(json.dumps(dict(name="Slag Hound", challengeRating=0.5)))
+    # One was to be paid as a foe that is no longer there.
+    sidecar["XR001"].append(dict(sidecar["XR001"][0], row=dict(id="lost", locationId=rooms["R001"][0]["locationId"], label="The lost hound"), fallbackXpTier="milestone",
+                                 reward=dict(field="monsters", entry=dict(name="Nobody"), resolution="terminal")))
+    builder = types.SimpleNamespace(config=types.SimpleNamespace(output_directory=folder, module_name="Three_Cold_Forges"),
+                                    _location_declarations=sidecar, _location_declaration_normalization=[{"XR001": "R001", "XK001": "K001"}])
+    declaration = {}
+    ModuleBuilder._set_location_declarations(builder, declaration)
+    paid = {row["id"]: row.get("xpTier") for row in declaration["puzzles"]}
+    other = "major" if most == "milestone" else "milestone"
+    assert paid == dict({"R001_" + size: size for size in sizes[:3]}, R001_milestone=most, lost=most,
+                        **{"K001_" + size: size for size in sizes[:3]}, K001_milestone=other,
+                        hound_wheel=None if rated else other)
 
 
 def test_the_storytellers_advice_names_the_climax_and_a_refusal_its_reason(tmp_path, monkeypatch):
@@ -10264,6 +10390,161 @@ def test_a_thing_to_bring_lies_where_the_party_can_go(tmp_path, way):
     whole = w.joined(adv, [(["PP002"], [bring])])
     said = [text for ident, text in w.faults(adv, whole, ["PP002"]) if ident == "PP002" and "nobody can get" in text]
     assert said == ([] if way else ["deed \"d1\": nobody can get 'iron_ring': no way leads from the start to A02"])
+
+
+@pytest.mark.parametrize("case", ["side", "nobody", "new", "same", "before", "later", "other way", "away"])
+def test_a_thing_that_a_main_step_gives_away_is_found_by_the_main_story(tmp_path, case):
+    """Three smithies: the last step gives a thing away. Only the main story has to be played to reach the end."""
+    from core.generators import quest_writer as w
+
+    adv, answer = _forge_adventure(tmp_path, ring=True), _forge_answer()
+    take = _forge_deed("take", "Take the ring from Tolm's bench", "A02", found=["iron_ring"])
+    give = _forge_deed("give", "Lay the ring on the old hearth", "B01", handedOver=["iron_ring"])
+    if case == "side":
+        answer["SQ001"]["deeds"].append(take)
+    if case == "before":
+        answer["PP001"]["deeds"].append(take)
+    if case == "new":  # the side quest is over when the valve is found
+        give["handedOver"] = ["brass_bellows_valve"]
+        answer["SQ001"]["deeds"].pop()
+    if case == "later":
+        answer["PP001"]["deeds"].append(dict(give, label="Show the ring at the old smithy"))
+        answer["PP002"]["deeds"].insert(0, take)
+    elif case == "same":
+        answer["PP001"]["deeds"] += [take, dict(give, label="Lay the ring in the oven", locationId="A03")]
+    elif case == "other way":
+        answer["PP001"]["deeds"].append(dict(give, label="Open the oven or pay the ring", locationId="A03", solved=["P1"]))
+    else:
+        answer["PP002"]["deeds"].insert(0, give)
+    good = w.usable(adv, w.joined(adv, [(list(answer), list(answer.values()))]))
+    if case == "away":
+        adv.lies["iron_ring"] = ["Z09"]
+    before, whole = str(good), w.with_needed_things(adv, good)
+    assert str(good) == before
+    if case in ("same", "before", "other way", "away"):
+        assert whole == good
+        return
+    ident = "PP001" if case == "later" else "PP002"
+    old, new = ({q["id"]: q for q in answer["quests"]} for answer in (good, whole))
+    assert [key for key in new if new[key] != old[key]] == [ident]  # a side quest keeps its deed
+    added = [deed for deed in new[ident]["deeds"] if deed["id"] not in [deed["id"] for deed in old[ident]["deeds"]]]
+    key, name = ("brass_bellows_valve", "Brass bellows valve") if case == "new" else ("iron_ring", adv.items["iron_ring"])
+    assert [(d["label"], d["locationId"], d["found"]) for d in added] == [("Find: " + name, "A02", [key])]
+    order = [deed["label"] for deed in new[ident]["deeds"]]
+    giver = next(deed for deed in new[ident]["deeds"] if deed.get("handedOver"))
+    assert order.index(added[0]["label"]) + 1 == order.index(giver["label"]) and added[0]["id"] in giver["after"]
+    assert w.with_needed_things(adv, whole) == whole
+
+
+@pytest.mark.parametrize("hidden,added", [(None, True), ("door", False), ("way", False), ("other way", True), ("listed", True)])
+def test_no_find_is_added_where_only_a_hidden_way_leads(tmp_path, hidden, added):
+    """The ring lies in the north smithy, to which one way leads: behind a secret door, or on the author's list of hidden ways.
+    An author's list has the last word, over a secret door too."""
+    from core.generators import quest_writer as w
+
+    def rooms(own):
+        if hidden in ("door", "listed") and "A02" in own:
+            own["A02"]["doors"] = [dict(name="Flue", type="secret")]
+
+    adv, answer = _forge_adventure(tmp_path, ring=True, rooms=rooms), _forge_answer()
+    ways = {"way": [dict([("from", "A01"), ("to", "A02")])], "other way": [dict([("from", "A02"), ("to", "A01")])], "listed": []}
+    adv.declaration.update(dict(hiddenWays=ways[hidden]) if hidden in ways else {})
+    answer["PP002"]["deeds"].insert(0, _forge_deed("give", "Lay the ring on the old hearth", "B01", handedOver=["iron_ring"]))
+    good = w.usable(adv, w.joined(adv, [(list(answer), list(answer.values()))]))
+    assert [quest["id"] for quest in good["quests"]] == ["PP001", "SQ001", "PP002"]  # the quests themselves stay as they are
+    whole = w.with_needed_things(adv, good)
+    assert ("Find: Iron ring" in str(whole)) == added and (whole == good) != added
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_published_quests_find_what_the_main_story_needs(forge_writer, monkeypatch, refused):
+    """As it is written: the last step wants the valve that only the side quest finds. Refused by the game, it is left out."""
+    answer = _forge_answer()
+    answer["PP002"]["deeds"].insert(0, _forge_deed("fit", "Fit the valve in the old smithy", "B01", handedOver=["brass_bellows_valve"]))
+    answer["SQ001"]["deeds"].pop()
+    forge_writer.plan(answer)
+    refuse, asked = forge_writer.w._refused, []
+    if refused:  # the game takes the quests, and not the added deed
+        monkeypatch.setattr(forge_writer.w, "_refused", lambda folder, adv, module, whole, only: refuse(folder, adv, module, whole, only) or (
+            ["no"] if asked.append(1) or "Find: " in str(whole) else []))
+    folder, written = forge_writer.publish()
+    first, last = _forge_read(folder, "module_plot.json")["plotPoints"]
+    assert written == ["PP001", "SQ001", "PP002"]
+    if refused:
+        assert asked and [part["id"] for part in last["parts"]] == ["d1", "d2"]
+        return
+    assert last["parts"][:2] == [
+        dict(id="d3", label="Find: Brass bellows valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
+        dict(id="d1", label="Fit the valve in the old smithy", locationId="B01", after=["d3"],
+             done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="B01")]))]
+    assert first["sideQuests"][0]["parts"][0]["done"] == dict(found=["brass_bellows_valve"])  # taking it does both
+
+
+def test_what_a_check_needs_can_be_had_by_then(tmp_path):
+    """It lies where the party can go, it is not taken only later, and nobody has it given away before. Else, when no repair
+    is left, the check needs nothing, and the quest stays."""
+    from core.generators import quest_writer as w
+
+    adv = _forge_adventure(tmp_path, ring=True)
+
+    def judged(change):
+        answer = _forge_answer()
+        change({deed["id"]: deed for quest in answer.values() for deed in quest["deeds"]}, answer)
+        whole = w.joined(adv, [(list(answer), list(answer.values()))])
+        good = w.usable(adv, whole)["quests"]
+        assert [quest["id"] for quest in good] == ["PP001", "SQ001", "PP002"]
+        return w.faults(adv, whole), [deed["needs"] for quest in good for deed in quest["deeds"] if deed["needs"]]
+
+    def fit(at, find=(), bring=("find",)):
+        def change(deeds, answer):
+            answer["SQ001"]["deeds"].insert(at, _forge_deed("fit", "Fit the valve in the bellows", "A03", needs=["Bellows Valve!"],
+                                                            newCheck=dict(stat="skill:arcana", dc=10, does="Fit the valve.")))
+            deeds["find"]["after"], deeds["bring"]["after"] = list(find), list(bring)
+        return change
+
+    def ring(giver, user):
+        def change(deeds, answer):
+            answer[giver]["deeds"].append(_forge_deed("ring", "Leave the iron ring here", "B01", handedOver=["iron_ring"]))
+            answer[user]["deeds"].append(_forge_deed("work", "Turn the hearth's old lock", "B01", needs=["iron_ring"],
+                                                     newCheck=dict(stat="skill:investigation", dc=10, does="Turn the lock.")))
+        return change
+
+    assert judged(lambda deeds, _: deeds["south"].update(needs=["iron_ring", "iron_ring"])) == ([], [["iron_ring"]])
+    assert judged(lambda deeds, _: deeds["hound"].update(needs=["iron_ring"])) == ([], [])  # it has no check
+    gone = "may have given it away by then; name another thing, or none"
+    for change, said in (
+            (lambda deeds, _: deeds["south"].update(needs=["moon"]),
+             ("PP001", "deed \"d2\": nobody can get 'moon': it lies nowhere, and no deed adds it as newThing")),
+            (lambda deeds, _: deeds["south"].update(needs=["brass_bellows_valve"]),
+             ("PP001", "deed \"d2\": it needs 'brass_bellows_valve', and the deed \"Bring the valve to Bram Oke\" of SQ001 " + gone)),
+            (fit(1), ("SQ001", "deed \"d2\": it needs 'brass_bellows_valve', and the deed \"Bring the valve to Bram Oke\" of SQ001 may "
+                      "have given it away by then; let that deed stand behind this one and name this one in its after")),
+            (fit(0, find=["fit"]),
+             ("SQ001", "deed \"d1\": it needs 'brass_bellows_valve', and the deed that takes it comes after it")),
+            (ring("PP001", "PP002"), ("PP002", "deed \"d2\": it needs 'iron_ring', and the deed \"Leave the iron ring here\" of PP001 " + gone))):
+        assert judged(change) == ([said], [])
+    assert judged(fit(1, bring=["find", "fit"])) == ([], [["brass_bellows_valve"]])
+    assert judged(ring("PP002", "PP001")) == ([], [["iron_ring"]])  # the later step is not open yet
+
+
+def test_three_smithies_are_lit_with_the_coke_that_lies_in_one_of_them(forge_writer):
+    from core.validation.validate_module_files import ModuleValidator
+    from utils import quest_parts
+
+    answer = _forge_answer()
+    coke = dict(itemKey="coke", name="Pan of glowing coke", description="A pan of coke that never cools.", lies="It stands on the anvil.", loot=None)
+    for deed in answer["PP001"]["deeds"]:
+        deed.update(needs=["coke"], after=["coke"])
+    answer["PP001"]["deeds"].insert(0, _forge_deed("coke", "Take the pan of glowing coke", "A02", newThing=coke))
+    forge_writer.plan(answer)
+    folder, written = forge_writer.publish()
+    assert written == ["PP001", "SQ001", "PP002"]
+    taking, *lighting = _forge_read(folder, "module_plot.json")["plotPoints"][0]["parts"]
+    assert taking["done"] == dict(found=["coke"]) and len(lighting) == 3
+    assert [quest_parts.things(row) for part in lighting for row in part["done"]["checks"]] == [["coke"]] * 3
+    validator = ModuleValidator(folder, Path(__file__).resolve().parents[1] / "schemas")
+    validator.validate_typed_facts()
+    assert validator.results["typed_facts"]["errors"] == []
 
 
 def test_one_thing_marks_one_deed_and_the_main_step_has_the_first_right(tmp_path):

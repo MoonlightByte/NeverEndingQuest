@@ -81,6 +81,39 @@ def test_provider_round_trip_survives_fresh_module_import(provider_runtime, prov
     assert rt.events[-1] == ("provider_changed", {"provider": provider})
 
 
+def test_a_change_of_provider_ends_the_waiting_child_and_never_depends_on_it(provider_runtime, monkeypatch):
+    """The stand-in secret_store of this file cannot drop a child: the change does not need it to."""
+    from utils.capture import waiting_child
+
+    rt, ended = provider_runtime, []
+    rt.handlers["handle_set_provider"]({"provider": "openai"})
+
+    def refuses():
+        ended.append(rt.module.get_provider())
+        raise OSError("the system refuses")
+
+    process = types.SimpleNamespace(poll=lambda: None, kill=refuses, wait=lambda timeout: refuses(), stdin=None, stdout=None)
+    reader = types.SimpleNamespace(finished=False, ready=True, is_alive=lambda: False)
+    monkeypatch.setattr(waiting_child, "_waiting", None)
+    monkeypatch.setattr(waiting_child, "free_mb", lambda: waiting_child.START_FREE_MB)
+    waiting_child.prepare("openai", lambda packages: (process, reader))
+    assert waiting_child._waiting is not None
+    rt.handlers["handle_set_provider"]({"provider": "gemini"})
+    assert rt.events[-1] == ("provider_changed", {"provider": "gemini"}) and rt.reload().get_provider() == "gemini"
+    assert ended and waiting_child._waiting is None and waiting_child.take("openai") is None
+
+
+def test_a_change_of_provider_while_the_first_call_loads_the_waiting_child(provider_runtime, monkeypatch):
+    """sys.modules shows a module before its functions are there; no child can wait yet."""
+    rt = provider_runtime
+    monkeypatch.setitem(sys.modules, "utils.capture.waiting_child", types.ModuleType("utils.capture.waiting_child"))
+    rt.handlers["handle_set_provider"]({"provider": "gemini"})
+    assert rt.events[-1] == ("provider_changed", {"provider": "gemini"}) and rt.module.get_provider() == "gemini"
+    monkeypatch.delitem(sys.modules, "utils.secret_store")
+    from utils import secret_store
+    secret_store.drop_waiting_child()
+
+
 def test_invalid_provider_does_not_change_persisted_selection(provider_runtime):
     rt = provider_runtime
     rt.handlers["handle_set_provider"]({"provider": "legacy"})

@@ -732,6 +732,16 @@ def test_heal_items2_sheet_views_show_typed_heal_dice():
     assert "heal=2d4+2" in item_line(rows[1]) and "heal=" not in item_line(rows[3])
 
 
+def test_the_reviewer_reads_what_is_in_a_pack():
+    """A rope in an explorer's pack is on the sheet; no other plain thing is described."""
+    from core.validation.compact_evidence import LEGEND, item_line
+    row = {"item_name": "Explorer's Pack", "item_type": "equipment", "item_subtype": "other", "quantity": 1,
+           "catalog_id": "itemdef:srd/explorers-pack", "description": "Backpack, Rope and Waterskin."}
+    assert item_line(row).endswith(": Backpack, Rope and Waterskin.") and "items, and for packs. SLOTS" in LEGEND
+    for other in ("itemdef:srd/backpack", "itemdef:module/keep_of_doom/smugglers-pack", None):
+        assert "Backpack, Rope" not in item_line({**row, "catalog_id": other})
+
+
 def test_heal_items2_set_dice_need_a_typed_consumable_with_some_left():
     from core.managers import item_use_runtime as u
     from core.nql import item_catalog
@@ -1928,6 +1938,32 @@ def test_a_sheet_without_spell_slots_is_left_alone(sheet):
     from core.ai.combat_agent import without_missing_slots
 
     assert without_missing_slots(sheet) is sheet
+
+
+@pytest.mark.parametrize("left", [1, 0])
+def test_the_planner_refuses_a_spent_slot_only_when_the_sheet_shows_none(monkeypatch, left):
+    from core.ai import combat_agent
+
+    encounter, sheets = world()
+    sheets["Mira"]["spellcasting"]["spellSlots"] = pact((1, (left, 2)))
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.extend(kwargs["messages"])
+        raise SystemExit
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+    with pytest.raises(SystemExit):
+        combat_agent.request_intent_batch(encounter, sheets, {"actorIds": ["p"]}, "I heal myself.")
+    rules = " ".join(sent[0]["content"].split())
+    assert rules.count(
+        "When the PLAYER's sheet shows current 0 for that slot or feature use, never choose another action for them: "
+        "set requiresPlayerInput {kind:'choice', prompt} saying it cannot be used (no slot of that level or no use left) "
+        "and asking what they do instead.") == 1
+    assert "The PLAYER's spent slot or feature use is never a reason" not in rules
+    # The count that the rule points to is in the same request.
+    slots = json.loads(sent[-1]["content"])["sheets"]["Mira"]["spellcasting"]["spellSlots"]
+    assert (slots["level1"], slots["level2"]["current"]) == ({"current": left, "max": 2}, 0)
 
 
 def test_the_storytellers_spell_list_keeps_its_rows():

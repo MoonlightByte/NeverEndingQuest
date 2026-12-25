@@ -88,11 +88,17 @@ def keyed(mapping):
     return ", ".join("%s:%s" % (k, val(v)) for k, v in (mapping or {}).items())
 
 
+def is_pack(row):
+    """An SRD equipment pack: what is in it stands in its description alone."""
+    ident = str(row.get("catalog_id") or "")
+    return ident.startswith("itemdef:srd/") and ident.endswith("-pack")
+
+
 def described(row):
     """D2: does this equipment row keep its description?"""
     return bool(row.get("magical") is True or row.get("effects") or row.get("charges") is not None
                 or row.get("consumable") is True or row.get("item_type") == "consumable"
-                or row.get("item_subtype") in DESCRIBED_SUBTYPES)
+                or row.get("item_subtype") in DESCRIBED_SUBTYPES or is_pack(row))
 
 
 def effect_text(effect):
@@ -188,6 +194,16 @@ def _effect_note(sheet, stat, prefix="", *, stored=True):
         return effect_note(sheet, stat, stored=stored, prefix=prefix)
     except Exception:
         return ""
+
+
+def gone(sheet, receipt):
+    """Whether the thing of the adventure that this receipt is for is on the sheet no more: given away, used up or
+    laid down. Its receipt was read as if the character still had it (#2577). The rows of such a thing always have its
+    catalog id; what the standard catalog sells may lie in a row without one, so those receipts stay."""
+    thing = receipt.get("catalogId")
+    return (isinstance(thing, str) and thing.startswith("itemdef:module/") and not any(
+        isinstance(row, dict) and row.get("catalog_id") == thing and row.get("quantity", 1) != 0
+        for rows in (sheet.get("equipment"), sheet.get("ammunition")) if isinstance(rows, list) for row in rows))
 
 
 def compact_sheet(sheet):
@@ -295,7 +311,7 @@ def compact_sheet(sheet):
         out.append("CONC=%s; targets %s; ends %s" % (one_line(c["name"]), joined(c.get("targets")),
                                                    val(c.get("expiration")) if c.get("expiration") else "unrecorded"))
     for a in s.get("acquisitions") or []:
-        if isinstance(a, dict):
+        if isinstance(a, dict) and not gone(s, a):
             out.append("ACQUIRED=%s" % one_line(a.get("message")))
     for k, label in (("personality_traits", "TRAITS"), ("ideals", "IDEALS"), ("bonds", "BONDS"), ("flaws", "FLAWS")):
         if s.get(k):
@@ -308,7 +324,7 @@ def compact_sheet(sheet):
 
 LEGEND = ("Compact sheet format: one KEY=value line per fact; ITEM lines are name xquantity [type/subtype], "
           "equipped or unequipped when recorded, catalog id, typed armor and effects; an item description follows a colon "
-          "only for magical, effect-bearing, charged or consumable items. SLOTS are level:current/max. "
+          "only for magical, effect-bearing, charged or consumable items, and for packs. SLOTS are level:current/max. "
           "EFFECT lines give how each effect ends. Values are the stored sheet's. A note after HP, AC or SPD names "
           "the effects already inside that value (includes) and those applied on top of it (plus).")
 

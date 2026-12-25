@@ -5096,7 +5096,8 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
     existing sheet, exactly (case ignored, "_" read as a space); rollCheck also
     a single creature with a stat block at this place (#2577). A near name
     ("Kira", "Ranger Kira") is refused with the exact names, never matched to
-    another character. An updateCharacterInfo, levelUp or storageInteraction
+    another character. A transferItem may also give to a person who is here
+    (#2577). An updateCharacterInfo, levelUp or storageInteraction
     that names no character is refused (#914, #959, #1048). The response is
     never edited.
 
@@ -5172,6 +5173,11 @@ def normalize_character_names_in_response(response_text, party_tracker_data):
                         rejections.append(f"Action {i+1} ({action_type} {field}): '{original_name}' is not present here")
                         print(f"[NPC_NORM] REJECT: '{original_name}' is a sheet outside the party and not present")
                         continue
+                    if normalized_name is None and (action_type, field) == ('transferItem', 'toCharacter'):
+                        # #2577: somebody of this place, who has no sheet, may be given a thing.
+                        from core.managers.item_transfer import person_here
+
+                        normalized_name = person_here(original_name, party_tracker_data)
                     if normalized_name is None and action_type == 'rollCheck' and 'hazardId' not in params:
                         # #2577: the engine also rolls for a single creature that is here and has a stat block.
                         from core.managers.checks_runtime import stat_block_here
@@ -15408,13 +15414,13 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None, refusal=N
     unavailable engine leaves the outcome to the commit, as #1329 does.
     #2394 D: a refusal with a typed cause fills ``refusal`` (when given)."""
     from core.managers.item_acquisition import _stops
-    from core.managers.item_transfer import transfer_check
+    from core.managers.item_transfer import joins_after, transfer_check
     from core.nql.event_xp import is_settlement
 
     if last_attempt:
         return None
     sheets = True
-    for action in actions:
+    for index, action in enumerate(actions):
         if not isinstance(action, dict):
             continue
         kind = action.get("action")
@@ -15426,7 +15432,7 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None, refusal=N
         parameters = parameters if isinstance(parameters, dict) else {}
         item_name = parameters.get("itemName", "")
         try:
-            reason = transfer_check(
+            reason = joins_after(parameters.get("toCharacter"), actions[index + 1:], party) or transfer_check(
                 parameters.get("fromCharacter", ""),
                 parameters.get("toCharacter", ""),
                 item_name,

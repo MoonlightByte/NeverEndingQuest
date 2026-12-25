@@ -10,10 +10,11 @@ The engine keeps each part as a quest of its own (`SQ001.north`) that the entry
 requires, so it refuses to complete the entry while a part is open. `done` names
 what the game can see for itself; any one way is enough:
 
-- checks: a check won there with that skill and DC ("missedToo": a missed one too);
+- checks: a check won there with that skill and DC ("missedToo": a missed one too;
+  "needs": item keys, without one of which in the party's packs nobody can try it);
 - handedOver: the party had the item, and has it no more, at that place;
 - found: the party took the item;
-- resolved, visited: as in `completion`;
+- resolved, visited: as in `completion`; with `standsDown` a foe who stood down on record is resolved too;
 - solved: the module's puzzle is on record as solved.
 
 A puzzle by which a foe lets the party pass and the end of that foe do the same part.
@@ -22,8 +23,9 @@ A part without a way that can be seen is the storyteller's to report by its id.
 `locationId` is the place of a part whose ways name none (a thing found, a puzzle).
 `after` names parts of the same entry without which this one cannot be done: when
 it is done, so are they, whoever saw it. A check is its deed only when it was made
-after those of them that the game can see were done: one before that was for
-something else.
+after those of them that the game can see were done, and while the engine's book
+of things (core/nql/things.py) does not say that nobody has what it needs: any
+other was for something else.
 An entry that is a search may say where the party can hear of its goal:
 `"tells": ["A03", "B01"]`, places that are not its own. utils/quest_leads.py sends
 the party to one of them first. Without it, it leads to the goal at once.
@@ -36,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 FIELD = "parts"
 TELLS = "tells"
+NEEDS = "needs"
 MOST = 12
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # What a row of each way must name.
@@ -66,10 +69,19 @@ def read(entry) -> List[Dict[str, Any]]:
     return rows if len({row["id"] for row in rows}) == len(rows) else []
 
 
+def _ids(record, field) -> List[str]:
+    ids = record.get(field) if isinstance(record, dict) else None
+    return ids if isinstance(ids, list) and all(_said(ident, str) for ident in ids) and len(set(ids)) == len(ids) else []
+
+
 def tellers(entry) -> List[str]:
     """The places where the party can hear of a search's goal, in the author's order, or []."""
-    rooms = entry.get(TELLS) if isinstance(entry, dict) else None
-    return rooms if isinstance(rooms, list) and all(_said(room, str) for room in rooms) and len(set(rooms)) == len(rooms) else []
+    return _ids(entry, TELLS)
+
+
+def things(check) -> List[str]:
+    """The item keys of which this check needs one, in the author's order, or []."""
+    return _ids(check, NEEDS)
 
 
 def ways(part) -> Dict[str, list]:
@@ -134,6 +146,18 @@ def rooms(part) -> set:
     way = ways(part)
     named = {row["locationId"] for rows in way.values() for row in rows if isinstance(row, dict)} | set(way.get("visited", ()))
     return named or {part["locationId"]} if _said(part.get("locationId"), str) else named
+
+
+def lies_at(part, seen) -> set:
+    """Where the thing lies that this part gives away, when that is its only way and the party has no such thing;
+    else nothing. ``seen``: the records (Seen)."""
+    way = ways(part)
+    if set(way) != {"handedOver"}:
+        return set()
+    items = [seen.item(row["itemKey"]) for row in way["handedOver"]]
+    if any(map(seen.is_held, items)):
+        return set()
+    return {room for item in items for kind, room in seen.things.get(item, ()) if kind == "lies"}
 
 
 def declared(plot) -> Dict[str, Dict[str, Dict[str, Any]]]:
@@ -224,11 +248,17 @@ def faults(plot, rooms, occupants_at, items, puzzles, people=None) -> List[str]:
             places += [part["locationId"]] if "locationId" in part else []
             out += ["%s: place %r is not a location" % (key, place) for place in places
                     if not isinstance(place, str) or place not in rooms]
+            checks = way.get("checks", [])
+            out += ["%s: `needs` of a check is not usable" % key for row in checks if NEEDS in row and not things(row)]
+            out += ["%s: its checks at %s do not need the same things" % (key, room)  # one sentence tells of them all
+                    for room in dict.fromkeys(row["locationId"] for row in checks)
+                    if len({frozenset(things(row)) for row in checks if row["locationId"] == room}) > 1]
             out += ["%s: %r is not an occupant of %s" % (key, row["occupant"], row["locationId"])
                     for row in way.get("resolved", ())
                     if row["locationId"] in rooms and row["occupant"] not in occupants_at(rooms[row["locationId"]])]
             out += ["%s: item %r is not one the game can use" % (key, item)
-                    for item in [row["itemKey"] for row in way.get("handedOver", ())] + way.get("found", []) if item not in items]
+                    for item in [row["itemKey"] for row in way.get("handedOver", ())] + way.get("found", [])
+                    + [item for row in checks for item in things(row)] if item not in items]
             out += ["%s: puzzle %r is not a puzzle of the module" % (key, item)
                     for item in way.get("solved", ()) if item not in puzzles]
     return out + _same_end(plot, people or {})
@@ -348,6 +378,13 @@ class Seen:
 
         return self._once("solved", lambda: solved_puzzles(self.module, self.root))
 
+    @property
+    def marked(self) -> set:
+        """The parts that the game has closed by itself (quest_record.parts_marked)."""
+        from utils.quest_record import parts_marked
+
+        return self._once("marked", lambda: parts_marked(self.module, root=self.root))
+
     def item(self, key) -> Optional[str]:
         from core.nql.item_catalog import module_catalog_id
 
@@ -372,6 +409,22 @@ class Seen:
         item = self.item(row["itemKey"])
         return ("last", row["locationId"]) in self.things.get(item, ()) and not self.is_held(item)
 
+    def ready(self, check) -> Optional[bool]:
+        """Whether one of the things that this check needs is in the packs of the party. False only while one still lies
+        where the party can fetch it. None when nothing can be said of it: it left them here and may be at work, it lies
+        in the party's own chest, nobody knows where it is, or it is gone for good (used up or given away elsewhere, or
+        with somebody who left). Then the check is as open to the party as one that needs nothing."""
+        items = [self.item(thing) for thing in things(check)]
+        if not items or None in items or not self.things:
+            return None
+        at = {place for item in items for place in self.things.get(item, ())}
+        if any(kind == "has" for kind, _ in at):
+            return True
+        here = {("left", check["locationId"]), ("last", check["locationId"])}
+        if at & here or any(kind in ("chest", "unknown") for kind, _ in at):
+            return None
+        return False if any(kind == "lies" for kind, _ in at) else None
+
 
 NOT_BY_CHECK = -1
 
@@ -384,12 +437,19 @@ def met(part, seen: Seen, completion_met, after=NOT_BY_CHECK) -> Optional[int]:
     state = {key: way[key] for key in ("visited", "resolved") if key in way}
     if "resolved" in state:
         state["resolved"] = [{**row, "home": seen.people.get((row["locationId"], row["occupant"]))} for row in way["resolved"]]
-    if (state and completion_met(state, seen.module, seen.places)
+    if (state and completion_met(state, seen.module, seen.places, seen.root)
             or any(seen.handed_over(row) for row in way.get("handedOver", ()))
             or any(seen.found(key) for key in way.get("found", ()))
             or any(key in seen.solved for key in way.get("solved", ()))):
         return NOT_BY_CHECK
     return min((n for row in way.get("checks", ()) for n in seen.scored(row) if n > after), default=None)
+
+
+def without_its_thing(part, seen: Seen) -> int:
+    """The number of the last check on record that was made while nobody in the party has what it needs, or NOT_BY_CHECK.
+    It was for something else: it is no deed of this part, now or when the thing is there."""
+    return max((n for row in ways(part).get("checks", ()) if seen.ready(row) is False for n in seen.scored(row)),
+               default=NOT_BY_CHECK)
 
 
 def needs(own, key, still_open) -> List[str]:
@@ -408,8 +468,9 @@ def taken_back(module, part, *, root=".") -> None:
 
 
 def ask_for_things(parts) -> bool:
-    """Whether a part of these quests is done by a thing."""
-    return any({"found", "handedOver"} & ways(part).keys() for own in parts.values() for part in own.values())
+    """Whether a part of these quests is done by a thing, or a check of it needs one."""
+    return any({"found", "handedOver"} & way.keys() or any(things(row) for row in way.get("checks", ()))
+               for own in parts.values() for way in map(ways, own.values()))
 
 
 # What is told ---------------------------------------------------------------
@@ -439,7 +500,7 @@ def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:
             for ident, _, rows in standing(module, root=root) if len(rows) > 1}
 
 
-# The replayed words (replay95, replay102), byte for byte: a changed word needs a new replay.
+# The replayed words (replay95, replay102, replay141), byte for byte: a changed word needs a new replay.
 _KEPT = 'the quest "%s" (%s) has parts, and the game keeps them.%s'
 _DONE_STAYS = (" A part that is done stays done: the people there know it, and nobody does it a second time. An open part "
                "is not done, whatever was said before.")
@@ -448,15 +509,23 @@ _LEAVE_TO_GAME = (' The game marks a part when it happens and closes the quest w
 _LOST = (' A failed part can never be done, so the quest cannot be completed any more: when its story is over, send '
          'updatePlot with "failed" for %s.')
 _REPORT = 'send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
-_HERE = ' Here "%s" is done %s. When the party does it in another good way%s, ' + _REPORT
+_HERE = ' Here "%s" is done %s.%s When the party does it in another good way%s, ' + _REPORT
 _ONLY_YOU = ' Only you can tell when "%s" is done: ' + _REPORT
 _ONLY_YOU_WHEN = "only you can tell when %s: " + _REPORT  # a main step without a deed that the game sees
-_REVIEW = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, "
-           "unless the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if "
-           "only that is missing, ask for it.")
-_REVIEW_CHECK = (' Here "%s" needs a won check first: %s. Only another good way, one that needs no such check, goes '
+_REVIEW = (" A done part may be told, shown and used, without a check, and needs no updatePlot. A draft that says an open "
+           "part is done is wrong, unless the party does it in this turn; it then sends updatePlot with that part's id and "
+           "\"completed\", and if only that is missing, ask for it.")
+_REVIEW_CHECK = (' Here "%s" needs a won check first: %s.%s Only another good way, one that needs no such check, goes '
                  "without it.")
+_NEEDS = ' That check needs %s, and %s. When the party tries with something else in its place, that fails: '
+_NEEDS_TOLD = _NEEDS + "tell it in the same reply, and ask for no check."
+_NEEDS_REVIEW = _NEEDS + "a draft that tells it at once is right, and a draft that asks for a check is wrong."
+_READY = {True: "the party has it here", False: "nobody in the party has it"}
 _REVIEW_SEEN = ' Here "%s" is also done %s: the game sees that itself, so ask for no updatePlot then.'
+_REVIEW_MARKS = (' The game itself marks "%s" as done when %s: ask for no updatePlot then, and never reject a draft only '
+                 "because it sends one.")
+_REVIEW_WON = (' The game has already marked "%s" as done by the check %s: ask for no updatePlot for it, and never reject a '
+               "draft only because it sends one.")
 _REVIEW_LEAVE = (' The game closes the quest itself: ask for no updatePlot with "completed" for %s, and never reject a '
                  "draft only because it sends one.")
 _REVIEW_LOST = " A failed part can never be done, so this quest cannot be completed any more."
@@ -493,6 +562,41 @@ def _seen_here(part, seen: Seen) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _needed_here(part, seen: Seen) -> Optional[Tuple[str, bool]]:
+    """What the checks of this part at the party's place need, by name, and whether the party has it here. None when they
+    need nothing, or not all the same, or when nothing can be said of it (Seen.ready): then the note is as it always was."""
+    from core.nql import item_catalog
+
+    checks = [row for row in ways(part).get("checks", ()) if row["locationId"] == seen.here]
+    ready = seen.ready(checks[0]) if len({frozenset(things(row)) for row in checks}) == 1 else None
+    if ready is None:
+        return None
+    names = [" ".join(item_catalog.entry(seen.item(thing))["name"].split()) for thing in things(checks[0])]
+    return " or ".join('"%s"' % name for name in names), ready
+
+
+def _scored_here(part, seen: Seen) -> str:
+    """The checks on record at the party's place by which this done part was seen, for the reviewer: it asked for a
+    report of what the check of this very turn had done (seat 44, calls 1739 and 1928)."""
+    checks = ["%s DC %d" % (deed(row["stat"]), row["dc"]) for row in ways(part).get("checks", ())
+              if row["locationId"] == seen.here and seen.scored(row)]
+    return " and ".join(dict.fromkeys(checks))
+
+
+def _marked_by_draft(part, seen: Seen) -> List[str]:
+    """The actions of a draft by which the game sees this open part done, for the reviewer: it demanded a report that
+    nobody has to send, and three good drafts were lost (seat 45, call 176). A won check is on record before the draft
+    is written, and what is handed over counts only at its own place (_seen_here). Not the end of somebody: who only
+    fled, or keeps a truce, is no end for the game, and that part must still be reported."""
+    from core.nql import item_catalog
+
+    way = ways(part)
+    things = [name for name in ((item_catalog.entry(seen.item(key)) or {}).get("name") for key in way.get("found", ())) if name]
+    return (["transitionLocation brings the party to %s" % room for room in way.get("visited", ())]
+            + ["acquireItem takes the %s" % name for name in things]
+            + ["resolvePuzzle solves %s" % puzzle for puzzle in way.get("solved", ())])
+
+
 def _only_told(part, seen: Seen) -> bool:
     """A part without any way that the game can see, or one whose thing should be
     handed over here and is not a thing of the game."""
@@ -507,18 +611,25 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
     own, still_open = {row["id"]: row["part"] for row in rows}, {row["id"] for row in rows if row["state"] == "open"}
     for row in rows:
         if row["state"] != "open":
+            won = _scored_here(row["part"], seen) if row["state"] == "done" else ""
+            review += _REVIEW_WON % (row["label"], won) if won else ""
             continue
         how = _seen_here(row["part"], seen)
-        if how and how[0] == "check" and needs(own, row["id"], still_open):
-            continue  # a check is no deed of this part yet
-        if how and how[0] == "check":
-            told += _HERE % (row["label"], "by a won check: " + how[1], " that needs no such check", row["id"])
-            review += _REVIEW_CHECK % (row["label"], how[1])
+        need = _needed_here(row["part"], seen) if how and how[0] == "check" else None
+        if how and how[0] == "check" and needs(own, row["id"], still_open) and (need is None or need[1]):
+            pass  # a check is no deed of this part yet; that nobody has what it needs is true before that too
+        elif how and how[0] == "check":
+            asks = [words % (need[0], _READY[need[1]]) if need else "" for words in (_NEEDS_TOLD, _NEEDS_REVIEW)]
+            told += _HERE % (row["label"], "by a won check: " + how[1], asks[0], " that needs no such check", row["id"])
+            review += _REVIEW_CHECK % (row["label"], how[1], asks[1])
         elif how:
-            told += _HERE % (row["label"], "when the party hands over the " + how[1], "", row["id"])
+            told += _HERE % (row["label"], "when the party hands over the " + how[1], "", "", row["id"])
             review += _REVIEW_SEEN % (row["label"], "when the party hands over the " + how[1])
         elif _only_told(row["part"], seen):
             told += _ONLY_YOU % (row["label"], row["id"])
+        by_draft = _marked_by_draft(row["part"], seen)
+        if by_draft and row["id"] not in seen.marked:  # taken back: the game marks no part a second time
+            review += _REVIEW_MARKS % (row["label"], " or ".join(by_draft))
     return told, review + (_REVIEW_LOST if lost else _REVIEW_LEAVE % ident)
 
 

@@ -279,21 +279,26 @@ def _finished(module, room):
 
 
 def _somebody_told_as_gone(module, live, own, root):
-    """Whether one of these deeds was done by its puzzle and has its foe still here: the text's writer was told that
-    they are gone, unless a check does the deed as well (finished_places.PLACES). The place keeps its first text until
-    they go. What the storyteller reported as done is done (#2577)."""
+    """Whether one of these deeds was done by its puzzle, or by a truce its author counts, and has its foe still here:
+    the text's writer was told that they are gone, unless a check does the deed as well (finished_places.PLACES).
+    The place keeps its first text until they go. What the storyteller reported as done is done (#2577)."""
     from core.nql import event_xp
 
-    parts, solved = quest_record.played_parts(root, module), event_xp.solved_puzzles(module, root)
+    parts, solved, truce = quest_record.played_parts(root, module), event_xp.solved_puzzles(module, root), event_xp.stood_down(root)
     homes = quest_record.declared_people(module, root=root)
     here = {(row.get("id"), row.get("location")) for row in live.get("occupants") or () if row.get("count") != 0}
+
+    def who(row):
+        return {"occ:%s/%s/%s" % (module, row["locationId"], row["occupant"]), homes.get((row["locationId"], row["occupant"]))}
+
     for quest, key, part in own:
-        way = quest_parts.ways(part)
-        if "checks" in way or not way.get("resolved") or not solved.intersection(quest_parts.ways(parts[quest][key]).get("solved", ())):
+        way, played = quest_parts.ways(part), quest_parts.ways(parts[quest][key])
+        if "checks" in way or not way.get("resolved"):
             continue
-        if all(any((ident, "loc:%s/%s" % (module, row["locationId"])) in here for ident in (
-                "occ:%s/%s/%s" % (module, row["locationId"], row["occupant"]), homes.get((row["locationId"], row["occupant"]))))
-               for row in way["resolved"]):
+        if not solved.intersection(played.get("solved", ())) and not any(
+                row.get("standsDown") is True and who(row) & truce for row in played["resolved"]):
+            continue
+        if all(any((ident, "loc:%s/%s" % (module, row["locationId"])) in here for ident in who(row)) for row in way["resolved"]):
             return True
     return False
 
