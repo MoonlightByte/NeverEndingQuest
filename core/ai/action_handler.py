@@ -658,6 +658,7 @@ class ModuleNotJoinedError(ValueError):
 
     def __init__(self, module_name, joined_ids=None):
         self.module_name = module_name
+        self.joined_ids = joined_ids
         if joined_ids is not None:
             super().__init__(
                 "module %r is not a module id; the joined module ids are: %s"
@@ -668,6 +669,62 @@ class ModuleNotJoinedError(ValueError):
             "module %s is installed but not joined to this world, so it is "
             "not a travel destination" % module_name
         )
+
+
+def joined_module_registry(target_module):
+    """The world registry, when ``target_module`` is one of its joined modules;
+    ModuleNotJoinedError when it is not, OSError when the registry is unread."""
+    from core.generators.module_stitcher import ModuleStitcher
+    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
+    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
+        import errno
+        raise OSError(errno.EIO, "World registry could not be verified")
+    # #1287: the exact folder id only; a display form is refused, never stored.
+    if target_module not in registry["modules"]:
+        raise ModuleNotJoinedError(target_module, joined_ids=[
+            key for key in registry["modules"]
+            if ModuleStitcher.is_joined_registry_module(registry, key)
+        ])
+    if not ModuleStitcher.is_joined_registry_module(registry, target_module):
+        raise ModuleNotJoinedError(target_module)
+    return registry
+
+
+def names_another_adventure(place, current_module):
+    """Whether ``place`` is the name of an adventure in the world registry, or
+    the code or name of a place in a joined one other than ``current_module``.
+    OSError or ValueError when a record that could tell cannot be read."""
+    from core.generators.module_stitcher import ModuleStitcher
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    def plain(value):
+        return str(value or "").replace(" ", "_").casefold()
+
+    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
+    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
+        raise ValueError("World registry could not be verified")
+    wanted = plain(place)
+    if any(plain(module) == wanted for module in registry["modules"]):
+        return True
+    unread = None
+    for module in sorted(registry["modules"]):
+        if (plain(module) == plain(current_module)
+                or not ModuleStitcher.is_joined_registry_module(registry, module)):
+            continue
+        snapshot = build_active_module_snapshot(module, roster=False)
+        # An adventure not played yet has its places only in reference_records.
+        areas = [source["area"] for source in snapshot["source_records"] + snapshot["reference_records"]
+                 if isinstance(source.get("area"), dict)]
+        for area in areas:
+            for location in area.get("locations") or []:
+                if isinstance(location, dict) and wanted in (
+                        plain(location.get("locationId")), plain(location.get("name"))):
+                    return True
+        if not areas or any(item["kind"] != "absent" for item in snapshot["read_errors"]):
+            unread = module
+    if unread is not None:
+        raise ValueError("The places of %s could not be read" % unread)
+    return False
 
 
 def resolve_cross_module_target_projection(target_module, parameters):
@@ -684,20 +741,8 @@ def resolve_cross_module_target_projection(target_module, parameters):
     its files on disk are not part of the world.
     """
     parameters = parameters if isinstance(parameters, dict) else {}
-    from core.generators.module_stitcher import ModuleStitcher
-    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
-    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
-        import errno
-        raise OSError(errno.EIO, "World registry could not be verified")
-    # #1287: the exact folder id only; a display form is refused, never stored.
     target_module = str(target_module or "")
-    if target_module not in registry["modules"]:
-        raise ModuleNotJoinedError(target_module, joined_ids=[
-            key for key in registry["modules"]
-            if ModuleStitcher.is_joined_registry_module(registry, key)
-        ])
-    if not ModuleStitcher.is_joined_registry_module(registry, target_module):
-        raise ModuleNotJoinedError(target_module)
+    joined_module_registry(target_module)
     from utils.path_encounter_analyzer import build_active_module_snapshot
     snapshot = build_active_module_snapshot(target_module)
     supplied = {
