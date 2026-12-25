@@ -8189,6 +8189,11 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
         dict(id="d1", label="Find the brass valve", locationId="A02", done=dict(found=["brass_bellows_valve"])),
         dict(id="d2", label="Bring the valve to Bram Oke", locationId="A03", after=["d1"], done=dict(handedOver=[dict(itemKey="brass_bellows_valve", locationId="A03")]))]
     assert second["parts"][0]["done"] == dict(resolved=[dict(locationId="B01", occupant="slag_hound")])
+    # The side quest belongs to the places of its deeds, and there the storyteller is told of it; a main step has none.
+    from utils.plot_formatting import format_plot_for_ai
+    assert side["involvedLocations"] == ["A02", "A03"] and not {"involvedLocations"} & {*first, *second}
+    assert "    * The Missing Valve (SQ001) @A02, A03: Bram Oke misses" in format_plot_for_ai(
+        dict(plot, plotPoints=[dict(first, status="in progress"), second]))
     for kind in ("", "_BU"):
         gate, north, south = _forge_read(folder, "areas/R001%s.json" % kind)["locations"]
         old, = _forge_read(folder, "areas/K001%s.json" % kind)["locations"]
@@ -8206,6 +8211,22 @@ def test_each_of_three_smithies_gets_a_deed_of_its_own(forge_writer):
     schema = _forge_read(Path(__file__).resolve().parents[1] / "schemas", "plot_schema.json")
     from jsonschema import Draft7Validator
     assert not [e.message for e in Draft7Validator(schema).iter_errors(plot) if "parts" in e.path or "doneWhen" in str(e.message)]
+
+
+def test_a_side_quest_belongs_to_the_places_of_its_deeds(tmp_path):
+    from core.generators import quest_writer as w
+
+    def places(*deeds, **more):
+        plot = dict(plotPoints=[dict(id="PP001", location="R001", sideQuests=[dict(id="SQ001", involvedLocations=["A01"])])])
+        point, = w._write_plot(plot, dict(dict(quests=[_forge_quest(ident, *deeds) for ident in ("PP001", "SQ001") if deeds]), **more))["plotPoints"]
+        assert "involvedLocations" not in point and point["location"] == "R001"
+        return point["sideQuests"][0]["involvedLocations"]
+
+    ask = _forge_deed("ask", "Ask Bram Oke", "A03", checks=["A03/skill:insight/10"])
+    # Each once, in the order of the deeds, and where the game sees them done.
+    assert places(ask, _forge_deed("hound", "See the hound gone", "A02", gone=["B01/slag_hound"]), dict(ask, label="Tell Bram Oke")) == ["A03", "B01"]
+    # Without deeds it stays as its author wrote it.
+    assert places() == places(said=dict(SQ001="Done when the hound is gone.")) == places(quests=[_forge_quest("SQ001")]) == ["A01"]
 
 
 def test_only_what_is_wrong_is_asked_again_and_the_last_step_once_more(forge_writer):
@@ -9024,7 +9045,7 @@ def test_every_area_has_a_foe_and_none_costs_an_outline():
     accepted, sent = _forge_story(strange, strange)
     assert len(sent) == 2 and [(area["foe"]["creature"], area["foe"]["beatId"]) for area in accepted.value["areas"]] == [("Soot Rats", ""), ("Slag Hound", "")]
     hound, rats = accepted.value["creatureBriefs"]
-    assert hound == _slag_hound() and rats == _slag_hound(name="Soot Rats", concept="It keeps the warmth of the hearth for itself.", storyRole="It keeps the warmth of the hearth for itself.", targetCR=0.25)
+    assert hound == _slag_hound(targetCR=0.25) and rats == _slag_hound(name="Soot Rats", concept="It keeps the warmth of the hearth for itself.", storyRole="It keeps the warmth of the hearth for itself.", targetCR=0.25)
 
 
 @pytest.mark.parametrize("written, kept", [("B2", "B202"), ("B02", "B202"), ("B002", "B202"), ("B202", "B202"), ("B1", ""), ("B3", ""), ("B0", ""), ("B4", ""), ("B", ""), ("", ""), ("2", "")])
@@ -9062,6 +9083,35 @@ def test_the_height_is_the_end_also_when_what_may_be_left_out_is_listed_after_it
     second["beats"][2]["optionalTerminal"] = False  # a second end is asked about, and it is that one that is named
     accepted, sent = _forge_story(second, out)
     assert len(sent) == 2 and '\\"B003\\"' in sent[1] and '\\"B002\\"' not in sent[1]
+
+
+@pytest.mark.parametrize("heroes, rows", [
+    (1, [(0.25, 0.5), (0.5, 1), (0.5, 1), (1, 2), (2, 2)]), (2, [(0.5, 1), (1, 1), (2, 2), (3, 3), (4, 4)]), (3, [(1, 1), (2, 2), (2, 3), (4, 4), (5, 5)])])
+def test_a_foe_is_as_strong_as_its_place_and_the_party(heroes, rows):
+    """(a foe on the way, the last one), for levels 1 to 5: Low for a hero alone, Moderate for more, High at the end."""
+    from core.combat.boss_budget import HIGH_XP, LOW_XP, MODERATE_XP, rating_for
+
+    assert [(rating_for(level, heroes), rating_for(level, heroes, last=True)) for level in range(1, 6)] == rows
+    assert rating_for(0, heroes) is rating_for(21, heroes) is rating_for(None, heroes) is None
+    assert len(LOW_XP) == len(MODERATE_XP) == len(HIGH_XP) and all(a < b < c for a, b, c in list(zip(LOW_XP, MODERATE_XP, HIGH_XP))[1:])
+    assert all(rating_for(level, heroes) <= rating_for(level, heroes, last=True) for level in range(1, 21))
+
+
+@pytest.mark.parametrize("party, hounds, rats, wolf", [((), 0.25, 0.5, 0.25), (("Mira", "Orrin"), 0.5, 1, 0.5), (("Mira", "Orrin", "Pell"), 1, 1, 1)])
+def test_the_story_gets_its_foes_by_place_and_by_who_plays(party, hounds, rats, wolf):
+    """Kit 189: the first foe of an adventure was of CR 1, and a hero of level 1 alone lost to it more often than won."""
+    out = _forge_outline()
+    out["opposition"]["name"] = "The cold"
+    out["areas"][1]["foe"]["creature"] = "Soot Rat"  # at B003, which ends the story
+    out["creatureBriefs"] = [_slag_hound(targetCR=3), _slag_hound(name="Soot Rat", targetCR=0), _slag_hound(name="Wolf", targetCR=4), _slag_hound(name="Moth", targetCR=0.125)]
+    ratings = lambda story: {brief["name"]: brief["targetCR"] for brief in _forge_story(story, party=party)[0].value["creatureBriefs"]}  # noqa: E731
+    assert ratings(out) == {"Slag Hound": hounds, "Soot Rat": rats, "Wolf": wolf, "Moth": 0.125}  # the moth is nobody's foe, and may be weak
+    out["opposition"]["name"] = "wolf"
+    assert ratings(out)["Wolf"] == rats  # against whom the story is
+    out["areas"][1]["foe"]["creature"] = "Slag Hound"
+    assert ratings(out)["Slag Hound"] == hounds  # one sheet for both places: the easier one
+    out["areas"][1]["foe"].update(creature="Soot Rat", beatId="")  # met somewhere on the way
+    assert ratings(out)["Soot Rat"] == hounds
 
 
 @pytest.mark.parametrize("level, rating", [(1, 0.25), (2, 0.5), (3, 0.5), (4, 1), (5, 1), (8, 2), (20, 5)])
@@ -9119,6 +9169,8 @@ def test_a_side_story_that_is_told_twice_stays_once(change, threads, gone, at):
     ([(1, 1, "", ""), (2, 1, "1", ""), (3, 2, "2", "H"), (4, 1, "1", "?"), (5, 1, "2", "?")], "45", 3),  # two at once
     ([(1, 1, "", ""), (3, 2, "2", "H"), (2, 1, "1", "")], "", 3),  # the height is listed before a step that leads to it
     ([(1, 1, "", ""), (4, 1, "1", "?H"), (2, 1, "1", "H"), (3, 2, "2", "")], "", 3),  # a side scene that is called a height is not the end
+    ([(1, 1, "", ""), (2, 1, "1", "H"), (3, 2, "2", ""), (4, 1, "1", "?")], "4", 3),  # nor is one that is only listed last
+    ([(1, 1, "", ""), (3, 2, "2", ""), (2, 1, "1", "H")], "", 3),  # nor a height that the story goes on from
 ])
 def test_no_form_of_a_right_outline_is_refused_for_its_side_scenes(rows, gone, end):
     import copy
@@ -9358,7 +9410,8 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
         if request.task_id == "T103":
             answer = _form(request.schema_copy())
             blow = _form(request.schema_copy()["properties"]["actions"]["items"])
-            answer.update(name="Slag Hound", challengeRating=1, condition="Alive", dmGuidance="", actions=[dict(blow, name="Bite", damageDice="1d6", damageType="fire")])
+            brief = json.JSONDecoder().raw_decode(request.user_prompt.split("BRIEF:\n", 1)[1])[0]
+            answer.update(name="Slag Hound", challengeRating=brief["targetCR"], condition="Alive", dmGuidance="", actions=[dict(blow, name="Bite", damageDice="1d6", damageType="fire")])
             answer = sheet(answer)
         else:
             answer = dict(T098=outline, T099=binding, T100=story).get(request.task_id) or left.pop(0)
@@ -9975,7 +10028,7 @@ def test_the_rooms_are_told_of_the_foe_and_one_without_it_is_asked_for_once(tmp_
         rooms = {room["locationId"]: room for area in done.areas for room in area["locations"]}
         assert [(row["name"], dict(row["quantity"])) for row in rooms["A02"]["monsters"]] == [("Slag Hound", dict(min=1, max=1))] and len(sent["T026"]) == told
         assert not rooms["A01"]["monsters"] and not rooms["A03"]["monsters"] and len(done.monsters) == 1
-        assert [dict(row["quantity"]) for row in rooms["B01"]["monsters"]] == [dict(min=1, max=1)]  # 200 each, and 200 for one hero of level 2
+        assert [dict(row["quantity"]) for row in rooms["B01"]["monsters"]] == [dict(min=1, max=1)]  # 50 each: two are as hard as 200, and 100 for one hero of level 1
     first, again, last = sent["T026"]
     assert "\n\nTHE FOE OF THIS AREA: Slag Hound is met at A02; list it in monsters there. It keeps the warmth of the hearth for itself. The dmInstructions of that location say how" in first
     assert "At most 1 of the 3 locations of this area have monsters. Never more than 2 creatures in one place, and of one kind never more than: Slag Hound 1.\n\nGenerate detailed" in first and "Slag Hound is met at B01" in last and "THE FOE OF THIS AREA" in again
@@ -9992,7 +10045,7 @@ def test_the_rooms_are_told_how_many_of_them_have_creatures(places, foe, finale,
     assert words({}) == words({"B01": dict(creature="Slag Hound", guards="It sleeps.")}) == ""
 
 
-@pytest.mark.parametrize("level, party, told", [(1, 1, "Ogre 1, Soot Rat 2"), (2, 2, "Ogre 1, Soot Rat 4"), (3, 3, "Ogre 2, Soot Rat 6"), (99, 1, "Ogre 2, Soot Rat 2")])
+@pytest.mark.parametrize("level, party, told", [(1, 1, "Ogre 1, Soot Rat 2"), (2, 2, "Ogre 1, Soot Rat 4"), (3, 3, "Ogre 1, Soot Rat 6"), (99, 1, "Ogre 2, Soot Rat 2")])
 def test_the_rooms_are_told_the_numbers_that_the_game_keeps_to(level, party, told):
     from core.generators.story_first.stages.location_fill import RoomRules, _foe_words
 
@@ -10011,7 +10064,7 @@ def test_the_story_the_map_and_the_plot_are_not_told_who_plays_and_the_rooms_are
     _, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), answers=[None] * 3, party=["Mira Vale", "Orrin"])
     assert all('"partyNames": []' in text and "Mira" not in text and "Orrin" not in text for task in ("T098", "T099", "T100") for text in sent[task])
     assert all("existing party members: Mira Vale, Orrin\n" in text for text in sent["T026"])
-    assert "Slag Hound 1." in sent["T026"][0] and "Slag Hound 2." in sent["T026"][-1]  # two of level 1, then of level 2
+    assert all("Never more than 4 creatures in one place, and of one kind never more than: Slag Hound 1." in text for text in sent["T026"])  # two of level 1, in both areas
 
 
 def test_the_one_whom_the_story_is_against_does_not_bear_a_heros_name():
@@ -10045,10 +10098,11 @@ def test_the_foe_stands_at_its_beat_or_where_many_ways_meet_and_never_at_the_sta
 @pytest.mark.parametrize("level, party, rows, kept", [
     (1, 1, [("Rat", 2, 9)], [(2, 2)]),  # two for each person, though the budget has room for four
     (1, 0, [("Rat", 1, 9)], [(1, 2)]),  # a party that is not known yet is one hero
-    (1, 3, [("Rat", 1, 9)], [(1, 6)]), (1, 3, [("Rat", 1, 5)], [(1, 5)]), (1, 3, [("Ogre", 1, 1), ("Rat", 1, 9)], [(1, 1), (1, 1)]),
-    (1, 3, [("Wolf", 5, 9)], [(5, 6)]), (1, 1, [("Ogre", 2, 3)], [(1, 1)]),  # one stays, though it is above the budget
-    (4, 3, [("Ogre", 1, 9)], [(1, 3)]),  # 450 each, and 1500 for three of level 4
-    (4, 3, [("Ogre", 1, 2), ("Wolf", 1, 9), ("Rat", 1, 9)], [(1, 1), (1, 1), (1, 4)]),  # six over all kinds, the dearer go first
+    (1, 3, [("Rat", 1, 9)], [(1, 3)]), (1, 3, [("Rat", 1, 2)], [(1, 2)]), (1, 3, [("Ogre", 1, 1), ("Rat", 1, 9)], [(1, 1), (1, 1)]),
+    (1, 3, [("Wolf", 5, 9)], [(2, 2)]), (1, 1, [("Ogre", 2, 3)], [(1, 1)]),  # one stays, though it is above the budget
+    (4, 3, [("Ogre", 1, 9)], [(1, 1)]),  # 450 for one and 1800 for two, and 1500 for three of level 4
+    (5, 3, [("Ogre", 1, 9)], [(1, 2)]), (4, 3, [("Rat", 1, 9)], [(1, 6)]),
+    (4, 3, [("Ogre", 1, 2), ("Wolf", 1, 9), ("Rat", 1, 9)], [(1, 1), (1, 1), (1, 2)]),  # the dearer go first
     (4, 1, [("Ogre", 1, 1), ("Wolf", 1, 1), ("Rat", 1, 4)], [(1, 1), (1, 1), (1, 1)]),  # one of each kind stays
     (1, 1, [("Mouse", 3, 9)], [(2, 2)]), (1, 1, [("Mouse", 1, 9), ("Rat", 1, 1)], [(1, 1), (1, 1)]),  # it costs nothing, and it counts
     (1, 1, [("Rat", 0, 10 ** 9)], [(0, 2)]), (1, 1, [("Stranger", 5, 9)], [(5, 9)]), (None, 1, [("Rat", 5, 9)], [(2, 2)]), (99, 1, [("Rat", 5, 9)], [(2, 2)])])
@@ -10444,6 +10498,8 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         rooms = {room["locationId"]: room for path in sorted((folder / "areas").glob("*_BU.json")) for room in json.loads(path.read_text())["locations"]}
         named = [part["locationId"] for own in parts.values() for part in own.values()]
         assert set(named) <= set(rooms) and named[0] == named[3]
+        side = plot["plotPoints"][0]["sideQuests"][0]
+        assert side["involvedLocations"] == [named[0], named[1]] == list(dict.fromkeys(part["locationId"] for part in side["parts"]))
         room = rooms[named[0]]
         assert sorted(row["itemKey"] for row in room["lootItems"]) == ["bent_poker", "brass_bellows_valve"] and room["lootTable"] == ["3 sp"]
         assert len(_forge_read(folder, "module_items.json")["items"]) == 2

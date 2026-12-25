@@ -263,7 +263,8 @@ def _finished(module, room):
     if not path.is_file():
         return None
     rows = [row for row in places_read(path)["places"] if row["locationId"] == room]
-    deeds = [key for _, key, _ in deeds_at(quest_record.played_plot(root, module)).get(room, ())]
+    own = deeds_at(quest_record.played_plot(root, module)).get(room, ())
+    deeds = [key for _, key, _ in own]
     if len(rows) != 1 or not deeds or rows[0]["after"] != deeds:
         return None
     live = quest_record.load(_direct(root, "live_state.json"))
@@ -272,7 +273,29 @@ def _finished(module, room):
     for key in deeds:
         if [q["status"] for q in live["quests"] if q["id"] == quest_record.quest_id(module, key)] != [quest_record.COMPLETED]:
             return None
+    if _somebody_told_as_gone(module, live, own, root):
+        return None
     return {field: value for field, value in rows[0].items() if field != "after"}
+
+
+def _somebody_told_as_gone(module, live, own, root):
+    """Whether one of these deeds was done by its puzzle and has its foe still here: the text's writer was told that
+    they are gone, unless a check does the deed as well (finished_places.PLACES). The place keeps its first text until
+    they go. What the storyteller reported as done is done (#2577)."""
+    from core.nql import event_xp
+
+    parts, solved = quest_record.played_parts(root, module), event_xp.solved_puzzles(module, root)
+    homes = quest_record.declared_people(module, root=root)
+    here = {(row.get("id"), row.get("location")) for row in live.get("occupants") or () if row.get("count") != 0}
+    for quest, key, part in own:
+        way = quest_parts.ways(part)
+        if "checks" in way or not way.get("resolved") or not solved.intersection(quest_parts.ways(parts[quest][key]).get("solved", ())):
+            continue
+        if all(any((ident, "loc:%s/%s" % (module, row["locationId"])) in here for ident in (
+                "occ:%s/%s/%s" % (module, row["locationId"], row["occupant"]), homes.get((row["locationId"], row["occupant"]))))
+               for row in way["resolved"]):
+            return True
+    return False
 
 
 def arrival_line(module, room):

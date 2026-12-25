@@ -11,7 +11,7 @@ import json
 from utils.xp import normalize_authored_cr
 from typing import Any, Iterable, Mapping, Tuple
 
-from ..compilers import drop_spare_beats, foes_without_a_brief, settle_foes, side_story_count, threads_off_the_last_step
+from ..compilers import drop_spare_beats, foes_without_a_brief, set_strength, settle_foes, side_story_count, threads_off_the_last_step
 from ..contracts import AcceptedOutline, StageEvidence, StorySeed, outline_schema
 from ..execution import (
     CompletionGateway,
@@ -125,6 +125,7 @@ def run(
         if drop_spare_beats(value, wanted):
             metrics = semantic_outline_checks(value, seed.to_prompt_value())
         threads_off_the_last_step(value)
+        set_strength(value, level, max(1, len(party)))
         written = side_story_count(value)
         named = [name for name in (value["opposition"]["name"], *(brief["name"] for brief in value["creatureBriefs"]))
                  if name.strip().casefold() in party]

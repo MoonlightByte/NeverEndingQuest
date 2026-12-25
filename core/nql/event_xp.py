@@ -691,10 +691,20 @@ def _puzzle_key(module, puzzle_id):
     return f"puzzle:{module}/{puzzle_id}"
 
 
+def _on_record(root):
+    """The ledger to look things up in. One that cannot be read says nothing: a quest that is over by another record
+    still ends (#2577). Paying reads it by `_ledger`, which refuses."""
+    try:
+        return _ledger(_coordinator(root), root)[1]
+    except ValueError as exc:
+        warning("EVENT XP: the record cannot be read (%s)" % exc, category="xp_tracking")
+        return {"subjects": {}}
+
+
 def solved_puzzles(module, root="."):
     """The ids of the module's puzzles that are on record as solved."""
     prefix = _puzzle_key(module, "")
-    return {key[len(prefix):] for key, row in _ledger(_coordinator(root), root)[1]["subjects"].items()
+    return {key[len(prefix):] for key, row in _on_record(root)["subjects"].items()
             if key.startswith(prefix) and row.get("source") == "puzzle"}
 
 
@@ -1685,19 +1695,22 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
             raise SettlementChanged("Puzzle eligibility changed")
 
         request = "puzzle-xp:" + uuid.uuid4().hex
-        parts = []
+        parts, price = [], puzzle.price
         if puzzle.linked_id:
             target = occupants.world_occupant(live, puzzle.linked_id)
-            if target is None or target.get("count") != 1 or target.get("tally"):
+            over = target is not None and target.get("count") == 0 and target.get("tally")
+            if over and occupant_index is None:
+                price = 0  # they are gone from here already: the puzzle is solved, and pays nothing for them (#2577)
+            elif target is None or target.get("count") != 1 or target.get("tally"):
                 raise SettlementChanged("Puzzle target is no longer present")
             if occupant_index is not None and not occupants.joined_in_name_only(
                     target, actions[occupant_index]["parameters"]):
                 after = _stage_terminal(root, live, origin, actions[occupant_index]["parameters"], request)
                 parts.append(_participant(coordinator, live_path, ParticipantKind.ENCOUNTER, before, after))
-            if puzzle.price:
-                ledger["subjects"][puzzle.linked_id] = {"source": "settlement", "xp": puzzle.price, "method": "puzzle"}
-        share = puzzle.price // len(origin.puzzle_members)
-        receipt = {"source": "puzzle", "xp": puzzle.price, "location": origin.place,
+            if price:
+                ledger["subjects"][puzzle.linked_id] = {"source": "settlement", "xp": price, "method": "puzzle"}
+        share = price // len(origin.puzzle_members)
+        receipt = {"source": "puzzle", "xp": price, "location": origin.place,
                    "recipients": [{"characterId": cid, "xp": share} for _, cid in origin.puzzle_members]}
         if puzzle.linked_id:
             receipt.update(linkedOccupantId=puzzle.linked_id, resolution=puzzle.resolution)

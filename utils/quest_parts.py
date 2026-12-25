@@ -16,6 +16,8 @@ what the game can see for itself; any one way is enough:
 - resolved, visited: as in `completion`;
 - solved: the module's puzzle is on record as solved.
 
+A puzzle by which a foe lets the party pass and the end of that foe do the same part.
+
 A part without a way that can be seen is the storyteller's to report by its id.
 `locationId` is the place of a part whose ways name none (a thing found, a puzzle).
 `after` names parts of the same entry without which this one cannot be done: when
@@ -90,6 +92,20 @@ def ways(part) -> Dict[str, list]:
         if ids:
             out[kind] = ids
     return out
+
+
+def either(part, pairs) -> Dict[str, Any]:
+    """The part, done by the end of a foe as well as by the puzzle with which that foe lets the party pass, when it
+    names one of the two. ``pairs``: [(puzzle id, place, occupant id)] (quest_record._puzzles_of_foes)."""
+    way = ways(part)
+    named = {(row["locationId"], row["occupant"]) for row in way.get("resolved", ())}
+    solved = [puzzle for puzzle, *foe in pairs if tuple(foe) in named and puzzle not in way.get("solved", ())]
+    ended = [dict(locationId=place, occupant=who) for puzzle, place, who in pairs
+             if puzzle in way.get("solved", ()) and (place, who) not in named]
+    if not solved and not ended:
+        return part
+    done = {**part["done"], "solved": [*way.get("solved", ()), *solved], "resolved": [*way.get("resolved", ()), *ended]}
+    return {**part, "done": done}
 
 
 def before(own, key) -> List[str]:
