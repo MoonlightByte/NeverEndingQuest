@@ -10373,6 +10373,26 @@ def test_a_thing_that_a_main_step_gives_away_is_found_by_the_main_story(tmp_path
     assert w.with_needed_things(adv, whole) == whole
 
 
+@pytest.mark.parametrize("hidden,added", [(None, True), ("door", False), ("way", False), ("other way", True), ("listed", True)])
+def test_no_find_is_added_where_only_a_hidden_way_leads(tmp_path, hidden, added):
+    """The ring lies in the north smithy, to which one way leads: behind a secret door, or on the author's list of hidden ways.
+    An author's list has the last word, over a secret door too."""
+    from core.generators import quest_writer as w
+
+    def rooms(own):
+        if hidden in ("door", "listed") and "A02" in own:
+            own["A02"]["doors"] = [dict(name="Flue", type="secret")]
+
+    adv, answer = _forge_adventure(tmp_path, ring=True, rooms=rooms), _forge_answer()
+    ways = {"way": [dict([("from", "A01"), ("to", "A02")])], "other way": [dict([("from", "A02"), ("to", "A01")])], "listed": []}
+    adv.declaration.update(dict(hiddenWays=ways[hidden]) if hidden in ways else {})
+    answer["PP002"]["deeds"].insert(0, _forge_deed("give", "Lay the ring on the old hearth", "B01", handedOver=["iron_ring"]))
+    good = w.usable(adv, w.joined(adv, [(list(answer), list(answer.values()))]))
+    assert [quest["id"] for quest in good["quests"]] == ["PP001", "SQ001", "PP002"]  # the quests themselves stay as they are
+    whole = w.with_needed_things(adv, good)
+    assert ("Find: Iron ring" in str(whole)) == added and (whole == good) != added
+
+
 @pytest.mark.parametrize("refused", [False, True])
 def test_the_published_quests_find_what_the_main_story_needs(forge_writer, monkeypatch, refused):
     """As it is written: the last step wants the valve that only the side quest finds. Refused by the game, it is left out."""
