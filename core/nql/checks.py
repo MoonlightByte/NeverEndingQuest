@@ -31,10 +31,14 @@ STATS = (tuple("skill:" + s for s in srd_stats.SKILLS) + tuple("check:" + a for 
 
 
 def stat_id(stat: Any) -> Optional[str]:
-    """The engine stat a rollCheck names: exactly one of ``STATS`` ('skill:athletics',
+    """The engine stat a rollCheck names: one of ``STATS`` ('skill:athletics',
     'check:strength', 'save:wisdom', 'initiative'), else None. A typed value; no
-    words are read."""
-    return stat if isinstance(stat, str) and stat in STATS else None
+    words are read. Capitals, spaces and "_" are read as what they mean, so
+    'skill:Animal Handling' is 'skill:animal-handling' (#2577)."""
+    if not isinstance(stat, str):
+        return None
+    plain = ":".join("-".join(side.replace("_", " ").split()) for side in stat.lower().split(":"))
+    return plain if plain in STATS else None
 
 
 def label(stat: str) -> str:

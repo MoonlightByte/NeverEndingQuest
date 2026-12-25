@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from types import SimpleNamespace
 
-from core.nql import experience, genesis, occupants
+from core.nql import checks, experience, genesis, occupants
 from utils.enhanced_logger import info, warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
 from utils.roster_conversion import DECLARATION, Game, load, seeds
@@ -1343,8 +1343,7 @@ def is_search(action):
     if not isinstance(action, dict) or action.get("action") != "rollCheck":
         return False
     params = action.get("parameters")
-    return (isinstance(params, dict) and "hazardId" not in params
-            and isinstance(params.get("stat"), str) and params["stat"] in SEARCHES)
+    return isinstance(params, dict) and "hazardId" not in params and checks.stat_id(params.get("stat")) in SEARCHES
 
 
 def _taken_along(changes, settlements):

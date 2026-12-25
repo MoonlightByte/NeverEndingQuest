@@ -149,7 +149,7 @@ def stage(parameters, check_id, claim, expected_place=None):
         if hazard is None:
             return {"error": SHAPE_CORRECTION}
         binding, role, sheet = actor
-        dc, stat = parameters["dc"], parameters["stat"]
+        dc, stat = parameters["dc"], checks.stat_id(parameters["stat"])
         mode = parameters.get("mode")
         mode = mode if mode in checks.MODES else None
         net = checks.net_mode(sheet, stat, mode)

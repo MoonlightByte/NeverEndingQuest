@@ -1292,13 +1292,15 @@ def test_a_declared_thornwood_trap_deals_the_damage_its_author_wrote(group_game)
         "hazardId": "animated-thorn-barriers", "label": "Save against the animated thorn barriers",
         "stats": ["save:constitution"], "dc": 13}]
 
-    def hurt(face, check_id):
+    def hurt(face, check_id, stat="save:constitution"):
         before = json.load(open("characters/mara.json"))["hitPoints"]
-        assert check_damage.stage(reply("animated-thorn-barriers")["actions"][0]["parameters"], check_id, None)["pending"]
+        named = dict(reply("animated-thorn-barriers")["actions"][0]["parameters"], stat=stat)
+        assert check_damage.stage(named, check_id, None)["pending"]["stat"] == "save:constitution"
         assert check_damage.settle(checks_state.load_checks_state()["pending"][0], faces=[face])
         return before - json.load(open("characters/mara.json"))["hitPoints"]
 
     assert hurt(20, "c1") == 0 and 2 <= hurt(1, "c2") <= 12
+    assert hurt(20, "c3", "Save:Constitution") == 0 and hurt(20, "c4", "save: constitution") == 0
 
 
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "NC05"), ("My_Own_Module", "NC05")], indirect=True)
@@ -3840,6 +3842,7 @@ def test_a_search_may_wait_beside_a_settlement_and_no_other_check_may(group_game
         want = None if stat in searches else first
         for roll in (_check(stat), _check(stat, roller="engine")):
             assert game.xp.problem([*band, clock, roll], origin) == want, stat
+    assert game.xp.problem([*band, _check("Skill: Perception")], origin) is None  # the same name, in other letters (#2577)
     look = _check("skill:investigation")
     # Wherever the reply lists it, whoever is settled is settled first; what the settlement carries stays with it.
     for actions in ([*band, look], [look, *band], [band[0], look, *band[1:]], [clock, look, *band]):
@@ -5744,6 +5747,36 @@ def test_a_won_check_that_a_step_ties_to_a_foe_deals_with_them(rivals, monkeypat
     game.engine('set occupant "%s" attitude hostile;')
     game.roll(stat, waits=waits)
     assert game.fight(1, 1) == 0 and game.each() == paid
+
+
+def test_the_name_of_a_check_is_read_with_capitals_spaces_and_underlines():
+    """Evening 47, calls 420 to 423: the reviewer asked for "skill:Animal Handling", and the question stood on the screen
+    without a check behind it (#2577)."""
+    from core.nql import checks
+
+    for stat in checks.STATS:
+        kind, _, name = stat.partition(":")
+        spaced = name.replace("-", " ")
+        for said in (stat, stat.upper(), stat.title(), "%s:%s" % (kind, spaced.title()), "%s: %s " % (kind.title(), spaced),
+                     " %s :%s" % (kind, name.replace("-", "_"))) if name else (stat, stat.title(), " INITIATIVE "):
+            assert checks.stat_id(said) == stat, said
+    for odd in ("Animal Handling", "animal-handling", "skill:animalhandling", "skill:animal", "skill:strength", "check:athletics",
+                "skill:Animal Handling (Wisdom)", "skill:thieves' tools", "tool:thieves-tools", "skill:", ":", "", "skill::stealth",
+                "skill:skill:stealth", "Animal Handling: skill", None, 5, ["skill:stealth"], {"stat": "skill:stealth"}):
+        assert checks.stat_id(odd) is None, odd
+
+
+@RIVAL
+@pytest.mark.parametrize("waits", [True, False])
+@pytest.mark.parametrize("said", ["skill:Animal Handling", "Skill:animal_handling"])
+def test_a_check_named_in_plain_letters_is_the_same_check(rivals, said, waits):
+    """The player's die has a check behind it, which does what the step says of it."""
+    game = rivals
+    game.begin([game.step("skill:animal-handling")])
+    game.tell("SQ001", "in progress")
+    assert game.roll(said, waits=waits) == [1] and game.feels() == "indifferent"
+    game.look()
+    assert game.states() == {"upper": "completed"}
 
 
 @RIVAL
