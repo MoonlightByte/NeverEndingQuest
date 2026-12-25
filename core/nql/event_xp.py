@@ -221,6 +221,8 @@ class Origin:
     foes: tuple = field(default=(), compare=False, repr=False)
     # Who of the foes, still hostile on the record, has never noticed the party: it hides here.
     unaware: tuple = field(default=(), compare=False, repr=False)
+    # (occupant id, the engine's row) of each foe who is hostile on the record.
+    hostile: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -967,7 +969,9 @@ def _origin(root, tracker, live, paid, owed=()):
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  foes=foes, unaware=unaware, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, unaware=unaware,
+                  hostile=tuple((oid, rows[oid]) for oid in foes if rows[oid].get("attitude") == "hostile"),
+                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 

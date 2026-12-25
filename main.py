@@ -6620,7 +6620,7 @@ def validate_ai_response(
     )
     if lead_note:
         # #2577: directly before the player's words and the draft, after any
-        # voice block. Sent only when the storyteller was given the same leads.
+        # voice block: what the storyteller was given, and the foes whom the draft leaves out.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": lead_note},
@@ -15669,6 +15669,16 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
 
 
+def _foes_still_here(draft, event_origin):
+    """#2577: the reviewer's note on the foes here whom this draft does not deal with, or None."""
+    if event_origin is None or not event_origin.hostile:
+        return None
+    from utils import quest_leads
+
+    return _optional_turn_note("Foes here", lambda: quest_leads.still_here(
+        event_origin.hostile, json.loads(draft)["actions"], action_handler.named_occupants(draft)))
+
+
 def _spent_check_refusal(actions, party, told, last_attempt):
     """#2577: why a draft's rollCheck is sent back before anything is shown, or None: at
     this place that skill and DC belong to a part of a quest that is over. Said once in
@@ -16984,6 +16994,10 @@ def _review_dm_candidate_body(
                     info("VALIDATION: the same steps as in a refused draft; %s" % (
                         "the same words too, so it goes back unread" if move_read in refused_reads
                         else "the reviewer reads the draft's own words"), category="ai_validation")
+            # Who is told to have left and is not recorded would stand here for ever, unpaid. It reads the
+            # draft, so each one gets its own; it stands behind the turn's other notes for the reviewer.
+            foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here)))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
@@ -16999,7 +17013,7 @@ def _review_dm_candidate_body(
                 **({"remaining_check": remaining_check} if remaining_check else {}),
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
-                **({"lead_note": reviewer_leads} if reviewer_leads else {}),
+                **({"lead_note": draft_notes} if draft_notes else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
             )
