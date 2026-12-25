@@ -1294,7 +1294,7 @@ MODULE INDEPENDENCE RULES:
             GOLD_PRIOR_BLOCKLIST,
             gold_model_config,
         )
-        from core.generators.story_first.compilers import safe_filename
+        from core.generators.story_first.compilers import safe_filename, the_height
 
         stage_names = (
             "outline",
@@ -1452,9 +1452,8 @@ MODULE INDEPENDENCE RULES:
             areas=areas,
             plot=plot,
         )
-        lair = {
-            f"PP{index:03d}" for index, beat in enumerate(result.outline["beats"], 1) if beat["isCrescendo"]
-        }
+        height = the_height(result.outline["beats"])
+        lair = {f"PP{index:03d}" for index, beat in enumerate(result.outline["beats"], 1) if beat["id"] == height}
         self._reconcile_and_validate_context(
             expected_context=expected_context,
             villain=(result.outline["opposition"]["name"],

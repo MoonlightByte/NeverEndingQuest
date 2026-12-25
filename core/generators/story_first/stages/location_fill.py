@@ -34,6 +34,7 @@ from ..compilers import (
     normalize_ascii_typography,
     place_treasure,
     project_side_threads_to_locations,
+    the_height,
 )
 from ..validators import (
     TRUSTED_LOCATION_FIELDS,
@@ -328,7 +329,7 @@ def run(
     location_declarations = {}
     evidence = []
     metrics = []
-    finale_id = world.beat_locations[next(beat["id"] for beat in outline.value["beats"] if beat["isCrescendo"])]
+    finale_id = world.beat_locations[the_height(outline.value["beats"])]
     finale_choice = None
     foes = foe_places(outline_value, world.areas, world.beat_locations)
     for frozen_area in world.areas:
