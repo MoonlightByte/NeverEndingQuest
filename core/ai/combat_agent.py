@@ -327,8 +327,8 @@ An adjudicated intent may contain:
   and name as the item exactly as that sheet lists it. Read the sheets before
   choosing: for an NPC or enemy whose slot or feature use is spent and no
   party sheet holds the item, do not declare the spell, feature or potion at
-  all; take a real listed action. The PLAYER's spent slot or feature use is
-  never a reason to choose another action for them: set requiresPlayerInput
+  all; take a real listed action. When the PLAYER's sheet shows current 0 for
+  that slot or feature use, never choose another action for them: set requiresPlayerInput
   {kind:'choice', prompt} saying it cannot be used (no slot of that level or
   no use left) and asking what they do instead.
   A kind 'item' record only spends (delta below 0): an item gained through

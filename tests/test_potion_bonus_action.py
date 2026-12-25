@@ -1940,6 +1940,32 @@ def test_a_sheet_without_spell_slots_is_left_alone(sheet):
     assert without_missing_slots(sheet) is sheet
 
 
+@pytest.mark.parametrize("left", [1, 0])
+def test_the_planner_refuses_a_spent_slot_only_when_the_sheet_shows_none(monkeypatch, left):
+    from core.ai import combat_agent
+
+    encounter, sheets = world()
+    sheets["Mira"]["spellcasting"]["spellSlots"] = pact((1, (left, 2)))
+    sent = []
+
+    def provider(task, call, **kwargs):
+        sent.extend(kwargs["messages"])
+        raise SystemExit
+
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", provider)
+    with pytest.raises(SystemExit):
+        combat_agent.request_intent_batch(encounter, sheets, {"actorIds": ["p"]}, "I heal myself.")
+    rules = " ".join(sent[0]["content"].split())
+    assert rules.count(
+        "When the PLAYER's sheet shows current 0 for that slot or feature use, never choose another action for them: "
+        "set requiresPlayerInput {kind:'choice', prompt} saying it cannot be used (no slot of that level or no use left) "
+        "and asking what they do instead.") == 1
+    assert "The PLAYER's spent slot or feature use is never a reason" not in rules
+    # The count that the rule points to is in the same request.
+    slots = json.loads(sent[-1]["content"])["sheets"]["Mira"]["spellcasting"]["spellSlots"]
+    assert (slots["level1"], slots["level2"]["current"]) == ({"current": left, "max": 2}, 0)
+
+
 def test_the_storytellers_spell_list_keeps_its_rows():
     from core.ai.srd_reference import sheet_spell_guidance
 
