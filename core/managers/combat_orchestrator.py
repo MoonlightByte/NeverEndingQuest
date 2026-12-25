@@ -689,7 +689,8 @@ def _ask_again_for_each_die(pending, text):
                                player_message=_each_die_ask(asked, terms))
 
 
-def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_intents=None, reply=None):
+def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_intents=None, reply=None,
+                                correction=None):
     """3b (D-KW-8): the faces of the roll the player just answered are a typed
     field, playerRoll={phase, faces: one list per die term}; code never reads
     them from the player's sentence. The model copies the player's numbers;
@@ -752,7 +753,9 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
         )
         numbers = (sum(len(group) for group in faces)
                    if isinstance(faces, list) and all(isinstance(group, list) for group in faces) else 0)
-        miscounted = numbers > 0 and numbers != sum(count for count, _sides in terms)
+        # The planner may have miscopied a good answer: it is corrected once before the player is asked.
+        told = isinstance(correction, dict) and isinstance((correction.get("details") or {}).get("playerRoll"), dict)
+        miscounted = told and numbers > 0 and numbers != sum(count for count, _sides in terms)
         labelled = phase is None or str(roll.get("phase") or "").strip().lower() == phase
         hit = _stated_hit(intent)
         if (shaped and not labelled and hit
@@ -5350,7 +5353,7 @@ def execute_agentic_turn(
             # 3b: the answered roll's typed faces fit the typed request.
             if _check_answered_roll_faces(
                 encounter_path, encounter, pending, batch, immutable_voice_intents,
-                reply={"intent_provider": intent_provider, "characters": provider_characters,
+                correction=correction, reply={"intent_provider": intent_provider, "characters": provider_characters,
                        "spell_references": spell_references, "invocation_claim": invocation_claim,
                        "voice_intents": immutable_voice_intents, "character_paths": character_paths},
             ) == _GAME_ROLL_RERULE:

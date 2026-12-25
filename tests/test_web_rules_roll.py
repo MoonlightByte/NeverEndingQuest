@@ -658,9 +658,13 @@ def test_idle_snapshot_offers_continue_for_saved_creation(game, tmp_path, monkey
      "One number for each die, please: two d8s for healing, or I can roll them."),
     ("1d8+2d6", "damage", "Five and six.", [[5], [6]], "5 2 6",
      "One number for each die, please: d8 and two d6s for damage, or I can roll them."),
+    # The player's numbers are right and the planner copies them wrongly once: it is corrected, the player is not asked.
+    ("2d8", "healing", "5 2", [[7]], "5 2", None),
+    ("2d8", "healing", "5 and 2", [[17]], "5 2", None),
+    ("2d8", "healing", "A 5 and a 3, adding up to 8", [[5], [3], [8]], "5 3", None),
 ])
 def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, phase, line, copied, good, asked):
-    """The planner copies the player's numbers truly and cannot mend a wrong count: the player is asked, by code."""
+    """A wrong count of bare numbers is asked again by code at once; one in the planner's copy after one correction."""
     import json
     from core.managers import combat_orchestrator as co
 
@@ -673,12 +677,13 @@ def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, 
     calls = []
 
     def scripted(encounter, characters, pending, player_input, **kwargs):
-        assert "correction" not in kwargs or not kwargs["correction"], kwargs["correction"]
         calls.append(player_input)
+        told = (kwargs.get("correction") or {}).get("details", {}).get("playerRoll")
+        assert bool(kwargs.get("correction")) == bool(told) == bool(copied and len(calls) == 3), kwargs["correction"]
         mine = {"actorId": "a", "mode": "adjudicated", "action": "improvise", "targets": [], "resources": [], "effects": []}
         if len(calls) == 1:
             mine["requiresPlayerInput"] = {"kind": "roll", "phase": phase, "die": die, "prompt": "Roll."}
-        elif copied and len(calls) == 2:
+        elif copied and len(calls) <= (3 if asked else 2):
             mine["playerRoll"] = {"phase": phase, "faces": copied}
             if phase == "damage":
                 mine["targets"] = [{"combatantId": "b", "hpDelta": -11}]
@@ -699,11 +704,15 @@ def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, 
 
     message, card, before = submit("I steady myself.")
     assert message == "Roll." and card
+    if asked is None:
+        message, again, _exchanges = submit(line)
+        assert (message, again, len(calls)) == ("The dice stand. What next?", None, 3)
+        return
     for _ in range(2 if copied is None else 1):
         message, again, exchanges = submit(line)
         assert message == asked and again == card
     # Bare numbers cost no call and leave the ask as it was; other words are read once and kept.
-    assert len(calls) == (2 if copied else 1)
+    assert len(calls) == (3 if copied else 1)
     if copied:
         assert [x["playerInput"] for x in exchanges] == ["I steady myself.", line]
         assert {k: v for k, v in exchanges[-1].items() if k.startswith("requested")} == {
@@ -711,7 +720,7 @@ def test_a_roll_with_a_number_too_few_or_too_many_is_asked_again(tmp_path, die, 
     else:
         assert exchanges == before
     message, card, _exchanges = submit(good)
-    assert message == "The dice stand. What next?" and card is None and len(calls) == (3 if copied else 2)
+    assert message == "The dice stand. What next?" and card is None and len(calls) == (4 if copied else 2)
 
 
 @pytest.mark.parametrize("choice_kind", ["choice", "check"])
