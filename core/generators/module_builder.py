@@ -313,6 +313,9 @@ def _publication_step(prepare_candidate, builder_holder):
         if normalization:
             # Last: the steps above compare the texts with what the model wrote.
             prepare_candidate.__self__.rename_ids_in_texts(candidate_path, normalization)
+        from core.generators.area_levels import write_area_levels
+
+        write_area_levels(candidate_path, final_name)  # everything else is finished, and stays as it is
         return registry_bytes
 
     return step

@@ -33,6 +33,7 @@ STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
 PUZZLE_LINK = "Settle the linked occupant before recording the solve."
+PAY_LEVELS = "payLevels"  # in a declaration: {areaId: level}, where an area pays by another level than is written on it
 PUZZLE_CR = {"minor": 0.5, "standard": 1, "major": 2, "milestone": 4}
 _EPOCH_UNAVAILABLE = object()
 # A creature that can be paid for but has no stat block yet, so no amount either.
@@ -579,13 +580,16 @@ def _place_rating(seed, root, heads):
 
 
 def _area_level(root, module, place):
-    """The recommended level of an area, by its own id or by one of its locations, or None."""
+    """The level by which an area pays, by its own id or by one of its locations, or None: what the declaration keeps
+    for it, else its recommended level."""
     for path in sorted(glob.glob(os.path.join(root, "modules", glob.escape(module), "areas", "*.json"))):
         with open(path, encoding="utf-8") as stream:
             area = json.load(stream)
         if place and (area.get("areaId") == place
                       or any(row.get("locationId") == place for row in area.get("locations") or [])):
-            level = area.get("recommendedLevel")
+            path = os.path.join(root, "modules", module, DECLARATION)
+            kept = load(path).get(PAY_LEVELS) if os.path.exists(path) else None
+            level = (kept or {}).get(area.get("areaId"), area.get("recommendedLevel"))
             if type(level) is int:
                 return level
     return None
