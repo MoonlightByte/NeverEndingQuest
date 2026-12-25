@@ -17,7 +17,7 @@ import os
 import shutil
 from contextlib import ExitStack
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from core.nql import armor_class
 from core.nql import storage as nql_storage
@@ -93,9 +93,9 @@ def _projected(sheet: Dict[str, Any]) -> Dict[str, Any]:
     return sheet
 
 
-def person_here(name: Any, party_tracker: Optional[Dict[str, Any]] = None, *, gone: bool = False) -> Optional[str]:
-    """The name of the person at the party's place whom this names, by the id or by the recorded name, never by a part
-    of it; or None. ``gone``: also one who has just left (occupants.present_people)."""
+def _person(name: Any, party_tracker: Optional[Dict[str, Any]], gone: bool = False) -> Optional[Dict[str, Any]]:
+    """The record of the person at the party's place whom this names, by the id or by the recorded name, never by a
+    part of it; or None. ``gone``: also one who has just left (occupants.present_people)."""
     from core.managers.campaign_manager import default_visible_waits
     from core.nql.occupants import is_present_person, present_people
 
@@ -106,7 +106,32 @@ def person_here(name: Any, party_tracker: Optional[Dict[str, Any]] = None, *, go
         people = present_people(party, gone=gone)
     named = [person for person in people if str(person.get("name") or "").strip().casefold() == name.strip().casefold()]
     named = named or [person for person in people if is_present_person(name, [person])]
-    return str(named[0].get("name") or name).strip() if named else None
+    return named[0] if named else None
+
+
+def person_here(name: Any, party_tracker: Optional[Dict[str, Any]] = None, *, gone: bool = False) -> Optional[str]:
+    """The recorded name of the person at the party's place whom this names, or None (see _person)."""
+    person = _person(name, party_tracker, gone)
+    return str(person.get("name") or name).strip() if person else None
+
+
+def joins_after(name: Any, later: List[Any], party_tracker: Dict[str, Any]) -> Optional[str]:
+    """Why a give to this person must wait for the join that the same reply has after it, or None. Who joins gets a
+    new sheet, and a thing given before that is not on it. Somebody who has a sheet already keeps the thing."""
+    joins = [action.get("parameters") for action in later
+             if isinstance(action, dict) and action.get("action") == "updatePartyNPCs"]
+    joins = [p for p in joins if isinstance(p, dict) and p.get("operation") == "add"]
+    if not joins or _resolve(name) is not None:
+        return None
+    person = _person(name, party_tracker)
+    if person is None:
+        return None
+    for join in joins:
+        npc = join.get("npc") if isinstance(join.get("npc"), dict) else {}
+        if join.get("occupantId") == person.get("id") or _person(npc.get("name"), party_tracker) == person:
+            called = str(person.get("name") or name).strip()
+            return f"{called} joins the party later in this reply, so the updatePartyNPCs add must come before the transferItem"
+    return None
 
 
 def _sheet_paths(from_character: str, to_character: str, party_tracker: Optional[Dict[str, Any]] = None, *,

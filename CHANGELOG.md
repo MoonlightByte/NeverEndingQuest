@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When a quest asks you to give away a thing that you do not have, the journal and the storyteller now lead you to the place where it lies. New adventures: the main story itself finds every thing that one of its steps gives away, so nobody has to do a side quest to reach the end (#2577).
+- You can hand a thing to anybody who is with you, not only to somebody of your party: the bell to the one who lost it, the letter to its owner. The rules engine takes it off your sheet, and the quest counts it as handed over. Until now the storyteller often had to try again (#2577).
 
 ## [1.2.55] - 2026-12-25
 

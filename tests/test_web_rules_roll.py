@@ -5847,6 +5847,8 @@ def test_a_thing_is_given_to_a_person_who_is_here(smithies):
 
     files = sorted(path.name for path in (game.root / "characters").iterdir())
     assert "'Merchant Orrin' not in party tracker" in give("Merchant Orrin")  # they are somewhere else
+    assert item_transfer.execute_transfer("Mara", "Merchant Orrin", "Ox hide", 1, party()) == {
+        "success": False, "error": "no character sheet for receiver 'Merchant Orrin'"}
     game.go("RO03")
     for nobody in ("Orrin", "Merchant", "Scout Neris"):  # never by a part of the name
         assert "'%s' not in party tracker" % nobody in give(nobody)
@@ -5868,6 +5870,41 @@ def test_a_thing_is_given_to_a_person_who_is_here(smithies):
     assert "'Merchant Orrin' not in party tracker" in give("Merchant Orrin", "Sack of coke")
     assert give("Hilda", "Sack of coke")[0].startswith("Transfer: Mara gave 1 Sack of coke to Hilda") and pack("hilda") == {"Sack of coke": 1}  # as ever
     assert item_transfer.execute_transfer("Hilda", "Trader Sila", "Sack of coke", 1, party())["success"] and pack("hilda") == {}
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_gift_waits_for_the_join_and_nobody_defeated_gets_one(smithies):
+    """Who joins gets a new sheet, and a thing given before that would not be on it. Who falls in a reply takes nothing after it."""
+    import json
+    import main
+    from core.managers import item_transfer
+
+    game = smithies
+    game.go("RO05"), game.take("Mara", "hide"), game.go("RO03")
+    party = json.loads((game.root / "party_tracker.json").read_text())
+    orrin, sila = ("occ:%s/RO03/%s" % (game.module, who) for who in ("merchant_orrin", "trader_sila"))
+    gift = lambda who: {"action": "transferItem", "parameters": {"fromCharacter": "Mara", "toCharacter": who, "itemName": "Ox hide", "quantity": 1}}  # noqa: E731
+    change = lambda operation, name, **more: {"action": "updatePartyNPCs", "parameters": dict({"operation": operation, "npc": {"name": name, "class": "Fighter"}}, **more)}  # noqa: E731
+    asked = lambda *actions: main._transfer_refusal(list(actions), party, False)  # noqa: E731
+    first = ('transferItem "Ox hide": Merchant Orrin joins the party later in this reply, '
+             'so the updatePartyNPCs add must come before the transferItem')
+
+    for join in (change("add", "Orrin", occupantId=orrin), change("add", "Merchant Orrin"), change("add", "merchant_orrin", occupantId="new")):
+        assert asked(gift("Merchant Orrin"), {"action": "updateTime", "parameters": {"timeEstimate": 5}}, join) == first
+        assert asked(gift("merchant_orrin"), join) == first
+        assert asked(join, gift("Merchant Orrin")) is None  # the join comes first
+        assert asked(gift("Trader Sila"), join) is None and asked(gift("Hilda"), join) is None  # another one joins
+    assert asked(gift("Merchant Orrin"), change("remove", "Merchant Orrin", occupantId=orrin)) is None
+    assert asked(gift("Merchant Orrin"), {"action": "updatePartyNPCs", "parameters": None}, "x") is None
+    (game.root / "characters" / "merchant_orrin.json").write_text(json.dumps({"name": "Merchant Orrin", "equipment": []}))
+    assert asked(gift("Merchant Orrin"), change("add", "Merchant Orrin", occupantId=orrin)) is None  # their sheet stays theirs
+
+    from core.nql import occupants
+    place = "loc:%s/RO03" % game.module
+    line, wrong = occupants.dm_action_line("resolveOccupant", {"occupantId": sila, "outcome": "defeated", "reason": "falls"}, game.module)
+    assert not wrong and occupants.request(line, "test:falls", view=(place,))["ok"]
+    assert item_transfer.execute_transfer("Mara", "Trader Sila", "Ox hide", 1, party) == {
+        "success": False, "error": "no character sheet for receiver 'Trader Sila'"}
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)

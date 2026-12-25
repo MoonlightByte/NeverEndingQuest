@@ -15414,13 +15414,13 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None, refusal=N
     unavailable engine leaves the outcome to the commit, as #1329 does.
     #2394 D: a refusal with a typed cause fills ``refusal`` (when given)."""
     from core.managers.item_acquisition import _stops
-    from core.managers.item_transfer import transfer_check
+    from core.managers.item_transfer import joins_after, transfer_check
     from core.nql.event_xp import is_settlement
 
     if last_attempt:
         return None
     sheets = True
-    for action in actions:
+    for index, action in enumerate(actions):
         if not isinstance(action, dict):
             continue
         kind = action.get("action")
@@ -15432,7 +15432,7 @@ def _transfer_refusal(actions, party, last_attempt, event_origin=None, refusal=N
         parameters = parameters if isinstance(parameters, dict) else {}
         item_name = parameters.get("itemName", "")
         try:
-            reason = transfer_check(
+            reason = joins_after(parameters.get("toCharacter"), actions[index + 1:], party) or transfer_check(
                 parameters.get("fromCharacter", ""),
                 parameters.get("toCharacter", ""),
                 item_name,
