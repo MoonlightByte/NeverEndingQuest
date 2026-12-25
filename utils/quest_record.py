@@ -1349,6 +1349,16 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
+def parts_marked(module, *, root=".") -> set:
+    """The parts that the game has closed by itself, open again or not: it does so once for each (_close_parts)."""
+    from core.nql import occupants
+    from utils.encoding_utils import safe_json_load
+
+    prefix, live = "part:%s:" % module, safe_json_load(occupants.document_path(root))
+    asked = [str(row.get("id")) for row in (live or {}).get("requests") or [] if isinstance(row, dict)]
+    return {ident[len(prefix):] for ident in asked if ident.startswith(prefix)}
+
+
 def _part_done(module, key, row, root) -> bool:
     from core.nql import occupants
 
