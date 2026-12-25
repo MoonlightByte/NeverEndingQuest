@@ -33,12 +33,12 @@ MODERATE_XP = (
 def rating_for(level, heroes, last=False):
     """The challenge rating of one foe for this party: Low for a hero alone, Moderate for more, High for the last fight
     of a story (#2577). In 250 simulated fights for each class and sheet a hero of level 1 alone wins 7 to 8 of 10, and
-    the last one every second time. One foe is worth more against few: for one hero never above half of the level, for two
-    never as high as it."""
+    the last one every second time. One foe is worth more against few: it is never above half of the level for one hero, below
+    it for two, and at most the level for more."""
     if type(level) is not int or not 1 <= level < len(HIGH_XP):
         return None
     table = HIGH_XP if last else LOW_XP if heroes == 1 else MODERATE_XP
-    top = {1: level / 2, 2: max(1, level - 1)}.get(heroes, max(cr_to_xp))
+    top = {1: level / 2, 2: max(1, level - 1)}.get(heroes, level)
     return max(cr for cr, xp in cr_to_xp.items() if xp <= table[level] * heroes and cr <= top)
 
 

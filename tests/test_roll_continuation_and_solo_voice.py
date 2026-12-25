@@ -8860,7 +8860,7 @@ def test_the_height_is_the_end_also_when_what_may_be_left_out_is_listed_after_it
 
 
 @pytest.mark.parametrize("heroes, rows", [
-    (1, [(0.25, 0.5), (0.5, 1), (0.5, 1), (1, 2), (2, 2)]), (2, [(0.5, 1), (1, 1), (2, 2), (3, 3), (4, 4)]), (3, [(1, 1), (2, 2), (2, 4), (4, 4), (5, 7)])])
+    (1, [(0.25, 0.5), (0.5, 1), (0.5, 1), (1, 2), (2, 2)]), (2, [(0.5, 1), (1, 1), (2, 2), (3, 3), (4, 4)]), (3, [(1, 1), (2, 2), (2, 3), (4, 4), (5, 5)])])
 def test_a_foe_is_as_strong_as_its_place_and_the_party(heroes, rows):
     """(a foe on the way, the last one), for levels 1 to 5: Low for a hero alone, Moderate for more, High at the end."""
     from core.combat.boss_budget import HIGH_XP, LOW_XP, MODERATE_XP, rating_for
