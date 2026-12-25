@@ -6398,7 +6398,7 @@ def test_what_is_told_of_the_parts(forges):
     """The words that were replayed, from the engine's record, for the quests of this place."""
     import json
     from core.nql import occupants
-    from core.nql.item_catalog import module_catalog_id
+    from core.nql.item_catalog import entry, module_catalog_id
     from utils import quest_parts, quest_record
 
     game = forges
@@ -6427,7 +6427,8 @@ def test_what_is_told_of_the_parts(forges):
                     + ' Here "Mend the upper forge" is done by a won check: Athletics DC 12 or Strength DC 14. When the party does '
                     'it in another good way that needs no such check, send updatePlot with plotPointId "SQ001.upper" and '
                     '"completed" in the reply that tells it.' + only("gate", "Mend the gate forge"))
-    judged = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, unless "
+    judged = (" A done part may be told, shown and used, without a check, and needs no updatePlot. A draft that says an open part is "
+              "done is wrong, unless "
               "the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if only that "
               "is missing, ask for it.")
     closes = (' The game closes the quest itself: ask for no updatePlot with "completed" for SQ001, and never reject a draft only '
@@ -6450,6 +6451,31 @@ def test_what_is_told_of_the_parts(forges):
     assert at("RO02") is None
     begin(involvedLocations=["RO05"])
     assert at("RO02") is None and at("RO05") and at("RO04")
+
+    # What the draft's own action does is marked by the game: nobody has to report it. Seat 45, call 176: three drafts lost.
+    stand = " and never reject a draft only because it sends one."
+    marks = lambda label, how: ' The game itself marks "%s" as done when %s: ask for no updatePlot then,%s' % (label, how, stand)  # noqa: E731
+    game.begin([{"id": "yard", "label": "Reach the smithy yard", "after": ["crystal"],  # its check here is no deed of it yet
+                 "done": {"visited": ["RO05"], "checks": [{"locationId": "RO04", "stat": "skill:nature", "dc": 11}]}},
+                {"id": "crystal", "label": "Take the crystal", "done": {"found": ["harmonic_crystal", "no_such_thing"]}},
+                {"id": "mill", "label": "Mend the gate forge", "done": {"solved": ["PZ1"], "resolved": [{"locationId": "RO06", "occupant": "bandit"}]}},
+                {"id": "bell", "label": "Mend the upper forge", "done": {"checks": [{"locationId": "RO05", "stat": "skill:athletics", "dc": 9}]}},
+                {"id": "river", "label": "Bring the crystal back", "done": {"handedOver": [{"itemKey": "harmonic_crystal", "locationId": "RO06"}]}},
+                {"id": "thanks", "label": "Thank the smith"}])
+    game.tell("SQ001", "in progress")
+    told, review = at("RO04")
+    assert review.endswith(judged + marks("Reach the smithy yard", "transitionLocation brings the party to RO05")
+                           + marks("Take the crystal", "acquireItem takes the " + entry(row["catalog_id"])["name"])
+                           + marks("Mend the gate forge", "resolvePuzzle solves PZ1 or resolveOccupant ends bandit at RO06") + closes)
+    assert "The game itself marks" not in told
+    # A check won in this very turn is on record before the draft: calls 1739 and 1928 of seat 44 asked for its report.
+    won = ' The game has already marked "Mend the upper forge" as done by the check Athletics DC 9: ask for no updatePlot for it,' + stand
+    assert won not in at("RO05")[1]
+    _win_check(game, "RO05", 9, 1)
+    told, review = at("RO05")
+    assert review.count(won) == 1 and "already marked" not in told and "already marked" not in at("RO04")[1]
+    game.tell("SQ001.thanks", "completed")
+    assert at("RO05")[1].count("already marked") == 1  # done by the storyteller's word: no check to name
 
     # Two such quests at one place: the one with a deed here stands first; the other goes before a name is cut.
     def two(label):

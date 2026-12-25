@@ -505,9 +505,9 @@ _REPORT = 'send updatePlot with plotPointId "%s" and "completed" in the reply th
 _HERE = ' Here "%s" is done %s.%s When the party does it in another good way%s, ' + _REPORT
 _ONLY_YOU = ' Only you can tell when "%s" is done: ' + _REPORT
 _ONLY_YOU_WHEN = "only you can tell when %s: " + _REPORT  # a main step without a deed that the game sees
-_REVIEW = (" A done part may be told, shown and used, without a check. A draft that says an open part is done is wrong, "
-           "unless the party does it in this turn; it then sends updatePlot with that part's id and \"completed\", and if "
-           "only that is missing, ask for it.")
+_REVIEW = (" A done part may be told, shown and used, without a check, and needs no updatePlot. A draft that says an open "
+           "part is done is wrong, unless the party does it in this turn; it then sends updatePlot with that part's id and "
+           "\"completed\", and if only that is missing, ask for it.")
 _REVIEW_CHECK = (' Here "%s" needs a won check first: %s.%s Only another good way, one that needs no such check, goes '
                  "without it.")
 _NEEDS = ' That check needs %s, and %s. When the party tries with something else in its place, that fails: '
@@ -515,6 +515,10 @@ _NEEDS_TOLD = _NEEDS + "tell it in the same reply, and ask for no check."
 _NEEDS_REVIEW = _NEEDS + "a draft that tells it at once is right, and a draft that asks for a check is wrong."
 _READY = {True: "the party has it here", False: "nobody in the party has it"}
 _REVIEW_SEEN = ' Here "%s" is also done %s: the game sees that itself, so ask for no updatePlot then.'
+_REVIEW_MARKS = (' The game itself marks "%s" as done when %s: ask for no updatePlot then, and never reject a draft only '
+                 "because it sends one.")
+_REVIEW_WON = (' The game has already marked "%s" as done by the check %s: ask for no updatePlot for it, and never reject a '
+               "draft only because it sends one.")
 _REVIEW_LEAVE = (' The game closes the quest itself: ask for no updatePlot with "completed" for %s, and never reject a '
                  "draft only because it sends one.")
 _REVIEW_LOST = " A failed part can never be done, so this quest cannot be completed any more."
@@ -564,6 +568,28 @@ def _needed_here(part, seen: Seen) -> Optional[Tuple[str, bool]]:
     return " or ".join('"%s"' % name for name in names), ready
 
 
+def _scored_here(part, seen: Seen) -> str:
+    """The checks on record at the party's place by which this done part was seen, for the reviewer: it asked for a
+    report of what the check of this very turn had done (seat 44, calls 1739 and 1928)."""
+    checks = ["%s DC %d" % (deed(row["stat"]), row["dc"]) for row in ways(part).get("checks", ())
+              if row["locationId"] == seen.here and seen.scored(row)]
+    return " and ".join(dict.fromkeys(checks))
+
+
+def _marked_by_draft(part, seen: Seen) -> List[str]:
+    """The actions of a draft by which the game sees this open part done, for the reviewer: it demanded a report that
+    nobody has to send, and three good drafts were lost (seat 45, call 176). A won check is on record before the draft
+    is written, and what is handed over counts only at its own place (_seen_here)."""
+    from core.nql import item_catalog
+
+    way = ways(part)
+    things = [name for name in ((item_catalog.entry(seen.item(key)) or {}).get("name") for key in way.get("found", ())) if name]
+    return (["transitionLocation brings the party to %s" % room for room in way.get("visited", ())]
+            + ["acquireItem takes the %s" % name for name in things]
+            + ["resolvePuzzle solves %s" % puzzle for puzzle in way.get("solved", ())]
+            + ["resolveOccupant ends %s at %s" % (row["occupant"], row["locationId"]) for row in way.get("resolved", ())])
+
+
 def _only_told(part, seen: Seen) -> bool:
     """A part without any way that the game can see, or one whose thing should be
     handed over here and is not a thing of the game."""
@@ -578,12 +604,14 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
     own, still_open = {row["id"]: row["part"] for row in rows}, {row["id"] for row in rows if row["state"] == "open"}
     for row in rows:
         if row["state"] != "open":
+            won = _scored_here(row["part"], seen) if row["state"] == "done" else ""
+            review += _REVIEW_WON % (row["label"], won) if won else ""
             continue
         how = _seen_here(row["part"], seen)
         need = _needed_here(row["part"], seen) if how and how[0] == "check" else None
         if how and how[0] == "check" and needs(own, row["id"], still_open) and (need is None or need[1]):
-            continue  # a check is no deed of this part yet; that nobody has what it needs is true before that too
-        if how and how[0] == "check":
+            pass  # a check is no deed of this part yet; that nobody has what it needs is true before that too
+        elif how and how[0] == "check":
             asks = [words % (need[0], _READY[need[1]]) if need else "" for words in (_NEEDS_TOLD, _NEEDS_REVIEW)]
             told += _HERE % (row["label"], "by a won check: " + how[1], asks[0], " that needs no such check", row["id"])
             review += _REVIEW_CHECK % (row["label"], how[1], asks[1])
@@ -592,6 +620,9 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
             review += _REVIEW_SEEN % (row["label"], "when the party hands over the " + how[1])
         elif _only_told(row["part"], seen):
             told += _ONLY_YOU % (row["label"], row["id"])
+        by_draft = _marked_by_draft(row["part"], seen)
+        if by_draft:
+            review += _REVIEW_MARKS % (row["label"], " or ".join(by_draft))
     return told, review + (_REVIEW_LOST if lost else _REVIEW_LEAVE % ident)
 
 
