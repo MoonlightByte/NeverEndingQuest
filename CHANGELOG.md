@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- New adventures: when a side quest asks you to learn something and a foe lets you pass for the same thing, the quest now gets a way of its own, such as a check or a thing to find. Until now it could stay open although you had found what it asks for (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed
