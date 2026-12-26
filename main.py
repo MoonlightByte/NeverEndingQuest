@@ -15701,11 +15701,11 @@ def _turn_morning_notes(party, *, settles_roll, campaign_end):
 
 
 def _rests_or_waits(draft):
-    """Whether this draft rests, or moves the clock without a move of the party, whose minutes are the
-    trip's: only then does its reviewer need the hour."""
+    """Whether this draft rests, or moves the clock without a move of the party (here or to another
+    adventure), whose minutes are the trip's: only then does its reviewer need the hour."""
     done = _optional_turn_note("Time in the draft", lambda: {
         action.get("action") for action in json.loads(draft)["actions"]}) or set()
-    return "rest" in done or "updateTime" in done and "transitionLocation" not in done
+    return "rest" in done or "updateTime" in done and not done & {"transitionLocation", "updatePartyTracker"}
 
 
 def _foes_still_here(draft, event_origin):

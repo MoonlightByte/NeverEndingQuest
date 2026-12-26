@@ -2793,7 +2793,9 @@ def test_a_rest_until_morning_is_written_and_judged_by_the_engine_s_clock(told_t
     assert [json.loads(ask)[1] for ask in game.asks] == ["S " + told[0]] * 4  # a redraft hears it again
     assert "is right, however long it is" not in str(game.asks) + result["candidate"]
     move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
-    for actions, needs in (([pass_time(20), move], False), ([pass_time(20), move, long_rest], True), ([move], False)):
+    away = {"action": "updatePartyTracker", "parameters": {"module": "Keep_of_Doom"}}  # to another adventure
+    for actions, needs in (([pass_time(20), move], False), ([pass_time(20), move, long_rest], True), ([move], False),
+                           ([away, pass_time(20)], False), ([away, pass_time(20), long_rest], True)):
         assert main._rests_or_waits(json.dumps({"narration": "On.", "actions": actions})) == needs
     assert not main._rests_or_waits("no draft")
     # With no other note it stands alone; a review that is no turn of the player's has none.
