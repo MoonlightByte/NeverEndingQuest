@@ -2608,12 +2608,10 @@ def _party_note_fields(party_tracker_data, party_stats_str, *, record, orphans=T
     fail-fast bound, and a fence busy past it raises TransitionFenceBusy."""
     party_members_list = party_tracker_data.get('partyMembers', [])
     party_members_str = ", ".join(party_members_list) if party_members_list else "None"
-    # The player is partyMembers[0] (#189): name them so narration
-    # speaks to them, not about them.
-    player_character_str = (
-        f"Player character: {party_members_list[0]} (narrate to them as \"you\"; "
-        f"narrate everyone else in third person). "
-    ) if party_members_list else ""
+    from utils.narration_prompt import player_character_line
+    player_character_str = player_character_line(party_tracker_data)
+    if player_character_str:
+        player_character_str += " "
     from core.managers.campaign_manager import TransitionFenceBusy
     from core.nql import occupants as _note_occupants
 

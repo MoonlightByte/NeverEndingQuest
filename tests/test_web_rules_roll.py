@@ -9382,6 +9382,26 @@ def test_open_points_of_an_area_count_its_rooms():
     assert plot_points_here(plot, "FD001") == ["PP002 (next objective, not started)"]
 
 
+@pytest.mark.parametrize("members, line", [
+    (["Vesper"], ' Player character: Vesper (narrate to them as "you"; narrate everyone else in third person).'),
+    (["Vesper", "Tolm Ash"], ' Player character: Vesper (narrate to them as "you"; narrate everyone else in third person).'),
+    ([], ""), (None, ""),
+])
+def test_the_opening_says_who_is_you_in_the_words_of_every_later_turn(tmp_path, monkeypatch, members, line):
+    import main
+    from utils.narration_prompt import with_opening_scene
+
+    monkeypatch.chdir(tmp_path)
+    tracker = {"module": "The_Three_Forges", "partyMembers": members or [], "partyNPCs": [], "worldConditions": {
+        "currentLocation": "The Cold Smithy", "currentLocationId": "TF01", "currentArea": "Forge Lane"}}
+    if members is None:
+        del tracker["partyMembers"]
+    note = with_opening_scene([{"role": "system", "content": "The rules."}], tracker)[-1]["content"]
+    assert note.endswith("end without a menu of options." + line)
+    later, _ = main._party_note_fields(tracker, "none", record=False, orphans=False)
+    assert later.startswith("Party members: %s.%s Party NPCs:" % (", ".join(members or []) or "None", line))
+
+
 @pytest.fixture
 def new_forges_game(tmp_path, monkeypatch):
     """A new game in an adventure nobody has written, its opening scene not told yet. The storyteller answers from
