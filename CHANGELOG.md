@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The first scene of an adventure now speaks to you as "you" from its first words. Until now it could tell of your hero by name, as of somebody else, above all in a place without people (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed

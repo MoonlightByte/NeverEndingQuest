@@ -36,6 +36,15 @@ def is_opening_scene(messages):
     return not any(isinstance(m, dict) and m.get("role") in _STORY_ROLES for m in messages or ())
 
 
+def player_character_line(party_tracker):
+    """Who "you" is, said in the note of the opening and of every later turn: the
+    player is partyMembers[0] (#189). Empty while no member is known."""
+    members = (party_tracker or {}).get("partyMembers")
+    if not members:
+        return ""
+    return 'Player character: %s (narrate to them as "you"; narrate everyone else in third person).' % members[0]
+
+
 def with_opening_scene(messages, party_tracker=None):
     """A fresh adventure (no player or narrator turn yet) asks for an opening
     scene. Request-local like the delivery overlay: never persisted, so the
@@ -46,6 +55,7 @@ def with_opening_scene(messages, party_tracker=None):
         return result
     try:
         note = opening_scene_prompt().replace("{location}", _location_text(party_tracker))
+        note = " ".join(filter(None, (note, player_character_line(party_tracker))))
     except OSError:
         return result
     result.append({"role": "user", "content": note})
