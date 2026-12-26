@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When a quest is done, your journal now tells it as done, with everything you did for it. Until now it could say under a ticked quest that something was still to do (#2577).
+- Your journal no longer rewrites a quest that is over each time another quest changes. Its text stays as you read it (#2577).
 
 ## [1.2.58] - 2026-12-25
 

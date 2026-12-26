@@ -9405,6 +9405,79 @@ def test_a_journal_that_could_not_be_written_keeps_the_players_words(written_roa
         assert write() is True and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
 
 
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_finished_quest_is_written_of_once(written_road, monkeypatch):
+    """Its text stays until something of it changes, value by value; a quest under way is written of at every change."""
+    import json
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    players, works = ["Mara Vale"], formatter.format_quest_batch
+    monkeypatch.setattr(formatter, "_player_characters", lambda: list(players))
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
+
+    def write():
+        """The quests that T090 was asked for, call by call."""
+        before = len(game.calls)
+        assert formatter.format_quests_for_player(game.module) is True
+        return game.calls[before:]
+
+    def tell(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(formatter, "format_quests_for_player", lambda module: True)
+            assert game.tell(*args) == "applied"
+
+    def stored(change=None):
+        data = json.loads(path.read_text())
+        if change:
+            change(data)
+            path.write_text(json.dumps(data))
+        return data
+
+    tell(1)
+    assert write() == [["PP001"]] and "nql_written_from" not in stored()  # under way: nothing to keep
+    tell(1, "completed"), tell(2)
+    assert write() == [["PP001", "PP002"]]
+    first = _journal_page()["PP001"]
+    kept = stored()["nql_written_from"]
+    assert list(kept) == ["PP001"] and kept["PP001"]["status"] == "completed" and kept["PP001"]["players"] == players
+    assert [e["text"] for e in kept["PP001"]["log"]] == ["Told 1.", "Told 1."]  # the values themselves, never a digest
+    # The next step goes on, and ends: the first smithy's text stays word for word.
+    tell(2, "completed")
+    assert write() == [["PP002"]] and _journal_page()["PP001"] == first
+    second = _journal_page()["PP002"]
+    tell(3)
+    assert write() == [["PP003"]] and write() == [["PP003"]]
+    tell(3, "failed")
+    assert write() == [["PP003"]] and write() == []  # lost is over too, and with nothing to write there is no call
+    page = _journal_page()
+    assert (page["PP001"], page["PP002"], page["PP003"][0]) == (first, second, "failed")
+    assert quest_record._journal_file_owed(game.module) is False
+    # What the writer read has changed: its log, a hero of the party.
+    tell(2, "reopened")
+    assert write() == [["PP002"]] and list(stored()["nql_written_from"]) == ["PP001", "PP003"]
+    tell(2, "completed")
+    assert write() == [["PP002"]] and write() == []
+    players.append("Joren")
+    assert write() == [["PP001", "PP002", "PP003"]] and write() == []
+    # A text from a call that failed is not kept as the good one; the others are not asked for again.
+    tell(2, "reopened"), tell(2, "completed")
+    monkeypatch.setattr(formatter, "format_quest_batch", lambda quests: game.calls.append("cut") or formatter.BATCH_WALL_CUT)
+    words = _journal_page()["PP002"]
+    assert write() == ["cut"] and _journal_page()["PP002"] == words and list(stored()["nql_written_from"]) == ["PP001", "PP003"]
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    assert write() == [["PP002"]] and write() == [] and _journal_page()["PP002"] != words
+    # An older journal, a damaged note and an empty text: written of once more, and then kept.
+    for damage, asked in (
+            (lambda data: data.pop("nql_written_from"), ["PP001", "PP002", "PP003"]),
+            (lambda data: data.update(nql_written_from=["PP001"]), ["PP001", "PP002", "PP003"]),
+            (lambda data: data["nql_written_from"].update(PP001="x"), ["PP001"]),
+            (lambda data: data["quests"]["PP003"].update(playerDescription=" "), ["PP003"])):
+        stored(damage)
+        assert write() == [asked] and write() == []
+
+
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
 def test_a_new_game_starts_without_the_journal_of_the_last_one(written_road, monkeypatch):
     from utils import quest_player_formatter as formatter, reset_campaign

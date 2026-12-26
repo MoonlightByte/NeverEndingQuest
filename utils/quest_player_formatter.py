@@ -265,6 +265,16 @@ def _player_characters():
     return [name for name in members if isinstance(name, str) and name.strip()]
 
 
+def _as_read(quest):
+    """What T090 reads of one quest."""
+    return {
+        'title': quest.get('title', ''),
+        'description': quest.get('description', ''),
+        'status': quest.get('status', 'not started'),
+        'log': _log_projection(quest),
+    }
+
+
 # #1981 S3 O1: format_quest_batch's answer when the per-try wall cut its call.
 BATCH_WALL_CUT = object()
 
@@ -281,14 +291,7 @@ def format_quest_batch(quests_to_format):
     """
     try:
         # Prepare the quest data for AI
-        quest_input = {}
-        for quest_id, quest_data in quests_to_format.items():
-            quest_input[quest_id] = {
-                'title': quest_data.get('title', ''),
-                'description': quest_data.get('description', ''),
-                'status': quest_data.get('status', 'not started'),
-                'log': _log_projection(quest_data),
-            }
+        quest_input = {quest_id: _as_read(quest_data) for quest_id, quest_data in quests_to_format.items()}
         
         players = _player_characters()
         roster = (
@@ -603,11 +606,24 @@ def _stored_texts(derived):
     return texts
 
 
+# In the journal file: {id: what T090 read of a quest that is over when it wrote the text that stands there} (#2577).
+WRITTEN_FROM_FIELD = "nql_written_from"
+
+
+def _still_true(stored, read):
+    """{id: the stored text} of the quests in ``read`` that are over and of which nothing has changed since T090 wrote it.
+    The values themselves are compared. A text without them (an older journal, a call that failed) is written anew."""
+    older = stored.get(WRITTEN_FROM_FIELD) if isinstance(stored, dict) else None
+    older, texts = older if isinstance(older, dict) else {}, _stored_texts(stored)
+    return {key: texts[key] for key, now in read.items() if key in texts and older.get(key) == now}
+
+
 def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, max_attempts=MAX_RETRIES):
     """Build a complete derived candidate without performing filesystem writes.
 
     A quest that could not be written now keeps its text from the ``stored``
     journal; only one without any has the author's. The refresh is then owed.
+    So does one that is over, while what was written of it is still true.
     """
     from utils.quest_record import JOURNAL_OWED_FIELD
 
@@ -634,11 +650,17 @@ def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, 
         # What the writer reads; the entries below are built from the plot itself.
         told = _as_they_ended(module_name, _with_won_checks(module_name, quests_to_format))
 
+        # A quest that is over is written once, and again only when something of it has changed (#2577)
+        players = _player_characters()
+        read = {qid: {**_as_read(quest), 'players': players} for qid, quest in told.items()
+                if quest.get('status') in ('completed', 'failed')}
+        all_reformatted = _still_true(stored, read)
+        written_from = {qid: read[qid] for qid in all_reformatted}
+
         # Send to AI for reformatting in batches (to handle large modules)
         batch_size = 10
-        all_reformatted = {}
         
-        quest_ids = list(quests_to_format.keys())
+        quest_ids = [qid for qid in quests_to_format if qid not in all_reformatted]
         for i in range(0, len(quest_ids), batch_size):
             batch_ids = quest_ids[i:i + batch_size]
             batch_quests = {qid: told[qid] for qid in batch_ids}
@@ -652,6 +674,7 @@ def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, 
                     break
                 if reformatted:
                     all_reformatted.update(reformatted)
+                    written_from.update({qid: read[qid] for qid in batch_ids if qid in read})
                     break
                 elif attempt < max_attempts - 1:
                     warning(f"RETRY: Attempt {attempt + 1} failed, retrying...", category="quest_formatting")
@@ -665,6 +688,8 @@ def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, 
         
         # Build the final player quests structure
         player_quests["quests"] = _player_entries(plot_data, all_reformatted)
+        if written_from:
+            player_quests[WRITTEN_FROM_FIELD] = written_from
         return player_quests
 
     except Exception as e:
