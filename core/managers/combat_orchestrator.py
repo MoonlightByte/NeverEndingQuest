@@ -44,6 +44,7 @@ from core.combat.bonus_actions import (
     waits_for_hit,
     which_bonus_action,
 )
+from core.combat.listed_casts import read_spells_as_casts
 from core.combat.pipeline import (
     CombatBonusAttackRollRequired, CombatSpellRollDue, _intent_for_actor, _ordered_intents, _raise_bonus_problem,
     _resolve_bonus_action,
@@ -5255,8 +5256,9 @@ def execute_agentic_turn(
             provider_batch = deepcopy(batch) if isinstance(batch, dict) else None
             _require_current_invocation(invocation_claim)
             batch = _apply_trusted_spell_durations(
-                type_hit_spells(type_feature_starts(type_bonus_spells(batch, encounter, characters), encounter,
-                                                    characters), encounter, characters),
+                type_hit_spells(type_feature_starts(type_bonus_spells(
+                    read_spells_as_casts(batch, encounter, characters), encounter, characters), encounter,
+                    characters), encounter, characters),
                 spell_references,
                 now_scalar=combat_now_scalar,
             )
