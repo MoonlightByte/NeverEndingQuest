@@ -211,3 +211,19 @@ def test_notice_skips_held_lock(notice_start):
     start([row])
     start([row])
     assert len(notices) == 2
+
+
+def test_no_annotation_needs_a_python_newer_than_3_9():
+    """Python 3.9 evaluates `int | None` when it imports the file, and stops there, unless the file defers annotations."""
+    files = [*ROOT.glob("*.py"), *(path for folder in ("core", "utils", "updates", "web") for path in (ROOT / folder).rglob("*.py"))]
+    assert len(files) > 200
+    found = []
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        if any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+               and any(name.name == "annotations" for name in node.names) for node in tree.body):
+            continue
+        written = [getattr(node, field, None) for node in ast.walk(tree) for field in ("annotation", "returns")]
+        found += ["%s:%d" % (path.relative_to(ROOT), part.lineno) for note in written if isinstance(note, ast.AST)
+                  for part in ast.walk(note) if isinstance(part, ast.BinOp) and isinstance(part.op, ast.BitOr)]
+    assert found == []

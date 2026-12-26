@@ -5,6 +5,8 @@ request in one spawned child, returns one primitive response envelope, and
 fully reaps that child before returning or reissuing.
 """
 
+from __future__ import annotations  # Python 3.9 cannot evaluate "int | None"
+
 import copy
 import logging
 import math

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - When you rest or wait until morning, the game now goes on to the next morning, also when you lie down early in the day. Until now a full night could end at six in the evening, or your rest was turned down as too long (#2577).
 - When the story tells that somebody comes along with you, they now come along, and when somebody who travels with you says that they stay, they stay. Until now such a person could now and then be left behind, or be taken along against their word. With a local model this works as before (#2577).
+- The game starts again with Python 3.9, the oldest version that it supports (#2577).
 
 ## [1.2.59] - 2026-12-25
 
