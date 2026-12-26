@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When somebody walks along with you and the story only tells that they watch something as you pass, the game is now less likely to take this for staying behind. Until now such a person could be left at the last place against the story, as happened in one evening of play (#2577).
+
 ## [1.2.60] - 2026-12-26
 
 ### Fixed
