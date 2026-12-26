@@ -270,7 +270,9 @@ def test_r3_critical_and_natural_one(face, critical, hit):
 
 
 def test_r5_excluded_and_g1_citations():
-    for name in ("Chill Touch", "Shocking Grasp"):
+    unrecorded = srd_spell_attacks.load_spell_attacks()["_metadata"]["notRecorded"]
+    assert set(unrecorded) == {"Acid Arrow", "Chromatic Orb", "Ice Knife", "Scorching Ray", "Sorcerous Burst", "Vampiric Touch"}
+    for name in unrecorded:
         assert srd_spell_attacks.lookup(name)[0] == "unrecorded"
     entry = srd_spell_attacks.lookup("Ray of Frost")[1]
     assert entry["source"] == "SRD 5.2.1 p.157" and entry["_srd_attribution"]
@@ -1329,7 +1331,7 @@ def casting(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     encounter, sheets = world()
     sheets["Mira"]["spellcasting"]["spells"] = {
-        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch"], "level2": ["Scorching Ray"], "level1": ["Charm Person"],
+        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch", "Sorcerous Burst"], "level2": ["Scorching Ray"], "level1": ["Charm Person"],
         "level5": ["Animate Objects"]}
     sheets["Mira"]["spellcasting"]["spellSlots"]["level5"] = {"current": 1, "max": 1}
     encounter["combatState"] = {"pipelineMode": "agentic"}
@@ -1398,7 +1400,7 @@ D20_FIRST = ("Mira's attack on Gorvek states no outcome. No attack roll has been
              "requiresPlayerInput for the roll it still needs (the damage dice after a hit).")
 
 
-@pytest.mark.parametrize("name,level", [("Eldritch Blast", 5), ("Chill Touch", 1)])
+@pytest.mark.parametrize("name,level", [("Eldritch Blast", 5), ("Sorcerous Burst", 1)])
 @pytest.mark.parametrize("effects", [[], [{"op": "add", "combatantId": "g", "effect": {
     "name": "Hex", "description": "Cursed by Mira.", "concentration": True}}]])
 def test_an_attack_spell_without_its_d20_goes_back_once_then_code_asks(casting, name, level, effects):
@@ -1501,7 +1503,7 @@ def marking(tmp_path, monkeypatch):
                     {"name": "Longbow", "type": "ranged", "damageType": "piercing", **row}])
             sheets["Mira"]["spellcasting"].update(
                 spellSlots={"level1": {"current": slots[0], "max": slots[1]}},
-                spells={"cantrips": ["Eldritch Blast", "Chill Touch"], "level1": ["Hex", "Hunter's Mark", "Guiding Bolt"]})
+                spells={"cantrips": ["Eldritch Blast", "Sorcerous Burst"], "level1": ["Hex", "Hunter's Mark", "Guiding Bolt"]})
             sheets["Mira"].update(sheet)
             hero, foe = encounter["creatures"]
             encounter["combatState"] = {"pipelineMode": "agentic"}
@@ -1828,7 +1830,7 @@ def test_a_mark_beside_an_action_that_is_no_attack(marking):
 
 def test_a_mark_keeps_its_hour_and_adds_nothing_to_damage_the_planner_stated(marking):
     encounter, sheets = world()
-    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Chill Touch", **marks("Hex", "g")}]}
+    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Sorcerous Burst", **marks("Hex", "g")}]}
     sheets["Mira"]["spellcasting"]["spells"]["level1"].append("Hex")
     from core.combat.bonus_actions import type_bonus_spells
     from core.managers.combat_orchestrator import _apply_trusted_spell_durations
@@ -1839,9 +1841,9 @@ def test_a_mark_keeps_its_hour_and_adds_nothing_to_damage_the_planner_stated(mar
     assert (effect["durationKind"], effect["duration"]) == ("rounds", "Concentration, up to 1 hour")
     # A spell the planner rules: it asked for the dice and states the damage, so the mark's die waits for the next hit.
     ask = [{"requiresPlayerInput": {"kind": "roll", "phase": phase, "die": die, "prompt": phase}}
-           for phase, die in (("attack", "1d20"), ("damage", "1d10"))]
+           for phase, die in (("attack", "1d20"), ("damage", "1d8"))]
     stated = {"targets": [{"combatantId": "g0", "hpDelta": -6}]}
-    told = [marking.turn(line, {"ability": "Chill Touch", **marks("Hex"), **answer})
+    told = [marking.turn(line, {"ability": "Sorcerous Burst", **marks("Hex"), **answer})
             for line, answer in zip(("Both.", "17", "6"), (*ask, stated))]
     assert told == ["attack", "damage", "turn played"] and marking.now() == (0, (21, 1))
 
@@ -4248,7 +4250,7 @@ GLOW = {"op": "add", "combatantId": "g0", "effect": {
     "tickTrigger": "end_of_round"}}
 
 
-def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness"), level2=("Spiritual Weapon",), more=None, **sheet_fields):
+def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness", "Ice Knife"), level2=("Spiritual Weapon",), more=None, **sheet_fields):
     """The spells stand in Orrin's spell list only: no row of the attack list."""
     def change(encounter, sheet):
         sheet["spellcasting"].update(spells={"cantrips": list(cantrips), "level1": list(level1), "level2": list(level2)},
@@ -4393,13 +4395,13 @@ def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, pla
 
 
 @pytest.mark.parametrize("ability,level,answer", [
-    ("Ray of Sickness", 1, -7),   # no record yet
-    ("Ray of Sickness", 1, 0),
+    ("Ice Knife", 1, -7),         # no record
+    ("Ice Knife", 1, 0),
     ("Eldritch Blast", 5, -9),    # two beams from level 5
     ("Guiding Bolt", 1, -11),     # the planner rolled it itself
     ("Guiding Bolt", 1, 0),       # and missed
     ("Guiding Bolt", 1, -5.0),    # a decimal is a result too
-    ("Ray of Sickness", 1, -5.0),
+    ("Ice Knife", 1, -5.0),
 ])
 def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatch, ability, level, answer):
     change = _listed(cantrips=("Eldritch Blast",), level=level)
@@ -4411,7 +4413,7 @@ def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("kind", ["npc", "enemy"])
-@pytest.mark.parametrize("ability,level", [("Ray of Sickness", 1), ("Eldritch Blast", 5)])
+@pytest.mark.parametrize("ability,level", [("Ice Knife", 1), ("Eldritch Blast", 5)])
 @pytest.mark.parametrize("apply_on", [None, "always", "hit"])
 def test_no_attack_spell_passes_without_a_result(tmp_path, monkeypatch, kind, ability, level, apply_on):
     target = "g0" if kind == "npc" else "p"
@@ -4534,3 +4536,71 @@ def test_an_unlisted_attack_spell_is_never_scored(tmp_path, monkeypatch):
         tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], rows=HOOK, change=_listed(level1=()))
     assert len(told) == 2 and "does not have the spell" in told[1]
     assert event["intent"]["action"] == "defend"
+
+
+@pytest.mark.parametrize("name,kind,damage,bonus,dice", [
+    # dice: {character level or slot level: count}, sides
+    ("Arcane Sword", "melee", "force", 3, ({7: 4}, 12)),
+    ("Chill Touch", "melee", "necrotic", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 10)),
+    ("Conjure Fey", "melee", "psychic", 3, ({6: 3, 8: 5}, 12)),
+    ("Flame Blade", "melee", "fire", 3, ({2: 3, 4: 5}, 6)),
+    ("Produce Flame", "ranged", "fire", None, ({1: 1, 4: 1, 5: 2, 11: 3, 17: 4}, 8)),
+    ("Ray of Sickness", "ranged", "poison", None, ({1: 2, 3: 4}, 8)),
+    ("Shocking Grasp", "melee", "lightning", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 8)),
+    ("Starry Wisp", "ranged", "radiant", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 8)),
+])
+def test_the_rulebooks_plain_attack_spells_are_rolled_by_the_game(name, kind, damage, bonus, dice):
+    from core.ai.combat_agent import _spell_attack_prompt
+    from core.ai.srd_reference import load_srd_reference_index
+
+    spell = load_srd_reference_index().reference(name)["entry"]
+    assert "Make a %s spell attack" % kind in spell["description"] or "make a melee spell attack" in spell["description"] \
+        or "make one melee spell attack" in spell["description"]
+    assert ("%dd%d" % (min(dice[0].values()), dice[1])) in spell["description"] and damage.capitalize() in spell["description"]
+    assert ("plus your spellcasting ability modifier" in spell["description"]) == (bonus is not None)
+    assert name not in _spell_attack_prompt()
+    for level, count in dice[0].items():
+        encounter, characters = world()
+        characters["Mira"]["spellcasting"]["spells"] = {"known": [name]}
+        intent = dict(cast(), ability=name)
+        if spell["level"]:
+            intent["slotLevel"] = level
+        else:
+            characters["Mira"]["level"] = level
+        record, entry, hit = phase(encounter, characters, intent, 15, 5)
+        record["phase"] = "damage"
+        assert hit and r.player_weapon_attack_dice(record, entry) == (count, dice[1])
+        assert (entry["type"], entry["damageType"], record["spell"].get("damageBonus")) == (kind, damage, bonus)
+
+
+@pytest.mark.parametrize("face,hurt,held", [(15, 6, ["poisoned"]), (2, 0, [])])
+def test_a_companions_ray_of_sickness_poisons_whom_it_hits(tmp_path, monkeypatch, face, hurt, held):
+    plan = {"action": "cast", "ability": "Ray of Sickness", "effects": [dict(GLOW, applyOn="hit")]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], face=face, rows=HOOK, change=_listed())
+    struck = event["outcome"]["targets"][0]
+    assert told == [None] and struck["hpBefore"] - struck["hpAfter"] == hurt
+    assert [name for op in event["effects"] for name in op["effect"]["conditions"]] == held
+    assert [row["name"] for row in event["resources"]] == ["level1"]
+
+
+@pytest.mark.parametrize("name,held", [("Ray of Sickness", "poisoned"), ("Conjure Fey", "frightened")])
+@pytest.mark.parametrize("immune", [None, "damage", "condition"])
+def test_a_hit_for_nothing_is_still_a_hit(name, held, immune):
+    encounter, characters = world()
+    characters["Mira"]["spellcasting"]["spells"] = {"known": [name]}
+    kind = "poison" if name == "Ray of Sickness" else "psychic"
+    characters["Gorvek"].update({"damage": {"damageImmunities": [kind]}, "condition": {"conditionImmunities": [held]}}.get(immune, {}))
+    intent = dict(cast(), ability=name)
+    del intent["bonusAction"]
+    record, _entry, hit = phase(encounter, characters, intent, 15, 5)
+    record["phase"] = "damage"
+    result = r.resolve_player_spell_attack(encounter, characters, intent, record, "E-R1-turn-A1", r.DeterministicRollSource({}))
+    assert hit and not result["violations"]
+    after, sheets = r.apply_resolution(encounter, characters, result)
+    foe = after["creatures"][1]
+    assert foe["currentHitPoints"] == (27 if immune == "damage" else 22 if name == "Ray of Sickness" else 19)
+    assert [c for effect in foe.get("activeEffects") or [] for c in effect["conditions"]] == ([] if immune == "condition" else [held])
+    # It lasts through the caster's next turn and ends with that round.
+    assert not r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=1)
+    over = r.apply_encounter_effect_ticks(after, r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=2))
+    assert not over["creatures"][1].get("activeEffects")

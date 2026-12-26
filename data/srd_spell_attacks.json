@@ -6,12 +6,65 @@
     "source": "System Reference Document 5.2.1, CC BY 4.0",
     "sourceRepository": "data/spell_repository.json",
     "sourceSha256": "5fafd1c79e869dbca686e3efbc18e9e680119b55a662400b1e1513892c9068ee",
-    "totalRecords": 6,
-    "riderTiming": "Ray of Frost expires at end of round N+1; SRD says start of caster next turn. Approved end-of-round approximation.",
-    "excludedRiders": ["Chill Touch: prevents healing", "Shocking Grasp: prevents Opportunity Attacks", "Guiding Bolt: existing record retained; next-attack advantage outside this change"],
-    "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+    "totalRecords": 14,
+    "riderTiming": "Ray of Frost expires at end of round N+1; SRD says start of caster next turn. Approved end-of-round approximation. Ray of Sickness: SRD says end of caster next turn; Conjure Fey: start of caster next turn. Both take the same approximation.",
+    "excludedRiders": ["Chill Touch: prevents healing until the end of the caster's next turn", "Shocking Grasp: prevents Opportunity Attacks", "Starry Wisp: Dim Light, no benefit from Invisible", "Guiding Bolt: existing record retained; next-attack advantage outside this change"],
+    "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+    "notRecorded": {
+      "Acid Arrow": "half damage on a miss and more damage later",
+      "Chromatic Orb": "the caster picks the damage kind; the orb leaps",
+      "Ice Knife": "an attack, then a save for each creature near the target",
+      "Scorching Ray": "several rays, each with its own attack",
+      "Sorcerous Burst": "the caster picks the damage kind; an 8 adds a die",
+      "Vampiric Touch": "the caster regains half of the damage"
+    }
   },
   "attacks": {
+    "arcane_sword": {
+      "name": "Arcane Sword",
+      "attack": "melee",
+      "damageKind": "force",
+      "abilityModifierToDamage": true,
+      "contractKey": "arcane_sword",
+      "source": "SRD 5.2.1 p.110",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
+    },
+    "chill_touch": {
+      "name": "Chill Touch",
+      "attack": "melee",
+      "damageKind": "necrotic",
+      "abilityModifierToDamage": false,
+      "contractKey": "chill_touch",
+      "source": "SRD 5.2.1 p.115",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
+    },
+    "conjure_fey": {
+      "name": "Conjure Fey",
+      "attack": "melee",
+      "damageKind": "psychic",
+      "abilityModifierToDamage": true,
+      "contractKey": "conjure_fey",
+      "source": "SRD 5.2.1 p.118",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "onHit": [
+        {
+          "effect": {
+            "name": "Conjure Fey",
+            "description": "Frightened of the caster and of the fey spirit.",
+            "conditions": [
+              "frightened"
+            ],
+            "modifiers": [],
+            "roundsRemaining": 1,
+            "tickTrigger": "end_of_round",
+            "durationKind": "rounds"
+          }
+        }
+      ],
+      "namedInPrompt": false
+    },
     "eldritch_blast": {
       "name": "Eldritch Blast",
       "attack": "ranged",
@@ -32,6 +85,16 @@
       "source": "SRD 5.2.1 p.132",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
     },
+    "flame_blade": {
+      "name": "Flame Blade",
+      "attack": "melee",
+      "damageKind": "fire",
+      "abilityModifierToDamage": true,
+      "contractKey": "flame_blade",
+      "source": "SRD 5.2.1 p.132",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
+    },
     "guiding_bolt": {
       "name": "Guiding Bolt",
       "attack": "ranged",
@@ -48,6 +111,16 @@
       "abilityModifierToDamage": false,
       "contractKey": "poison_spray",
       "source": "SRD 5.2.1 p.153",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
+    },
+    "produce_flame": {
+      "name": "Produce Flame",
+      "attack": "ranged",
+      "damageKind": "fire",
+      "abilityModifierToDamage": false,
+      "contractKey": "produce_flame",
+      "source": "SRD 5.2.1 p.156",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
       "namedInPrompt": false
     },
@@ -77,6 +150,41 @@
         }
       ]
     },
+    "ray_of_sickness": {
+      "name": "Ray of Sickness",
+      "attack": "ranged",
+      "damageKind": "poison",
+      "abilityModifierToDamage": false,
+      "contractKey": "ray_of_sickness",
+      "source": "SRD 5.2.1 p.158",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "onHit": [
+        {
+          "effect": {
+            "name": "Ray of Sickness",
+            "description": "Poisoned by the greenish ray.",
+            "conditions": [
+              "poisoned"
+            ],
+            "modifiers": [],
+            "roundsRemaining": 1,
+            "tickTrigger": "end_of_round",
+            "durationKind": "rounds"
+          }
+        }
+      ],
+      "namedInPrompt": false
+    },
+    "shocking_grasp": {
+      "name": "Shocking Grasp",
+      "attack": "melee",
+      "damageKind": "lightning",
+      "abilityModifierToDamage": false,
+      "contractKey": "shocking_grasp",
+      "source": "SRD 5.2.1 p.162",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
+    },
     "spiritual_weapon": {
       "name": "Spiritual Weapon",
       "attack": "melee",
@@ -85,6 +193,16 @@
       "contractKey": "spiritual_weapon",
       "source": "SRD 5.2.1 p.165",
       "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+    },
+    "starry_wisp": {
+      "name": "Starry Wisp",
+      "attack": "ranged",
+      "damageKind": "radiant",
+      "abilityModifierToDamage": false,
+      "contractKey": "starry_wisp",
+      "source": "SRD 5.2.1 p.165",
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "namedInPrompt": false
     }
   }
 }
