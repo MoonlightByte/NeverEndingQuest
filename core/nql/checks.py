@@ -114,6 +114,15 @@ def faces_needed(mode: str) -> int:
     return 0 if mode == "fail" else 2 if mode in MODES else 1
 
 
+def mean_total(net: RollMode) -> float:
+    """The total that a roll scored like this brings on average. One that fails by itself, or that the engine cannot
+    score, is below every other."""
+    if net.reason or net.mode == "fail":
+        return float("-inf")
+    return ({"advantage": 13.825, "disadvantage": 7.175}.get(net.mode, 10.5) + (net.modifier or 0)
+            + sum(die["count"] * (die["sides"] + 1) / 2 for die in net.dice))
+
+
 def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, *,
              binary: Optional[str] = None) -> RollMode:
     """Read the stat's roll mode from a status view (genesis + status, no action) and combine it with the DM's."""

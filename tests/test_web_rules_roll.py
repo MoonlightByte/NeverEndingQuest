@@ -9659,6 +9659,107 @@ def test_a_spell_that_does_not_help_this_roll_ends_with_its_time(gate):
     assert "Guidance" in gate.begins()[0]
 
 
+WEARY = ("Millstone Weariness", {"stat": "abilityCheck.strength", "value": -2})
+
+
+def in_order(gate, first):
+    for step in ("time", "check") if first == "time" else ("check", "time"):
+        gate.passes("09:49:00") if step == "time" else gate.asks()
+
+
+@pytest.mark.parametrize("first", ["time", "check"])
+def test_a_hindrance_that_the_player_waits_out_is_gone(gate, first):
+    """"I wait until it wears off, then I lift the gate": the reply lets the time pass and asks for the roll."""
+    gate.cast(*WEARY)
+    in_order(gate, first)
+    assert WEARY[0] in gate.begins()[0] and gate.names() == []
+    line = gate.answers()
+    assert WEARY[0] not in line and " 3 +0 = 3" in line
+
+
+@pytest.mark.parametrize("first", ["time", "check"])
+@pytest.mark.parametrize("name, modifier, said", HELPS)
+def test_beside_a_hindrance_the_help_alone_stays(gate, name, modifier, said, first):
+    """Also where the two outweigh each other: +2 and -2."""
+    gate.cast(name, modifier)
+    gate.cast(*WEARY, number=2)
+    in_order(gate, first)
+    ended = gate.begins()[0]
+    assert WEARY[0] in ended and name not in ended and gate.names() == [name]
+    line = gate.answers()
+    assert said in line and WEARY[0] not in line
+
+
+def test_two_of_a_kind_both_stay(gate):
+    """A friend's song and the hero's own: neither makes the other needless."""
+    gate.cast(*HELPS[0][:2])
+    gate.cast("Bless", {"stat": "abilityCheck.strength", "die": "1d4"}, number=2)
+    gate.asks(), gate.passes("09:49:00")
+    assert gate.begins()[0] == "" and gate.names() == ["Guidance", "Bless"]
+
+
+@pytest.mark.parametrize("hinders, stays", [(-4, True), (-5, False), (-6, False)])
+def test_an_effect_that_helps_and_hinders_stays_only_where_it_helps_more(gate, hinders, stays):
+    """2d4 bring 5 on average. (Of two flat numbers in one effect the engine counts one.)"""
+    gate.cast("Miller's Bargain", {"stat": "abilityCheck.strength", "die": "2d4"},
+              {"stat": "abilityCheck.strength", "value": hinders})
+    gate.asks(), gate.passes("09:49:00")
+    ended = gate.begins()[0]
+    assert ("Miller's Bargain" in ended) is not stays and (gate.names() != []) is stays
+
+
+@pytest.mark.parametrize("before, after, counts", [
+    (("normal", 0), ("advantage", 0), True), (("disadvantage", 0), ("normal", 0), True),
+    (("normal", 0), ("disadvantage", 0), False), (("fail", 0), ("normal", 0), True), (("fail", 0), ("fail", 9), False),
+    (("normal", 0), ("disadvantage", 2), False), (("normal", 0), ("disadvantage", 4), True)])
+def test_a_roll_mode_is_weighed_too(gate, monkeypatch, before, after, counts):
+    from core.managers import checks_runtime
+    from core.nql.checks import RollMode
+
+    gate.cast(*HELPS[0][:2])
+    monkeypatch.setattr(checks_runtime.checks, "net_mode", lambda sheet, *_: RollMode(
+        *[(before, after)[bool(sheet["temporaryEffects"])][0], []], modifier=(before, after)[bool(sheet["temporaryEffects"])][1]))
+    effect = gate.sheet()["temporaryEffects"][0]
+    kept = checks_runtime._counting_on(gate.sheet(), {"stat": "check:strength"}, effect["expiresTick"] - 1, effect["expiresTick"])
+    assert (kept == [effect]) is counts
+
+
+@pytest.mark.parametrize("lasting", [True, False])
+def test_an_advantage_that_another_effect_gives_anyway_ends_with_its_time(gate, monkeypatch, lasting):
+    from core.managers import checks_runtime
+    from core.nql.checks import RollMode
+
+    gate.cast(*HELPS[0][:2])
+    gate.cast(*HELPS[1][:2], number=2)
+    monkeypatch.setattr(checks_runtime.checks, "net_mode", lambda sheet, *_: RollMode(
+        "advantage" if sheet["temporaryEffects"] else "normal", []))
+    sheet = gate.sheet()
+    ends, other = sheet["temporaryEffects"]
+    now = ends["expiresTick"]
+    other["expiresTick"] = now + 600 * lasting
+    kept = checks_runtime._counting_on(sheet, {"stat": "check:strength"}, now - 1, now)
+    assert kept == ([] if lasting else [ends, other])
+
+
+def test_a_level_gained_while_the_roll_waits_keeps_the_spell(gate):
+    """What a level-up writes on the sheet, a higher Strength with it, between the question and the roll."""
+    import json
+    from pathlib import Path
+    from core.nql import stats
+
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    gate.begins()
+    grown = dict(gate.sheet(), level=4, levelUpsPending=0, maxHitPoints=24, hitPoints=24)
+    grown["abilities"] = dict(grown["abilities"], strength=12)
+    assert stats.refresh(grown) is None
+    Path("characters/oda.json").write_text(json.dumps(grown))
+    ended, card = gate.begins()
+    assert ended == "" and [die["name"] for die in card["dice"]] == ["Guidance"]
+    line = gate.answers()
+    assert " 3 +1 +" in line and "Guidance 1d4" in line and "Guidance" in gate.begins()[0]
+
+
 @pytest.mark.parametrize("begins", [True, False])
 def test_the_card_asks_for_the_dice_that_are_scored(gate, begins):
     """A condition that begins or ends while the roll waits: typed dice were refused, and the check was gone."""

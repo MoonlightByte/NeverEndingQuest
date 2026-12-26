@@ -216,7 +216,7 @@ def asked_from() -> Dict[str, Any]:
 
 def lasting_for_rolls(sheets: Dict[str, Any], now: int, *, rest: bool = False) -> Dict[str, Any]:
     """``sheets`` as the engine should end their effects at ``now``. The time that passes in the reply that asks for a
-    roll ends no effect that counts on it before the player has rolled: that one gets a deadline just after ``now``.
+    roll ends no effect that helps it before the player has rolled: that one gets a deadline just after ``now``.
     It holds while the roll waits, the party stays and the clock does not move on; a rest ends it at once."""
     global _TURN_FROM
     waiting, place = checks_state.pending_checks(), current_place()
@@ -245,19 +245,21 @@ def lasting_for_rolls(sheets: Dict[str, Any], now: int, *, rest: bool = False) -
 
 
 def _counting_on(sheet: Dict[str, Any], entry: Dict[str, Any], since: int, now: int) -> List[Dict[str, Any]]:
-    """The effects that are over between ``since`` and ``now`` and without which the engine scores the waiting check
-    otherwise."""
+    """The effects that are over between ``since`` and ``now`` and that help the waiting check: the engine scores it
+    worse without them. One that hinders it, or helps and hinders it alike, ends with its time."""
     from core.nql import effects as nql_effects
 
-    def scored(without=None):
-        net = checks.net_mode(dict(sheet, temporaryEffects=[
-            effect for effect in sheet["temporaryEffects"] if effect is not without]), entry["stat"], entry.get("mode"))
-        return not net.reason and (net.mode, net.sources, net.modifier,
-                                   [(die["name"], die["count"], die["sides"]) for die in net.dice])
-
     due = [effect for effect in nql_effects.timed_effects(sheet) if since < effect["expiresTick"] <= now]
-    whole = scored() if due else None
-    return [effect for effect in due if whole and scored(effect) != whole]
+
+    def scored(*held):
+        net = checks.net_mode(dict(sheet, temporaryEffects=[
+            effect for effect in sheet["temporaryEffects"] if effect in held or effect not in due]),
+            entry["stat"], entry.get("mode"))
+        return checks.mean_total(net)
+
+    plain = scored() if due else 0.0
+    # Each one for itself, beside what does not end: two of a kind both help, and a hindrance hides no help.
+    return [effect for effect in due if scored(effect) > plain]
 
 
 def renewed_card(entry: Dict[str, Any]) -> Dict[str, Any]:

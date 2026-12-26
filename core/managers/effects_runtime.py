@@ -652,7 +652,7 @@ def process_effect_lifecycle(conversation_history=None, rest_kind=None):
     sheets, paths = _party_sheets(party)
     now_scalar = _world_scalar(party)
     plans = plan_expirations(sheets, now_scalar)
-    # What counts on a roll that the player still has to make lasts until it is made.
+    # What helps a roll that the player still has to make lasts until it is made.
     from core.managers import checks_runtime
 
     plans.extend(_engine_expirations(checks_runtime.lasting_for_rolls(sheets, now_scalar, rest=bool(rest_kind)), now_scalar))
