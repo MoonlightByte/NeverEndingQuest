@@ -3961,12 +3961,45 @@ def _phase_diagnostic(encounter, pending, callsite, outcome, **extra):
 _DROP_ROLL = object()
 
 
+def _keeps_the_open_roll(intent, ask, request, record, follows):
+    """An answer at an open roll that is not typed as a roll (a "choice") may
+    stand beside the roll's card unless its typed fields tell of something the
+    open turn does not hold: a result, a payment or an effect, another phase or
+    other dice, another action, weapon or target. ``follows``: it types the
+    spell that joins the landed hit. The prompt itself is never judged."""
+    record = record or {}
+    plan = next((row for row in (record.get("batch") or {}).get("intents") or []
+                 if isinstance(row, dict) and row.get("actorId") == record.get("actorId")), {})
+    rows = intent.get("targets")
+    if any(isinstance(row, dict) and row.get("hpDelta") is not None
+           for row in (rows if isinstance(rows, list) else [])) and rows != plan.get("targets"):
+        return False
+    if any(intent.get(key) and intent[key] != plan.get(key) for key in ("effects", "playerRoll")):
+        return False
+    if not follows and (intent.get("resources") and intent["resources"] != plan.get("resources")
+                        or intent.get("bonusAction") and not (plan.get("bonusAction") or record.get("hitSpell"))):
+        return False
+    if ask.get("phase") and ask["phase"] != request.get("phase"):
+        return False
+    if ask.get("die") and [tuple(term) for term in _roll_die_terms(ask["die"]) or []] != [
+            (die["count"], die["sides"]) for die in request.get("dice") or []]:
+        return False
+    if any(intent.get(key) and plan.get(key) and intent[key] != plan[key] for key in ("action", "abilityRow")):
+        return False
+    if intent.get("targetId") and record.get("targetId") and intent["targetId"] != record["targetId"]:
+        return False
+    names = {str(name).strip().casefold() for name in (record.get("ability"), plan.get("ability"), request.get("label")) if name}
+    return not record or not intent.get("ability") or str(intent["ability"]).strip().casefold() in names
+
+
 def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unfitting=False,
-                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False, followed_by=None):
+                     reader_unavailable=False, main_swing=None, allow_drop=False, landed=False, followed_by=None,
+                     record=None):
     """Item 2 (#1118, D-1118-4 A): the re-ask in the DM's own words. One
     words-only T096 call (correction openRollReply) answers the player's line
     and asks again for the same open roll; code keeps the request, and only
-    the player intent's requiresPlayerInput prompt is used. Returns that text,
+    the player intent's requiresPlayerInput prompt is used, whatever its kind
+    (_keeps_the_open_roll for one that is no roll). Returns that text,
     stripped, or None: the caller then shows the stored request again. Where
     the caller allows it (the main-hand code phase), the DM may instead give
     the roll up with the typed dropRoll on the player's intent: _DROP_ROLL is
@@ -4027,9 +4060,11 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
             _phase_diagnostic(encounter, pending, "T096", "open_roll_drop_ignored")
             return None
         ask = intent.get("requiresPlayerInput") if isinstance(intent, dict) else None
-        if (text is None and isinstance(ask, dict) and ask.get("kind") == "roll"
+        if (text is None and isinstance(ask, dict)
                 and isinstance(ask.get("prompt"), str) and ask["prompt"].strip()
-                and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))):
+                and _is_human_controlled(encounter, combatant_by_id(encounter, intent.get("actorId")))
+                and (ask.get("kind") == "roll" or _keeps_the_open_roll(
+                    intent, ask, request, record, followed_by is not None and types_hit_spell(intent)))):
             text = ask["prompt"].strip()
         else:
             ignored += 1
@@ -4222,6 +4257,7 @@ def _advance_weapon_attack(encounter_path, encounter, characters, pending, text,
             unfitting=values == "invalid", reader_unavailable=reader_unavailable,
             main_swing=_main_swing_facts(record),
             allow_drop=not off_hand and not bound and not spell_can_follow, landed=landed, followed_by=followed_by,
+            record=record,
         )
         if followed_by and not record.get("hitSpell"):
             # Words about a smite that cannot follow are not shown: the stored ask is.

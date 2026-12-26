@@ -2690,6 +2690,113 @@ def test_a_rolled_smite_stays_when_the_planner_must_rule_the_turn_again(paladin,
     assert "Divine Smite %dd8 = 9 radiant on Gorvek." % (4 if d20 == "20" else 2) in paladin.shown
 
 
+STILL_UP = "Yes, he still stands. Go on with that roll, or change your action?"
+
+
+@pytest.mark.parametrize("d20", [None, "17"])
+@pytest.mark.parametrize("ask", [
+    {"kind": "choice"}, {}, {"kind": "answer"}, {"kind": "choice", "prompt": "He still stands. " * 400},
+    {"kind": "choice", "die": "the open one", "phase": "the open one"}])
+def test_an_answer_at_the_open_card_is_shown_whatever_its_kind(paladin, d20, ask):
+    """Pretag 1.2.58, SMITE: the planner answered the question with a "choice", and the player saw the old ask again."""
+    paladin.paladin().turn("I strike.", SWORD)
+    if d20:
+        paladin.turn(d20)
+    card, open_before, left = paladin.card, pending_turn(paladin)["weaponAttack"], paladin.left()
+    ask = {"prompt": STILL_UP, **ask}
+    if "die" in ask:
+        ask.update(die=open_before["dice"], phase=open_before["phase"])
+    for _ in range(2):
+        assert paladin.turn("Is he still up?", {**SWORD, "requiresPlayerInput": ask}) == ask["prompt"].strip()
+        after = pending_turn(paladin)["weaponAttack"]
+        assert (paladin.card, paladin.left(), paladin.events) == (card, left, None)
+        assert {key: after[key] for key in ("dice", "phase", "faces", "card", "targetId")} == {
+            key: open_before[key] for key in ("dice", "phase", "faces", "card", "targetId")}
+    if not d20:
+        paladin.turn("17")
+    assert paladin.turn("5") == "turn played" and paladin.now()[1][0] == 27 - 7
+
+
+@pytest.mark.parametrize("d20", [None, "17"])
+@pytest.mark.parametrize("ask,more", [
+    ({"prompt": "  "}, {}), ({"prompt": None}, {}), ({"prompt": ["Yes."]}, {}),
+    ({"die": "3d6"}, {}), ({"die": "two dice"}, {}), ({"phase": "save"}, {}),                # other dice
+    ({}, {"action": "dodge"}), ({}, FIST), ({}, {"ability": "Unarmed Strike", "abilityRow": None}),  # another action
+    ({}, {"abilityRow": attack_row(2)}), ({}, {"targetId": "g1"}), ({}, marks("Hunter's Mark")),
+    ({}, {"targets": [{"combatantId": "g0", "hpDelta": -9}]}), ({}, {"targets": [{"combatantId": "g0", "hpDelta": 0}]}),
+    ({}, {"effects": [{"op": "add", "combatantId": "g0", "effect": {"name": "Prone"}}]}),    # a finished plan
+    ({}, {"resources": [SLOT]}), ({}, {"playerRoll": {"phase": "damage", "faces": [[8]]}})])
+def test_an_answer_that_tells_of_something_else_leaves_the_stored_ask(paladin, d20, ask, more):
+    asked = paladin.paladin(uses=0, slots=(0, 2)).turn("I strike.", SWORD)
+    if d20:
+        asked = paladin.turn(d20)
+    card, open_before, left = paladin.card, pending_turn(paladin)["weaponAttack"], paladin.left()
+    shown = paladin.turn("Hm?", {**SWORD, **more, "requiresPlayerInput": {"kind": "choice", "prompt": "He falls. What next?", **ask}})
+    assert (shown, paladin.card, paladin.left(), paladin.events) == (asked, card, left, None)
+    assert pending_turn(paladin)["weaponAttack"] == open_before
+
+
+def test_an_answer_may_say_again_what_the_open_turn_already_holds(paladin):
+    choice = {"requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
+    # A smite declared with the attack, at the d20 and at the dice; paid once, at the end.
+    paladin.paladin().turn("I smite him.", {**SWORD, **SMITE})
+    for d20 in ("17", None):
+        assert paladin.turn("Is he still up?", {**SWORD, **SMITE, **choice}) == STILL_UP and paladin.left() == (1, 0, 0, 27)
+        if d20:
+            paladin.turn(d20)
+    assert paladin.turn("5, 9") == "turn played" and paladin.left() == (0, 0, 0, 11)
+    # A smite that joins only now: the same words beside the new dice.
+    paladin.paladin().turn("I strike.", SWORD)
+    paladin.turn("17")
+    assert paladin.turn("I smite it", {**SWORD, **SMITE, "resources": [FREE_USE], **choice}) == STILL_UP
+    assert paladin.card.endswith("2d8 for Divine Smite, one number for each.") and paladin.left() == (1, 0, 0, 27)
+    # A spell and its slot.
+    bolt = {"ability": "Guiding Bolt", "resources": [SLOT]}
+    paladin.start(**knows(paladin, "Guiding Bolt", level1=(1, 2))).turn("I cast it.", bolt)
+    assert paladin.turn("Is he still up?", {**bolt, **choice}) == STILL_UP and paladin.now()[0] == 1
+    paladin.turn("17")
+    assert paladin.turn("Is he still up?", {**bolt, **choice}) == STILL_UP
+    assert paladin.turn("9") == "turn played" and paladin.now()[0] == 0
+
+
+def test_a_bonus_action_in_an_answer_counts_only_where_the_open_turn_holds_it(paladin):
+    choice = {"requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
+    mark = {**SWORD, "bonusAction": marks("Hunter's Mark")["bonusAction"]}
+    paladin.paladin(slots=(1, 2)).turn("I mark him and strike.", mark)
+    before = pending_turn(paladin)["weaponAttack"]
+    assert before["batch"]["intents"][0]["bonusAction"] and not before.get("hitSpell")
+    assert paladin.turn("Is he still up?", {**mark, **choice}) == STILL_UP
+    # Before the hit a smite cannot join: words that may tell of it are not shown, and nothing is added.
+    asked = paladin.paladin().turn("I strike.", SWORD)
+    before = pending_turn(paladin)["weaponAttack"]
+    assert paladin.turn("I smite it", {**SWORD, **SMITE, **choice}) == asked
+    assert pending_turn(paladin)["weaponAttack"] == before and paladin.left() == (1, 0, 0, 27)
+
+
+def test_after_an_answer_at_the_d20_the_player_may_still_change_the_action(paladin, monkeypatch):
+    paladin.paladin().turn("I strike.", SWORD)
+    paladin.turn("Is he still up?", {**SWORD, "requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}})
+    reads(monkeypatch, "decline")
+    assert paladin.turn("Then I dodge.", {"action": "dodge", "ability": None, "targetId": None}) == "turn played"
+    assert [event["intent"]["action"] for event in paladin.events][0] == "dodge" and paladin.now()[1][0] == 27
+
+
+@pytest.mark.parametrize("who", ["npc", "enemy"])
+def test_only_the_players_own_answer_is_shown_at_the_card(paladin, who):
+    from core.managers import combat_orchestrator as co
+
+    paladin.paladin().turn("I strike.", SWORD)
+    encounter, pending = json.loads(paladin.files[0][1]), pending_turn(paladin)
+    encounter["creatures"].append(dict(encounter["creatures"][1], combatantId="x", name="Orrin", type=who))
+    theirs = {**SWORD, "actorId": "x", "requiresPlayerInput": {"kind": "choice", "prompt": "Orrin asks who goes first."}}
+    mine = {**SWORD, "actorId": "p", "requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
+    record = pending["weaponAttack"]
+    for intents, shown in (([theirs, mine], STILL_UP), ([mine, theirs], STILL_UP), ([theirs], None)):
+        assert co._open_roll_reply(
+            encounter, pending, "Is he still up?", {"phase": "attack", "dice": [{"count": 1, "sides": 20}]},
+            {"intent_provider": lambda *a, **k: {"intents": intents}}, follow_up=True, record=record) == shown
+
+
 BEFORE = ("For Mira, Divine Smite is a Bonus Action that follows a hit with a melee weapon or an Unarmed Strike. When the player says "
           "they smite, the intent's action is the melee attack they name, or one with the weapon in hand if they name none, and Divine "
           "Smite is its bonusAction {spellName: Divine Smite, targetId%s}, paid with %s left). Ask for the attack roll alone: the game "

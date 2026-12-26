@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When dice wait for you in a fight and you ask a question first, an answer that ends in a choice, such as "go on, or do something else?", now reaches you too, and the dice still wait. Until now it was lost, and you read the same request for dice again (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed

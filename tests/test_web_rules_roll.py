@@ -836,7 +836,8 @@ def test_combat_choice_then_named_check_on_reconnect(game, tmp_path, ability, sk
                 {"actorId": "b", "mode": "known", "action": "defend"}]}
         elif len(calls) == 4:
             assert kwargs["correction"]["openRollReply"]["unfitting"]
-            ask = {"kind": "roll", "prompt": "Roll again."}
+            # The answer beside dice that did not fit is shown whatever its kind.
+            ask = {"kind": "roll" if skill == "acrobatics" else "choice", "prompt": "Roll again."}
         else:
             ask = {"kind": "roll", "phase": "check", "die": "1d20", "prompt": "Roll."}
             if ability:
