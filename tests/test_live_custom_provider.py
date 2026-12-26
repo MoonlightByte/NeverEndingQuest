@@ -911,7 +911,7 @@ SAID = {"occ:Three_Cold_Forges/V02/oda": "comes", "occ:Three_Cold_Forges/V02/tar
 
 
 def test_who_comes_along_is_asked_once_and_recorded(run_case):
-    """The request is the replayed one (kit 285): the words, the two places and the people by id, nothing else."""
+    """The request is the replayed one (kit 288): the words, the two places and the people by id, nothing else."""
     result = run_case({"along": ALONG, "provider": "openai", "capture": True, "gateway": True}, {"content": COME})
     assert result["answers"] == SAID and result["once"] and result["sends"] == 1, result
     request, = result["http_requests"]
@@ -919,7 +919,7 @@ def test_who_comes_along_is_asked_once_and_recorded(run_case):
     body = request["body"]
     # The replayed words: changing them asks for a new replay.
     assert hashlib.sha256(body["input"][0]["content"].encode()).hexdigest() == (
-        "2b56accbe6489aca0244a6e64d0f7d51394668a86297a759c150ae116e697bef")
+        "6bf03874bf7826166936237e2f6265feccbd00fc41c56893d9fad6f1689a1d11")
     assert body["reasoning"] == {"effort": "low"} and [m["role"] for m in body["input"]] == ["system", "user"]
     assert json.loads(body["input"][1]["content"]) == {
         "from": "Deepvein Smithy", "to": "Stonebrow Smithy", "passage": ALONG, "people": [
