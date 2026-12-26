@@ -5931,6 +5931,7 @@ def validate_ai_response(
     lead_note=None,
     words_unread=False,
     stop_note=None,
+    left_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6635,11 +6636,11 @@ def validate_ai_response(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": won_here},
         )
-    if stop_note:
+    for note in filter(None, (stop_note, left_note)):
         # #2577: the last words before the player's own.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
-            {"role": "system", "content": stop_note},
+            {"role": "system", "content": note},
         )
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -15696,6 +15697,15 @@ def _foes_still_here(draft, event_origin):
         event_origin.hostile, json.loads(draft)["actions"], action_handler.named_occupants(draft)))
 
 
+def _left_behind(draft, party):
+    """#2577: the reviewer's note on the people whom this move leaves where they are, with the draft's own words,
+    or None. It reads "You set out." in their place, so it cannot see that one of them goes along."""
+    from utils import quest_leads
+
+    return _optional_turn_note("Left behind", lambda: quest_leads.left_behind(
+        party.get("module"), action_handler.named_occupants(draft), json.loads(draft)["narration"]))
+
+
 def _quest_to_ask(party):
     """#2577: the one quest whose end this player turn's reviews ask about, or None."""
     from utils import quest_leads
@@ -17040,6 +17050,7 @@ def _review_dm_candidate_body(
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
             quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
             draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open)))
+            left_note = _left_behind(ai_response_content, party) if words_unread and not read_before else None
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 ai_response_content, player_input, validation_prompt,
                 accepted_history, party,
@@ -17058,6 +17069,7 @@ def _review_dm_candidate_body(
                 **({"lead_note": draft_notes} if draft_notes else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
+                **({"left_note": left_note} if left_note else {}),
             )
             require_current()
             if validation_result is _T065_EXHAUSTED:

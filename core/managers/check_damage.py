@@ -156,7 +156,8 @@ def stage(parameters, check_id, claim, expected_place=None):
         waits = parameters.get("roller") != "engine" and role == "player" and net.mode != "fail"
         entry = {"characterName": binding["name"], "stat": stat, "dc": dc, "mode": mode,
                  "netMode": net.mode, "sources": net.sources, "faces": checks.faces_needed(net.mode),
-                 "reason": str(parameters.get("reason") or "").strip(), "damageCheckId": check_id}
+                 "reason": str(parameters.get("reason") or "").strip(), "damageCheckId": check_id,
+                 **runtime.asked_from()}
         if net.dice:
             entry["dice"] = [{key: die[key] for key in ("name", "count", "sides")} for die in net.dice]
         record = {"stage": "armed", "waits": waits, "actor": binding, "place": list(place),

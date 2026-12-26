@@ -7632,8 +7632,12 @@ def test_what_is_told_of_the_parts(forges):
     row = {"item_name": "Hide", "quantity": 1, "catalog_id": module_catalog_id(game.module, "harmonic_crystal")}
     (game.root / "characters/hilda.json").write_text(json.dumps(dict(name="Hilda", level=1, equipment=[row])))
     told, review = at("RO06")
-    assert ' Here "Mend the river forge" is done when the party hands over the ' in told and only("river", "Mend the river forge") not in told
-    assert "the game sees that itself, so ask for no updatePlot then." in review
+    gives = (' Here "Mend the river forge" is done when the party hands over the %s: the reply that tells it records that with transferItem, '
+             'also to somebody outside the party, or with updateCharacterInfo where nobody takes it, and the game marks the part. Only when '
+             'the party does it in another good way, without handing it over, send updatePlot with plotPointId "SQ001.river" and '
+             '"completed" in the reply that tells it.')
+    assert gives.split("%s")[0] in told and gives.split("%s")[1] in told and only("river", "Mend the river forge") not in told
+    assert (": the game sees that itself, so ask for no updatePlot then, and never reject a draft only because it sends one." + closes) in review
     game.tell("SQ001.upper", "completed"), game.tell("SQ001.gate", "failed")
     told, review = at("RO04")
     assert ' Done: "Mend the upper forge". Failed: "Mend the gate forge". Still open: "Mend the river forge" (SQ001.river).' in told
@@ -8043,6 +8047,18 @@ def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(sa
         patch.setattr(quest_parts, "standing", lambda *_, **__: two)
         patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell" + "." * quest_parts.MOST_TOLD, "")])
         assert quest_parts.notes(game.module)[0].count('"Ask for the way" (PP004.ask)') == len(two) == 2
+    # What does not fit is left out whole, the later quest first, and the log names it.
+    with monkeypatch.context() as patch:
+        from utils import enhanced_logger
+
+        lines, (ident, title, rows) = [], quest_parts.standing(game.module)[0]
+        patch.setattr(quest_parts, "standing", lambda *_, **__: [(ident, title, rows), ("SQ008", "Second", rows), ("SQ009", "Third", rows)])
+        patch.setattr(enhanced_logger, "info", lambda line, **_: lines.append(line))
+        assert quest_parts.notes(game.module)[0].count(" has parts,") == 3 and not lines
+        patch.setattr(quest_parts, "MOST_TOLD", 10)
+        kept = quest_parts.notes(game.module)
+        assert [note.count(" has parts,") for note in kept] == [1, 1] and "(%s)" % ident in kept[0]
+        assert lines == ["QUEST PARTS: the turn's note is full (10 bytes); left out: SQ008, SQ009"]
     # An author who writes no such sentence, or one of another form, gets the game as it was.
     for other in ("When it is over.", "", 7, None):
         for point in plot["plotPoints"]:
@@ -9522,6 +9538,302 @@ def test_a_die_on_checks_is_asked_for_and_counted(mill, name, named, stat, count
     if stat == "check:strength" and counts:
         total = int(line.split(" = ")[1].split(" ")[0])
         assert 4 <= total <= 7 and line.startswith("Oda Strength check: the player rolled 3; 3 +0 +%d (" % (total - 3))
+
+
+@pytest.fixture
+def gate(mill, monkeypatch):
+    """The mill, turn by turn: `begins` is the start of a turn (what is over ends, then the card is shown), `asks` the
+    storyteller's check, `passes` the time of a reply, `answers` the player's line at the card."""
+    import json
+    from pathlib import Path
+    from core.managers import checks_runtime, checks_state, effects_runtime, roll_prompt, status_manager
+
+    monkeypatch.setattr(effects_runtime, "campaign_effects_migrated", lambda: True)
+    monkeypatch.setattr(checks_runtime, "_TURN_FROM", None)
+    monkeypatch.setattr(status_manager, "status_ready", lambda: None)
+    shown = []
+    monkeypatch.setattr(roll_prompt, "publish", shown.append)
+
+    def tracker(**world):
+        path = Path("party_tracker.json")
+        now = json.loads(path.read_text())
+        now["worldConditions"].update(world)
+        path.write_text(json.dumps(now))
+
+    def begins(rest=None):
+        """What ended, and the card that the player sees."""
+        note = effects_runtime.process_effect_lifecycle([], rest_kind=rest)
+        del shown[:]
+        checks_runtime.read_player_line(lambda _prompt: "", "")
+        return (note or {}).get("content", ""), shown[0] if shown else None
+
+    def answers(line="3"):
+        assert checks_runtime.settle_pending_rolls(line, [])["settled"]
+        return checks_state.load_checks_state()["results"][-1]
+
+    mill.begins, mill.answers, mill.tracker = begins, answers, tracker
+    mill.asks = lambda **change: checks_runtime.stage_roll_check(dict(HARD_PULL, **change))
+    mill.passes = lambda time: tracker(time=time)
+    mill.waiting = lambda: checks_state.pending_checks()
+    mill.names = lambda: [effect["name"] for effect in mill.sheet()["temporaryEffects"]]
+    begins()
+    return mill
+
+
+HELPS = [("Guidance", {"stat": "abilityCheck.strength", "die": "1d4"}, "Guidance 1d4"),
+         ("Song of the Wheel", {"stat": "abilityCheck.strength", "value": 2}, "+2 Song of the Wheel")]
+
+
+@pytest.mark.parametrize("first", ["time", "check"])
+@pytest.mark.parametrize("name, modifier, said", HELPS)
+def test_a_spell_cast_for_a_roll_lasts_until_the_roll(gate, name, modifier, said, first):
+    """Pretag 1.2.57: the reply casts the spell for one minute, lets five pass and asks for the roll."""
+    gate.cast(name, modifier)
+    gate.cast("Smell of Flour", {"stat": "savingThrow.wisdom", "value": 1}, number=2)
+    for step in ("time", "check") if first == "time" else ("check", "time"):
+        gate.passes("09:49:00") if step == "time" else gate.asks()
+    ended, card = gate.begins()
+    assert "Smell of Flour" in ended and name not in ended and gate.names() == [name]  # the other one ends as ever
+    assert bool(card.get("dice")) is ("die" in modifier) and card["faces"] == 1
+    assert said in gate.answers()
+    assert name in gate.begins()[0] and gate.names() == []
+
+
+def test_a_question_before_the_roll_costs_nothing_but_time_does(gate):
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    for _ in range(3):  # a question, and one more: no time passes in the game
+        ended, card = gate.begins()
+        assert ended == "" and [die["name"] for die in card["dice"]] == ["Guidance"]
+        assert "already waiting" in gate.asks()["resolved"]
+    gate.passes("09:50:00")
+    ended, card = gate.begins()
+    assert "Guidance" in ended and "dice" not in card
+    assert "Guidance" not in gate.answers()
+
+
+@pytest.mark.parametrize("instead", ["journey", "rest", "nothing"])
+def test_a_journey_or_a_rest_instead_of_the_roll_ends_the_spell(gate, instead):
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    assert gate.begins()[0] == ""
+    if instead == "journey":  # also one that takes no time
+        gate.tracker(currentLocationId="M02")
+    ended = gate.begins(rest="short_rest" if instead == "rest" else None)[0]
+    assert ("Guidance" in ended) is (instead != "nothing") and len(gate.waiting()) == 1
+
+
+@pytest.mark.parametrize("moved", ["before", "after"])
+def test_a_spell_does_not_outlast_the_journey_of_the_reply_that_asks(gate, moved):
+    gate.cast(*HELPS[0][:2])
+    if moved == "after":
+        gate.asks()
+    gate.tracker(currentLocationId="M02", time="12:49:00")
+    if moved == "before":
+        gate.asks()
+    ended, card = gate.begins()
+    assert "Guidance" in ended and "dice" not in card
+
+
+def test_a_loaded_game_still_counts_the_spell(gate, monkeypatch):
+    import json
+    from pathlib import Path
+    from core.managers import checks_runtime, checks_state
+
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    gate.begins()
+    saved = json.loads(Path(checks_state.CHECKS_STATE_PATH).read_text())
+    checks_state.write_checks_state(json.loads(json.dumps(saved)))
+    monkeypatch.setattr(checks_runtime, "_TURN_FROM", None)  # the program was started again
+    ended, card = gate.begins()
+    assert ended == "" and card["dice"] and "Guidance 1d4" in gate.answers()
+
+
+def test_two_waiting_rolls_both_count_it_and_a_later_one_does_not(gate):
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.asks(stat="skill:athletics"), gate.passes("09:49:00")
+    assert gate.begins()[0] == "" and "Guidance 1d4" in gate.answers()
+    gate.asks(dc=15)  # asked for when the minute was long over
+    assert gate.begins()[0] == "" and "Guidance 1d4" in gate.answers()
+    ended, card = gate.begins()
+    assert "Guidance" in ended and "dice" not in card and "Guidance" not in gate.answers()
+
+
+def test_the_same_attempt_with_a_friends_help_keeps_the_spell(gate):
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    gate.begins()
+    gate.asks(mode="advantage")
+    ended, card = gate.begins()
+    assert ended == "" and (card["faces"], len(card["dice"])) == (2, 1) and "Guidance 1d4" in gate.answers("3 4")
+
+
+def test_a_spell_that_does_not_help_this_roll_ends_with_its_time(gate):
+    gate.cast(*HELPS[0][:2])
+    gate.asks(stat="skill:stealth"), gate.passes("09:49:00")
+    assert "Guidance" in gate.begins()[0]
+
+
+WEARY = ("Millstone Weariness", {"stat": "abilityCheck.strength", "value": -2})
+
+
+def in_order(gate, first):
+    for step in ("time", "check") if first == "time" else ("check", "time"):
+        gate.passes("09:49:00") if step == "time" else gate.asks()
+
+
+@pytest.mark.parametrize("first", ["time", "check"])
+def test_a_hindrance_that_the_player_waits_out_is_gone(gate, first):
+    """"I wait until it wears off, then I lift the gate": the reply lets the time pass and asks for the roll."""
+    gate.cast(*WEARY)
+    in_order(gate, first)
+    assert WEARY[0] in gate.begins()[0] and gate.names() == []
+    line = gate.answers()
+    assert WEARY[0] not in line and " 3 +0 = 3" in line
+
+
+@pytest.mark.parametrize("first", ["time", "check"])
+@pytest.mark.parametrize("name, modifier, said", HELPS)
+def test_beside_a_hindrance_the_help_alone_stays(gate, name, modifier, said, first):
+    """Also where the two outweigh each other: +2 and -2."""
+    gate.cast(name, modifier)
+    gate.cast(*WEARY, number=2)
+    in_order(gate, first)
+    ended = gate.begins()[0]
+    assert WEARY[0] in ended and name not in ended and gate.names() == [name]
+    line = gate.answers()
+    assert said in line and WEARY[0] not in line
+
+
+def test_two_of_a_kind_both_stay(gate):
+    """A friend's song and the hero's own: neither makes the other needless."""
+    gate.cast(*HELPS[0][:2])
+    gate.cast("Bless", {"stat": "abilityCheck.strength", "die": "1d4"}, number=2)
+    gate.asks(), gate.passes("09:49:00")
+    assert gate.begins()[0] == "" and gate.names() == ["Guidance", "Bless"]
+
+
+@pytest.mark.parametrize("hinders, stays", [(-4, True), (-5, False), (-6, False)])
+def test_an_effect_that_helps_and_hinders_stays_only_where_it_helps_more(gate, hinders, stays):
+    """2d4 bring 5 on average. (Of two flat numbers in one effect the engine counts one.)"""
+    gate.cast("Miller's Bargain", {"stat": "abilityCheck.strength", "die": "2d4"},
+              {"stat": "abilityCheck.strength", "value": hinders})
+    gate.asks(), gate.passes("09:49:00")
+    ended = gate.begins()[0]
+    assert ("Miller's Bargain" in ended) is not stays and (gate.names() != []) is stays
+
+
+@pytest.mark.parametrize("before, after, counts", [
+    (("normal", 0), ("advantage", 0), True), (("disadvantage", 0), ("normal", 0), True),
+    (("normal", 0), ("disadvantage", 0), False), (("fail", 0), ("normal", 0), True), (("fail", 0), ("fail", 9), False),
+    (("normal", 0), ("disadvantage", 2), False), (("normal", 0), ("disadvantage", 4), True)])
+def test_a_roll_mode_is_weighed_too(gate, monkeypatch, before, after, counts):
+    from core.managers import checks_runtime
+    from core.nql.checks import RollMode
+
+    gate.cast(*HELPS[0][:2])
+    monkeypatch.setattr(checks_runtime.checks, "net_mode", lambda sheet, *_: RollMode(
+        *[(before, after)[bool(sheet["temporaryEffects"])][0], []], modifier=(before, after)[bool(sheet["temporaryEffects"])][1]))
+    effect = gate.sheet()["temporaryEffects"][0]
+    kept = checks_runtime._counting_on(gate.sheet(), {"stat": "check:strength"}, effect["expiresTick"] - 1, effect["expiresTick"])
+    assert (kept == [effect]) is counts
+
+
+@pytest.mark.parametrize("lasting", [True, False])
+def test_an_advantage_that_another_effect_gives_anyway_ends_with_its_time(gate, monkeypatch, lasting):
+    from core.managers import checks_runtime
+    from core.nql.checks import RollMode
+
+    gate.cast(*HELPS[0][:2])
+    gate.cast(*HELPS[1][:2], number=2)
+    monkeypatch.setattr(checks_runtime.checks, "net_mode", lambda sheet, *_: RollMode(
+        "advantage" if sheet["temporaryEffects"] else "normal", []))
+    sheet = gate.sheet()
+    ends, other = sheet["temporaryEffects"]
+    now = ends["expiresTick"]
+    other["expiresTick"] = now + 600 * lasting
+    kept = checks_runtime._counting_on(sheet, {"stat": "check:strength"}, now - 1, now)
+    assert kept == ([] if lasting else [ends, other])
+
+
+def test_a_level_gained_while_the_roll_waits_keeps_the_spell(gate):
+    """What a level-up writes on the sheet, a higher Strength with it, between the question and the roll."""
+    import json
+    from pathlib import Path
+    from core.nql import stats
+
+    gate.cast(*HELPS[0][:2])
+    gate.asks(), gate.passes("09:49:00")
+    gate.begins()
+    grown = dict(gate.sheet(), level=4, levelUpsPending=0, maxHitPoints=24, hitPoints=24)
+    grown["abilities"] = dict(grown["abilities"], strength=12)
+    assert stats.refresh(grown) is None
+    Path("characters/oda.json").write_text(json.dumps(grown))
+    ended, card = gate.begins()
+    assert ended == "" and [die["name"] for die in card["dice"]] == ["Guidance"]
+    line = gate.answers()
+    assert " 3 +1 +" in line and "Guidance 1d4" in line and "Guidance" in gate.begins()[0]
+
+
+@pytest.mark.parametrize("begins", [True, False])
+def test_the_card_asks_for_the_dice_that_are_scored(gate, begins):
+    """A condition that begins or ends while the roll waits: typed dice were refused, and the check was gone."""
+    import json
+    from pathlib import Path
+
+    def poisoned(on):
+        Path("characters/oda.json").write_text(json.dumps(dict(gate.sheet(), condition_affected=["poisoned"] if on else [])))
+
+    poisoned(not begins)
+    gate.asks()
+    before = gate.begins()[1]["faces"]
+    poisoned(begins)
+    card = gate.begins()[1]
+    assert (before, card["faces"], card["netMode"]) == ((1, 2, "disadvantage") if begins else (2, 1, "normal"))
+    assert card["sources"] == (["poisoned"] if begins else [])
+    assert "not resolved" not in gate.answers("3 4" if begins else "3")
+
+
+@pytest.mark.parametrize("order", ["asks, rests", "rests, asks"])
+def test_a_rest_in_the_reply_that_asks_ends_the_spell(gate, order):
+    """The rest is taken before its hour is on the clock."""
+    from core.managers import effects_runtime
+
+    gate.cast(*HELPS[0][:2])
+    for step in order.split(", "):
+        gate.asks() if step == "asks" else effects_runtime.process_effect_lifecycle([], rest_kind="short_rest")
+    gate.passes("10:44:00")
+    ended, card = gate.begins()
+    assert "Guidance" in ended and "dice" not in card
+
+
+@pytest.mark.parametrize("asked", ["first", "after a plain roll", "a turn after a plain roll"])
+def test_a_trap_counts_the_spell_too(gate, monkeypatch, asked):
+    """A check with damage behind it keeps its own copy of the roll: both must go on together."""
+    from core.managers import check_damage, checks_runtime, checks_state
+
+    monkeypatch.setattr(check_damage, "_hazard", lambda _parameters, _place: {
+        "id": "wheel", "failureDamage": {"count": 1, "sides": 4, "damageType": "bludgeoning"}})
+    gate.cast(*HELPS[0][:2])
+    if asked != "first":
+        gate.asks()
+    if asked.startswith("a turn"):
+        gate.passes("09:49:00"), gate.begins()
+    assert "pending" in checks_runtime.stage_roll_check(dict(HARD_PULL, mode="advantage", hazardId="wheel"), check_id="d1")
+    gate.passes("09:49:00")
+    ended, card = gate.begins()
+    kept, waiting = checks_state.load_checks_state()["damageChecks"]["d1"], gate.waiting()
+    assert ended == "" and [die["name"] for die in card["dice"]] == ["Guidance"]
+    assert waiting == [kept["entry"]] and kept["entry"]["waitsAt"]
+    assert "Guidance 1d4" in gate.answers("15 4") and "Guidance" in gate.begins()[0]
+
+
+def test_a_spell_cast_while_the_roll_waits_stands_on_the_card(gate):
+    gate.asks()
+    assert "dice" not in gate.begins()[1]
+    gate.cast(*HELPS[0][:2])
+    assert [die["name"] for die in gate.begins()[1]["dice"]] == ["Guidance"] and "Guidance 1d4" in gate.answers()
 
 
 @pytest.mark.parametrize("named, stat, said, total", [

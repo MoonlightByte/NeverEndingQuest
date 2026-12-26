@@ -127,7 +127,7 @@ def test_a_plain_check_that_turns_out_to_have_a_hazard_is_one_roll(check_world):
 
 
 def test_invalid_dice_and_interruption_preserve_pending(check_world, monkeypatch):
-    entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "netMode": "advantage"}
+    entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "mode": "advantage", "netMode": "advantage", "sources": []}
     checks_state.add_pending(entry)
     resolve = Mock()
     monkeypatch.setattr(checks_runtime.checks, "resolve", resolve)
@@ -5594,6 +5594,7 @@ def reviewed(under_way, monkeypatch):
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
     game.routes, game.astray, game.unread, game.stop_notes, game.facts, game.read = {}, set(), [], [], [], []
+    game.left_notes = []
     game.engine_check = game.handler.pre_validate_transition
 
     def check(parameters, *args, **options):
@@ -5623,6 +5624,7 @@ def reviewed(under_way, monkeypatch):
             game.unread.append(kw.get("words_unread", False))
             game.read.append(main._MOVE_WORDS_LINE if game.unread[-1] else json.loads(text)["narration"])
             game.stop_notes.append(kw.get("stop_note"))
+            game.left_notes.append(kw.get("left_note"))
             game.facts.append(kw.get("transition_facts"))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
 
@@ -6520,11 +6522,123 @@ def test_the_reviewer_reads_one_line_in_place_of_the_words_of_a_move(tmp_path, m
     assert json.loads(lined[at]["content"]) == dict(narration="You set out.", actions=rows)
     lined[at] = plain[at]
     assert lined == plain and "reach the mill" not in json.dumps(sent[2])
-    # The note on a stop beside the way stands directly before the player's line, after every other one.
-    review(lead_note="LEADS", stop_note="NOTE")
+    # The notes on a stop beside the way and on who is left behind stand directly before the player's line, after every other one.
+    review(lead_note="LEADS", stop_note="STOP", left_note="NOTE")
     noted = [message["content"] for message in sent[3]]
     end = noted.index("NOTE")
-    assert sent[3][end]["role"] == "system" and noted[end - 1] == "LEADS" and noted[end + 1] == "To the mill." and noted[end + 2] == draft
+    assert sent[3][end]["role"] == "system" and noted[end - 2:end] == ["LEADS", "STOP"] and noted[end + 1] == "To the mill." and noted[end + 2] == draft
+
+
+_LEFT = (
+    "Engine note for this review. This draft leaves these people where they are: %s. If the storyteller's own words below "
+    "have one of them go along with the party, reject the draft, category travel, and say that this person's moveOccupant to "
+    "the stop is missing. A person who stays, sees the party off, points the way or declines is right as it is. Judge nothing "
+    "else in these words; the player will not see them. The storyteller's words: %s")
+
+
+def test_the_reviewer_hears_whom_a_move_leaves_behind(three_forges):
+    """The replayed text (kit 250), in an invented adventure: only people who stand here, and not those who go along anyway."""
+    import json
+    from utils import quest_leads
+    game = three_forges
+    occ = lambda place, key: "occ:Three_Cold_Forges/%s/%s" % (place, key)  # noqa: E731
+    words = "Oda walks with you, 100% sure of the way."
+
+    def note(named=(), party_npcs=(), here="V02", stands=None, **changes):
+        game.stand(here, [("V01", here)])
+        party = json.loads(Path("party_tracker.json").read_text())
+        Path("party_tracker.json").write_text(json.dumps(dict(party, partyNPCs=list(party_npcs))))
+        rows = [dict(id=occ(place, key), name=name, kind=kind, attitude=attitude, location="loc:Three_Cold_Forges/" + place, count=1)
+                for place, key, name, kind, attitude in (
+                    ("V02", "oda", "Reeve Oda Brack", "person", "friendly"),
+                    ("V02", "tarn", "Tarn Hollis, a charcoal burner", "person", "indifferent"),
+                    ("V02", "hob", "Hob the Thief", "person", "hostile"),
+                    ("V02", "rat", "Coal Rat", "creatures", "indifferent"),
+                    ("V03", "wilma", "Wilma Stonebrow", "person", "friendly"))]
+        for row in rows:
+            row.update(changes.get(row["id"].rsplit("/", 1)[1], {}))
+        live = dict(game.live, occupants=rows)
+        if stands:
+            live["characters"] = [dict(c, location=stands) for c in live["characters"]]
+        Path("live_state.json").write_text(json.dumps(live))
+        return quest_leads.left_behind("Three Cold Forges", set(named), words)
+
+    both = _LEFT % ("Reeve Oda Brack; Tarn Hollis, a charcoal burner", words)
+    assert note() == both
+    assert note(named=[occ("V02", "oda")]) == _LEFT % ("Tarn Hollis, a charcoal burner", words)
+    assert note(named=[occ("V02", "oda"), occ("V02", "tarn")]) is None
+    # Gone from here, or an enemy by now.
+    assert note(oda=dict(count=0), tarn=dict(attitude="hostile")) is None
+    # A companion has a second record of their own here (seat 44), or is here by the id itself.
+    tarn, only_oda = dict(name="Tarn Hollis"), _LEFT % ("Reeve Oda Brack", words)
+    assert note(party_npcs=[tarn]) == note(party_npcs=[dict(name="T.", occupantId=occ("V02", "tarn"))]) == only_oda
+    assert note(party_npcs=[dict(name="reeve oda brack")]) == _LEFT % ("Tarn Hollis, a charcoal burner", words)
+    assert note(party_npcs=[dict(name="Tarn")]) == both  # another person, who shares a first name
+    assert note(party_npcs=[None, dict(name=None), dict()]) == both
+    assert note(here="V03") == _LEFT % ("Wilma Stonebrow", words)
+    # The engine has the party somewhere else, or there are no records: no note.
+    assert note(stands="loc:Three_Cold_Forges/V01") is None
+    Path("live_state.json").write_text("{}")
+    assert quest_leads.left_behind("Three Cold Forges", set(), words) is None
+
+
+def test_half_an_emoji_in_that_note_does_not_stop_the_request(three_forges):
+    """JSON may carry half an emoji, and the client cannot write it: only that half goes, from the words and from a name."""
+    import json
+    import httpx
+    import openai
+    from utils import quest_leads
+    game = three_forges
+    game.stand("V02", [("V01", "V02")])
+    party = json.loads(Path("party_tracker.json").read_text())
+    Path("party_tracker.json").write_text(json.dumps(dict(party, partyNPCs=[dict(name="Tarn \ud83dHollis")])))
+    people = [dict(id="occ:Three_Cold_Forges/V02/" + key, name=name, kind="person", attitude="friendly",
+                   location="loc:Three_Cold_Forges/V02", count=1)
+              for key, name in (("oda", "Reeve \ude00Oda Br\u00e4ck"), ("tarn", "Tarn Hollis, a charcoal burner"))]
+    Path("live_state.json").write_text(json.dumps(dict(game.live, occupants=people)))
+    words = json.loads('"Oda \\ud83d\u201cwaits\u201d, 100% \\ud83d\\udd25\\ud83d"')
+    note = quest_leads.left_behind(game.module, set(), words)
+    assert note == _LEFT % ("Reeve Oda Br\u00e4ck", "Oda \u201cwaits\u201d, 100% \U0001f525")
+    written = []
+
+    def serve(request):
+        written.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(200, json=dict(id="1", object="chat.completion", created=0, model="m", choices=[]))
+
+    with openai.OpenAI(api_key="x", max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(serve))) as client:
+        send = lambda text: client.chat.completions.create(model="m", messages=[dict(role="system", content=text)])  # noqa: E731
+        send(note)
+        with pytest.raises(UnicodeEncodeError):
+            send(words)  # as it stood in the draft
+    assert written == [note]
+
+
+def test_the_note_on_those_left_behind_goes_with_the_unread_words_alone(reviewed, monkeypatch):
+    """Seat 47, screen 100: Mara went along in the words, and no action moved her."""
+    from utils import quest_leads
+    from utils.capture.live_provider_call import LiveTurnScope
+    game = reviewed
+    move, escort, clock = game.move, game.escort, game.clock
+    del game.record["goal"], game.record["occupantIds"]
+    asked = []
+    monkeypatch.setattr(quest_leads, "left_behind", lambda module, named, words: asked.append((module, named, words)) or (
+        None if "occ:elen" in named else "LEFT"))
+    first = _saying("Elen comes with you.", move("TW05"), clock)
+    mended = _saying("Elen walks beside you.", move("TW05"), escort("elen", "TW05"))
+    result, accepted, _ = game.run(LiveTurnScope(), [first, mended], [False, True], category="travel")
+    assert result["status"] == "accepted" and escort("elen", "TW05") in accepted
+    assert game.left_notes == ["LEFT", None] and game.unread == [True, True]
+    assert asked == [(game.party["module"], set(), "Elen comes with you."), (game.party["module"], {"occ:elen"}, "Elen walks beside you.")]
+    # The same steps again are read with their own words, and a draft without a move always is: no note.
+    for drafts, verdicts, notes in (([first, first.replace("comes", "goes")], [False, True], ["LEFT", None]),
+                                    ([_saying("Elen nods.", clock)], [True], [None])):
+        game.left_notes.clear()
+        game.run(LiveTurnScope(), drafts, verdicts, category="travel")
+        assert game.left_notes == notes
+    # Records that cannot be read cost the note and not the turn.
+    monkeypatch.setattr(quest_leads, "left_behind", Mock(side_effect=ValueError("broken")))
+    game.left_notes.clear()
+    assert game.run(LiveTurnScope(), [first], [True])[0]["status"] == "accepted" and game.left_notes == [None]
 
 
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
