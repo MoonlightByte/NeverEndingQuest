@@ -3453,6 +3453,59 @@ def recorded_hit_effects(record, target):
     return ops
 
 
+# What an effect keeps when only its concentration stays: whose it is and how long it lasts, never what it does.
+CONCENTRATION_FIELDS = ("concentration", "concentrationId", "effectId", "authoredBy", "source", "sourceEncounterId",
+                        "sourceCombatantId", "created", "durationKind", "duration", "roundsRemaining", "tickTrigger")
+
+
+def _concentration_spell(op, name):
+    """The rulebook spell that an effect op of a cast of ``name`` holds with concentration: the one the effect is
+    named after, else the cast one. None when it holds none, or the rulebook gives that spell no concentration."""
+    from core.ai.srd_reference import load_srd_reference_index
+
+    effect = op.get("effect")
+    if not isinstance(effect, dict) or effect.get("concentration") is not True:
+        return None
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return None  # without the rulebook nothing is sure
+    key = index.resolve_key(effect.get("name")) or index.resolve_key(name)
+    return index.entries[key]["name"] if key and index.entries[key]["concentration"] else None
+
+
+def _concentration_alone(effect, name):
+    """The effect as nothing but the concentration on the spell ``name``. What the plan calls it and tells of it may
+    be what the spell does (Frightened), so the spell's name stands for both."""
+    return {**{field: effect[field] for field in CONCENTRATION_FIELDS if field in effect}, "name": name, "description": name,
+            "conditions": [], "modifiers": []}
+
+
+def _held_after_a_miss(encounter, proposal, op):
+    """A companion concentrates on the spell from its casting on: of what the plan put on the target of a code-scored
+    spell attack, a miss leaves that alone. None when the op holds no concentration on the spell that was cast."""
+    actor = combatant_by_id(encounter, proposal.get("actorId"))
+    if (op.get("op") != "add" or actor is None
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"):
+        return None
+    from core.ai import srd_spell_attacks
+
+    _status, record, _phase = srd_spell_attacks.lookup(proposal.get("ability"))
+    if record is None or _concentration_spell(op, record["name"]) != record["name"]:
+        return None
+    kept = {key: value for key, value in op.items() if key != "hitTargetId"}
+    return {**kept, "applyOn": "always", "effect": _concentration_alone(op["effect"], record["name"])}
+
+
+def _beside_the_record(op, name):
+    """An op that the plan of a cast of ``name`` puts on its target, as it may stand beside what the spell's record
+    leaves there: another spell's concentration whole, the cast one's alone, else None."""
+    spell = _concentration_spell(op, name)
+    if spell is None or spell != name:
+        return op if spell else None
+    return {**op, "applyOn": "always", "effect": _concentration_alone(op["effect"], name)}
+
+
 def _settle_row_spell(encounter, characters, intent, resolution, actor, target, entry, rolls, event_id):
     """What a spell cast as a row of the attack list does besides its damage:
     its slot is spent, and on a hit its recorded effects are staged, both by
@@ -3543,14 +3596,14 @@ def player_spell_attack_entry(encounter, characters, intent):
     dice = srd_spell_attacks.damage_dice(phase, slot_level, level)
     if dice is None:
         return None
-    # The record owns all effects of this attack on its target, regardless of name; the caster's
-    # concentration, which the plan puts there, stays.
+    # The record owns all effects of this attack on its target, regardless of name; only a concentration
+    # that the plan puts there stays.
     recorded = recorded_hit_effects(record, target)
     if recorded:
-        intent["effects"] = [op for op in effects
-                             if isinstance(op.get("effect"), dict) and op["effect"].get("concentration") is True
-                             or op.get("combatantId") != target["combatantId"]
-                             and op.get("owner") != target["name"]] + recorded
+        kept = [_beside_the_record(op, record["name"])
+                if op.get("combatantId") == target["combatantId"] or op.get("owner") == target["name"] else op
+                for op in effects]
+        intent["effects"] = [op for op in kept if op is not None] + recorded
     entry = {
         "name": record["name"],
         "type": record["attack"],
@@ -5810,9 +5863,12 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             # #672: the one target of the code-scored spell attack, else the
             # target whose outcome the proposal states.
             hit_target_id = op["hitTargetId"] if attack_hits is None else next(iter(attack_hits))
-            if not (stated_hits if attack_hits is None else attack_hits).get(hit_target_id):
-                continue
-            op["hitTargetId"] = hit_target_id
+            if (stated_hits if attack_hits is None else attack_hits).get(hit_target_id):
+                op["hitTargetId"] = hit_target_id
+            else:
+                op = _held_after_a_miss(encounter, proposal, op) if attack_hits is not None else None
+                if op is None:
+                    continue
         elif apply_on != "always":
             save_target_id = op.get("saveTargetId") or op.get("combatantId")
             if not save_target_id and op.get("owner"):

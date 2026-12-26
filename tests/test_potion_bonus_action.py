@@ -4659,6 +4659,90 @@ def test_the_concentration_that_the_plan_puts_on_the_target_stays_beside_the_rec
     assert [e["name"] for e in foe["activeEffects"] if e.get("concentration")] == ["Hex"] == [marking.sheet()["concentration"]["name"]]
 
 
+def _one_effect(name, **fields):
+    """The planner's usual form: one effect that holds the condition and the concentration together."""
+    return {"op": "add", "combatantId": "g0", "effect": {
+        "name": name, "description": "Frightened of the fey spirit.", "conditions": ["frightened"], "concentration": True,
+        "modifiers": [{"stat": "speed", "value": -10}], "roundsRemaining": 100, "tickTrigger": "end_of_round",
+        "incapacitates": True}, **fields}
+
+
+def _alone(foe, name):
+    """The one concentration on the foe, which does nothing of itself."""
+    held = [e for e in foe["activeEffects"] if e.get("concentration")]
+    assert not any(e.get("incapacitates") for e in held)
+    return [(e["name"], e["description"], e["conditions"], e["modifiers"]) for e in held] == [(name, name, [], [])]
+
+
+@pytest.mark.parametrize("face", ["17", "2"])
+@pytest.mark.parametrize("op", [
+    _one_effect("Conjure Fey"), _one_effect("Frightened"), _one_effect("Conjure Fey", applyOn="hit"),
+    _one_effect("Conjure Fey", applyOn="always")])
+def test_of_a_condition_with_concentration_only_the_concentration_stays_beside_the_record(marking, op, face):
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level6": ["Conjure Fey"]},
+                                        "spellSlots": {"level6": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": "Conjure Fey", **_slot_of(6), "effects": [op]})
+    marking.turn(face)
+    if face == "17":
+        marking.turn("")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert _alone(foe, "Conjure Fey") and marking.sheet()["concentration"]["name"] == "Conjure Fey"
+    assert [e["conditions"] for e in foe["activeEffects"] if not e.get("concentration")] == ([["frightened"]] if face == "17" else [])
+    for _ in range(2):
+        marking.turn("I wait.", {"action": "dodge", "ability": None, "targetId": None})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert len(foe["activeEffects"]) == 1 and _alone(foe, "Conjure Fey")
+    assert not any(marking.corrections)
+
+
+@pytest.mark.parametrize("apply_on,stays", [({}, True), ({"applyOn": "always"}, True), ({"applyOn": "hit"}, False)])
+def test_the_heros_own_plan_still_decides_where_the_spell_has_no_record_of_an_effect(marking, apply_on, stays):
+    name = "Spiritual Weapon"
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level2": [name]},
+                                        "spellSlots": {"level2": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": name, **_slot_of(2), "effects": [{**_concentrates(name)["effects"][0], **apply_on}]})
+    marking.turn("2")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe.get("activeEffects") or []] == [name] * stays
+    assert bool(marking.sheet().get("concentration")) is stays
+
+
+def test_two_concentration_effects_of_one_cast_are_one_concentration(marking):
+    plan = {**_slot_of(6), "effects": [_one_effect("Frightened"), *_concentrates("Conjure Fey")["effects"]]}
+    assert _rounds(marking, "Conjure Fey", 6, plan, {}) == [(1, ["frightened", "held"], "Conjure Fey")] * 2
+
+
+@pytest.mark.parametrize("face", ["17", "2"])
+@pytest.mark.parametrize("name,level", [("Ray of Frost", 0), ("Ray of Sickness", 1)])
+def test_a_ray_marked_with_concentration_ends_no_spell_that_runs(marking, name, level, face):
+    spells = {"level1": ["Hex"] + [name] * level, "cantrips": [name] * (not level)}
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": spells,
+                                        "spellSlots": {"level1": {"current": 3, "max": 3}}})
+    marking.turn("I hex him.", {"ability": "Hex", **_slot_of(1), **_concentrates("Hex")})
+    marking.turn("I cast the ray.", {"ability": name, "effects": [_one_effect(name)]})
+    marking.turn(face)
+    if face == "17":
+        marking.turn("")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe["activeEffects"] if e.get("concentration")] == ["Hex"] == [marking.sheet()["concentration"]["name"]]
+    assert len(foe["activeEffects"]) == (2 if face == "17" else 1)
+
+
+def test_another_spells_concentration_beside_the_ray_stays_whole():
+    from core.combat import resolver
+
+    encounter, sheets = world()
+    hexed = {"op": "add", "combatantId": "g", "effect": {"name": "Hex", "description": "Cursed.", "concentration": True,
+                                                          "damageRider": {"die": "1d6", "damageType": "necrotic", "on": "attack_hit", "label": "Hex"}}}
+    # The other spell needs concentration by the rulebook too.
+    wrong = {"op": "add", "combatantId": "g", "effect": {"name": "Fire Bolt", "description": "Singed.", "concentration": True}}
+    intent = {"actorId": "p", "action": "cast", "ability": "Ray of Frost", "targetId": "g", "targets": [], "resources": [],
+              "effects": [json.loads(json.dumps(hexed)), wrong]}
+    for _ in range(2):  # the phase may be opened anew
+        assert resolver.player_spell_attack_entry(encounter, sheets, intent) is not None
+        assert intent["effects"][0] == hexed and [op["effect"]["name"] for op in intent["effects"]] == ["Hex", "Ray of Frost"]
+
+
 def test_every_recorded_effect_of_a_hit_is_told_apart_from_a_spell_that_runs():
     from core.ai import srd_spell_attacks as records
     from core.effects.lifecycle import _same_live_name
@@ -4688,6 +4772,42 @@ def test_a_companions_later_attack_is_free_by_the_concentration_on_the_sheet(tmp
     change = _listed(level2=(), level1=(name,), abilities={"wisdom": 16}, concentration=record)
     told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": name}], rows=HOOK, change=change)
     assert (told, event["resources"], event["outcome"]["hit"]) == ([None], [], True)
+
+
+@pytest.mark.parametrize("face", [15, 2])
+@pytest.mark.parametrize("apply_on", [{}, {"applyOn": "always"}, {"applyOn": "hit"}])
+@pytest.mark.parametrize("one,called", [(False, None), (True, None), (True, "Frightened")])
+@pytest.mark.parametrize("name,level", [("Spiritual Weapon", 2), ("Arcane Sword", 7), ("Conjure Fey", 6), ("Flame Blade", 2)])
+def test_a_companion_keeps_the_concentration_when_the_opening_attack_misses(
+        tmp_path, monkeypatch, name, level, one, called, apply_on, face):
+    op = _one_effect(called or name) if one else _concentrates(name)["effects"][0]
+
+    def slot(_encounter, sheet):
+        sheet["spellcasting"]["spellSlots"]["level%d" % level] = {"current": 2, "max": 2}
+
+    # What else the plan puts on the target still needs the hit.
+    plan = {"action": "cast", "ability": name, "resources": _paid(level), "effects": [{**op, **apply_on}, GLOW]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, rows=HOOK, change=_listed(
+        level2=(), level1=(name,), abilities={"wisdom": 16}, more=slot))
+    foe = next(row for row in json.loads((tmp_path / "fight.json").read_text())["creatures"] if row["combatantId"] == "g0")
+    hit, recorded = face == 15, name == "Conjure Fey"
+    assert (told, event["outcome"]["hit"]) == ([None], hit)
+    assert [(row["name"], row["after"]) for row in event["resources"]] == [("level%d" % level, 1)]
+    held = [e for e in foe["activeEffects"] if e.get("concentration")]
+    if hit and not recorded:  # as before: the plan's own effect
+        assert [(e["name"], e["conditions"]) for e in held] == [(called or name, ["frightened"] if one else [])]
+    elif one or not hit:
+        assert _alone(foe, name)
+    # Where the spell has a record of what it leaves, that comes with the hit in place of GLOW.
+    assert [e["name"] for e in foe["activeEffects"] if not e.get("concentration")] == ([name if recorded else "Salt Glow"] if hit else [])
+    assert json.loads((tmp_path / "Orrin Vashti.json").read_text())["concentration"]["name"] == (called or name if hit and not recorded else name)
+
+
+def test_a_concentration_on_a_spell_that_does_not_last_still_needs_the_hit(tmp_path, monkeypatch):
+    mark = {**GLOW, "effect": {**GLOW["effect"], "concentration": True}}
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt", "effects": [mark]}], 2, rows=HOOK, change=_listed())
+    assert (event["outcome"]["hit"], event.get("effects") or []) == (False, [])
 
 
 SPLIT = [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "g2", "hpDelta": 0}]
