@@ -2761,6 +2761,21 @@ def test_an_answer_may_say_again_what_the_open_turn_already_holds(paladin):
     assert paladin.turn("9") == "turn played" and paladin.now()[0] == 0
 
 
+@pytest.mark.parametrize("first,then", [("cast", "adjudicated"), ("adjudicated", "adjudicated"), ("adjudicated", "cast")])
+def test_an_answer_at_a_spells_open_card_is_shown_under_either_label(paladin, first, then):
+    bolt, choice = {"ability": "Guiding Bolt", "resources": [SLOT]}, {"requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
+    paladin.start(**knows(paladin, "Guiding Bolt", level1=(1, 2))).turn("I cast it.", {**bolt, "action": first})
+    for answer in ("17", "9"):
+        card, before = paladin.card, pending_turn(paladin)["weaponAttack"]
+        assert paladin.turn("Is he still up?", {**bolt, "action": then, **choice}) == STILL_UP
+        assert paladin.card == card and pending_turn(paladin)["weaponAttack"]["dice"] == before["dice"]
+        # Another spell is still another action.
+        other = {"requiresPlayerInput": {"kind": "choice", "prompt": "The light falls on you all."}}
+        assert "falls on you all" not in paladin.turn("And now?", {"ability": "Bless", "action": then, **other})
+        said = paladin.turn(answer)
+    assert said == "turn played" and paladin.now()[0] == 0
+
+
 def test_a_bonus_action_in_an_answer_counts_only_where_the_open_turn_holds_it(paladin):
     choice = {"requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
     mark = {**SWORD, "bonusAction": marks("Hunter's Mark")["bonusAction"]}
@@ -4655,6 +4670,9 @@ def _pays(kind, name, owner="Sister Vael"):
     # A plain act that bears a spell's name.
     ("adjudicated", _FIGHTER, {"ability": "Jump"}),
     ("adjudicated", _caster(), {"ability": "Shield", "description": "She raises it over the boy."}),
+    *[("adjudicated", _FIGHTER, {"ability": name})
+      for name in ("Shatter", "Entangle", "Mending", "Disguise Self", "Calm Emotions")],
+    ("cast", _caster(casting={"spells": {"level2": ["Shatter"]}}), {"ability": "Shatter"}),
     ("adjudicated", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1", "Somebody Else")}),
     ("cast", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1")}),
     ("cast", _caster(), {"ability": "Jump", "slotLevel": 1}),

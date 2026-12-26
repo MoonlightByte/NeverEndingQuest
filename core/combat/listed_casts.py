@@ -41,9 +41,10 @@ _CASTING = ("Spellcasting", "Pact Magic")
 _INITIATE = "Magic Initiate"
 # Spells whose names are also plain acts: whoever jumps, heals or raises a shield need not cast.
 _PLAIN_ACTS = frozenset((
-    "aid", "alarm", "awaken", "blink", "command", "confusion", "creation", "darkness", "dream", "fear", "find_traps",
-    "fly", "gate", "grease", "guidance", "harm", "heal", "identify", "jump", "knock", "light", "message", "mislead",
-    "resistance", "sending", "shield", "silence", "sleep", "slow", "suggestion", "web", "wish"))
+    "aid", "alarm", "awaken", "blink", "calm_emotions", "command", "confusion", "creation", "darkness", "disguise_self",
+    "dream", "entangle", "fear", "find_traps", "fly", "gate", "grease", "guidance", "harm", "heal", "identify", "jump",
+    "knock", "light", "mending", "message", "mislead", "resistance", "sending", "shatter", "shield", "silence", "sleep",
+    "slow", "suggestion", "web", "wish"))
 _INITIATE_LISTS = ("Cleric", "Druid", "Wizard")
 # The spells the SRD keeps prepared for a subclass, by (subclass, its spell
 # feature). Read only to leave a cast alone: it grants nothing.
