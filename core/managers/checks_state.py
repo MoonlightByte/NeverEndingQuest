@@ -612,6 +612,25 @@ def consume_quest_notes(turn_marker: Any = None, with_kind: bool = False) -> Lis
     return [str(n.get("text") or "") for n in handed]
 
 
+@_locked
+def next_to_ask(idents: List[str]) -> str | None:
+    """#2577: the quests in ``idents`` take turns, one for each player turn. This turn's is the one that has waited
+    longest; the save keeps the line of all that were ever in it, so a reload goes on from there. A new one joins
+    at the end, and one that is not in ``idents`` now keeps its place."""
+    state = load_checks_state()
+    kept = state.get("questsAsked")
+    line = [ident for ident in kept if isinstance(ident, str)] if isinstance(kept, list) else []
+    line += [ident for ident in idents if ident not in line]
+    chosen = next((ident for ident in line if ident in idents), None)
+    if chosen is None:
+        return None
+    line.append(line.pop(line.index(chosen)))
+    if line != kept:
+        state["questsAsked"] = line
+        write_checks_state(state)
+    return chosen
+
+
 def _puzzle_reward_stamps(state):
     delivered = state.get("puzzleRewardNotices", {})
     return delivered if isinstance(delivered, dict) else None
