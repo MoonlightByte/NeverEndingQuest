@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a fight, a spell that you or a companion cast could now and then slip past the rules: a spell that was not on the sheet worked, no slot was spent, or an attack spell ended the turn with no roll. Such a spell is now treated like every other one. Scrolls, wands and features that give a spell still work (#2577).
 - When a quest is done, your journal now tells it as done, with everything you did for it. Until now it could say under a ticked quest that something was still to do (#2577).
 - Your journal no longer rewrites a quest that is over each time another quest changes. Its text stays as you read it (#2577).
+- When somebody who comes along with you is away from their home, the game now finds them also when the storyteller or its reviewer names the wrong home for them. Until now such a person could stay behind, although they had said that they would come (#2577).
 
 ## [1.2.58] - 2026-12-25
 
