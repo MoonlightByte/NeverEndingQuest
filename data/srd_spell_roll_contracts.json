@@ -8,8 +8,8 @@
     "sourceSha256": "5fafd1c79e869dbca686e3efbc18e9e680119b55a662400b1e1513892c9068ee",
     "totalSpells": 339,
     "classificationCounts": {
-      "verified": 13,
-      "ambiguous": 119,
+      "verified": 21,
+      "ambiguous": 111,
       "no_player_roll": 207
     },
     "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
@@ -255,8 +255,8 @@
     },
     "arcane_sword": {
       "name": "Arcane Sword",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "4d12"
       ],
@@ -265,7 +265,29 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 4,
+            "sides": 12
+          }
+        }
+      ]
     },
     "arcanist_s_magic_aura": {
       "name": "Arcanist’s Magic Aura",
@@ -536,8 +558,8 @@
     },
     "chill_touch": {
       "name": "Chill Touch",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d10",
         "2d10",
@@ -549,7 +571,50 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 1,
+            "sides": 10
+          },
+          "scaling": {
+            "kind": "character_level",
+            "breakpoints": {
+              "1": {
+                "count": 1,
+                "sides": 10
+              },
+              "5": {
+                "count": 2,
+                "sides": 10
+              },
+              "11": {
+                "count": 3,
+                "sides": 10
+              },
+              "17": {
+                "count": 4,
+                "sides": 10
+              }
+            }
+          }
+        }
+      ]
     },
     "chromatic_orb": {
       "name": "Chromatic Orb",
@@ -741,8 +806,8 @@
     },
     "conjure_fey": {
       "name": "Conjure Fey",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d12",
         "3d12"
@@ -752,7 +817,37 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 3,
+            "sides": 12
+          },
+          "scaling": {
+            "kind": "slot_level",
+            "baseLevel": 6,
+            "perLevel": {
+              "count": 1,
+              "sides": 12
+            }
+          }
+        }
+      ]
     },
     "conjure_minor_elementals": {
       "name": "Conjure Minor Elementals",
@@ -1611,8 +1706,8 @@
     },
     "flame_blade": {
       "name": "Flame Blade",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d6",
         "3d6"
@@ -1622,7 +1717,37 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 3,
+            "sides": 6
+          },
+          "scaling": {
+            "kind": "slot_level",
+            "baseLevel": 2,
+            "perLevel": {
+              "count": 1,
+              "sides": 6
+            }
+          }
+        }
+      ]
     },
     "flame_strike": {
       "name": "Flame Strike",
@@ -3027,8 +3152,8 @@
     },
     "produce_flame": {
       "name": "Produce Flame",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d8",
         "2d8",
@@ -3040,7 +3165,50 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 1,
+            "sides": 8
+          },
+          "scaling": {
+            "kind": "character_level",
+            "breakpoints": {
+              "1": {
+                "count": 1,
+                "sides": 8
+              },
+              "5": {
+                "count": 2,
+                "sides": 8
+              },
+              "11": {
+                "count": 3,
+                "sides": 8
+              },
+              "17": {
+                "count": 4,
+                "sides": 8
+              }
+            }
+          }
+        }
+      ]
     },
     "programmed_illusion": {
       "name": "Programmed Illusion",
@@ -3186,8 +3354,8 @@
     },
     "ray_of_sickness": {
       "name": "Ray of Sickness",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d8",
         "2d8"
@@ -3197,7 +3365,37 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 2,
+            "sides": 8
+          },
+          "scaling": {
+            "kind": "slot_level",
+            "baseLevel": 1,
+            "perLevel": {
+              "count": 1,
+              "sides": 8
+            }
+          }
+        }
+      ]
     },
     "regenerate": {
       "name": "Regenerate",
@@ -3509,8 +3707,8 @@
     },
     "shocking_grasp": {
       "name": "Shocking Grasp",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d8",
         "2d8",
@@ -3522,7 +3720,50 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 1,
+            "sides": 8
+          },
+          "scaling": {
+            "kind": "character_level",
+            "breakpoints": {
+              "1": {
+                "count": 1,
+                "sides": 8
+              },
+              "5": {
+                "count": 2,
+                "sides": 8
+              },
+              "11": {
+                "count": 3,
+                "sides": 8
+              },
+              "17": {
+                "count": 4,
+                "sides": 8
+              }
+            }
+          }
+        }
+      ]
     },
     "silence": {
       "name": "Silence",
@@ -3722,8 +3963,8 @@
     },
     "starry_wisp": {
       "name": "Starry Wisp",
-      "classification": "ambiguous",
-      "reason": "Roll-relevant SRD text exists, but no reviewed typed phase contract is available; runtime enforcement must not block this spell.",
+      "classification": "verified",
+      "reason": "Manually typed and reviewed against the SRD 5.2.1 repository entry.",
       "evidenceDice": [
         "1d8",
         "2d8",
@@ -3735,7 +3976,50 @@
       ],
       "source": "SRD 5.2.1",
       "version": "5.2.1",
-      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0"
+      "_srd_attribution": "Portions derived from SRD 5.2.1, CC BY 4.0",
+      "phases": [
+        {
+          "id": "spell_attack",
+          "purpose": "attack",
+          "playerRoll": true,
+          "baseDice": {
+            "count": 1,
+            "sides": 20
+          },
+          "modifier": "spellAttackBonus"
+        },
+        {
+          "id": "damage",
+          "purpose": "damage",
+          "playerRoll": true,
+          "trigger": "hit",
+          "baseDice": {
+            "count": 1,
+            "sides": 8
+          },
+          "scaling": {
+            "kind": "character_level",
+            "breakpoints": {
+              "1": {
+                "count": 1,
+                "sides": 8
+              },
+              "5": {
+                "count": 2,
+                "sides": 8
+              },
+              "11": {
+                "count": 3,
+                "sides": 8
+              },
+              "17": {
+                "count": 4,
+                "sides": 8
+              }
+            }
+          }
+        }
+      ]
     },
     "stinking_cloud": {
       "name": "Stinking Cloud",

@@ -1429,21 +1429,54 @@ def _brought(own, view) -> Optional[str]:
     return max(texts)[2] if texts else None
 
 
+# How the writer of the player's journal reads the end of a quest that the engine closed with its parts (#2577). The bare
+# label is worded as a task, and was told as one that is still open.
+PART_DONE = "Done: %s"
+ALL_DONE = " With that, all of it was done."
+
+
+def _own_words(label, text) -> bool:
+    """Whether the engine itself wrote this text at the end of a part with this label (_part_done)."""
+    return text == clean(label)[0] or text.startswith(clean(_stopped(label) + ENDED.partition("%s")[0])[0])
+
+
+def _told_as_done(own, view, log) -> List[Dict[str, Any]]:
+    """The log of a quest whose ``own`` parts are all done: what each of them brought, in the order in which they were
+    done, and that nothing is left. Only where the quest ended in the engine's own words for one of them."""
+    at = max((n for n, entry in enumerate(log) if entry.get("kind") == "completed"), default=None)
+    if at is None or log[at].get("ahead"):
+        return log
+    ends = []
+    for n, key in enumerate(own):
+        entry = next((e for e in reversed((view.get(key) or {}).get("log") or []) if e.get("kind") == "completed"), {})
+        ends.append((entry.get("tick") or 0, n, own[key]["label"], entry.get("text") or ""))
+    ends.sort()
+    last = next((end for end in reversed(ends) if end[3] == log[at].get("text") and _own_words(end[2], end[3])), None)
+    if last is None:
+        return log
+    told = {entry.get("text") for entry in log}
+    texts = [PART_DONE % _stopped(text) if _own_words(label, text) else text
+             for _, _, label, text in (end for end in ends if end is not last) if text and text not in told]
+    return [*log[:at], *({"kind": "note", "text": text} for text in texts),
+            dict(log[at], text=PART_DONE % _stopped(last[3]) + ALL_DONE), *log[at + 1:]]
+
+
 def as_it_ended(module, quests, *, root=".") -> Dict[str, Any]:
     """The ended ``quests`` ({id: entry}) with parts as the writer of the player's journal reads them: one whose own parts
-    are all done was done, and passed over nothing, though the engine closed it before an earlier one. Where the
-    storyteller said why the story went ahead, that stays as it stands. Never the storyteller's or the reviewer's text."""
+    are all done was done, and passed over nothing, though the engine closed it before an earlier one; and it is told as
+    done, part by part. Where the storyteller said why the story went ahead, that stays as it stands. Never the
+    storyteller's or the reviewer's text."""
     module = (module or "").replace(" ", "_")
     parts = {key: own for key, own in played_parts(root, module).items() if (quests.get(key) or {}).get("status") == COMPLETED}
-    parts = {key: own for key, own in parts.items() if any(e.get("ahead") for e in quests[key].get("log") or [])}
     view, out = quest_view(module, root=root) or {} if parts else {}, dict(quests)
     titles = _titles(module, root) if parts else {}
     engines = {clean(WENT_ON % name)[0] for name in (*titles, *titles.values())}  # its own reasons, as _ahead writes them
     for ident, own in parts.items():
         if all((view.get(key) or {}).get("status") == "completed" for key in own):
-            out[ident] = dict(quests[ident], log=[
+            out[ident] = dict(quests[ident], log=_told_as_done(own, view, [
                 dict(entry, ahead=[], reason="", text=entry.get("text") or _brought(own, view) or "")
-                if entry.get("ahead") and (entry.get("reason") or "") in engines else entry for entry in quests[ident]["log"]])
+                if entry.get("ahead") and (entry.get("reason") or "") in engines else entry
+                for entry in quests[ident].get("log") or []]))
     return out
 
 
