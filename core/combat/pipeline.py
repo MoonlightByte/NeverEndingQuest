@@ -222,7 +222,7 @@ def _recover_stale_known_target(original_encounter, current_encounter, character
 def _states_no_hit_points(intent):
     """True when no target of the plan carries an hpDelta (0 is a miss): an
     attack spell's effects alone do not say whether it struck."""
-    return not any(isinstance(row, dict) and type(row.get("hpDelta")) is int for row in intent.get("targets") or [])
+    return not any(isinstance(row, dict) and type(row.get("hpDelta")) in (int, float) for row in intent.get("targets") or [])
 
 
 def _defend_for_fled_target(current_encounter, actor, intent):

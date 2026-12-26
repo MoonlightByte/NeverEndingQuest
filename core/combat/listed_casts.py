@@ -165,6 +165,39 @@ def _runs(encounter: Dict[str, Any], characters: Dict[str, Any], key: str, index
     return any(index.resolve_key(effect.get("name")) == key for effect in held if isinstance(effect, dict))
 
 
+def _nobody_pays(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],
+                 actor: Dict[str, Any]) -> bool:
+    """True for the levelled spell that settle_cast leaves to what the plan
+    says, one that lasts or that a feature may give, when the plan pays
+    nothing for it and nothing says that the actor has cast it before: neither
+    a running effect or concentration of theirs, nor the slotLevel by which
+    the planner declares a later attack, of a slot level the actor has."""
+    from core.ai.srd_reference import load_srd_reference_index
+    from core.ai.srd_roll_contracts import _typed_slot_level
+    from core.combat.resolver import _raw_combatant_sheet
+
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return False
+    key = index.resolve_key(intent.get("ability"))
+    sheet = _raw_combatant_sheet(encounter, characters, actor)
+    if (key is None or not index.entries[key]["level"]
+            or not (_lasts(index.entries[key]) or _free(sheet, key))
+            or any(isinstance(row, dict) and row.get("kind") in ("spellSlot", *PAID_WITHOUT_A_SLOT)
+                   for row in intent.get("resources") or [])):
+        return False
+    level = _typed_slot_level(intent, None)
+    if level is not None and level >= index.entries[key]["level"] and _slots(sheet).get(level, (0, 0))[1] > 0:
+        return False
+    held = [effect for row in (characters or {}).values() if isinstance(row, dict) for effect in row.get("temporaryEffects") or []]
+    held += [effect for row in encounter.get("creatures") or [] for effect in row.get("activeEffects") or []]
+    own = [effect for effect in held if isinstance(effect, dict) and (
+        effect.get("sourceCombatantId") == actor["combatantId"] or effect.get("source") == actor.get("name"))]
+    return not any(isinstance(effect, dict) and index.resolve_key(effect.get("name")) == key
+                   for effect in [*own, sheet.get("concentration")])
+
+
 def ready_spells(sheet: Dict[str, Any]) -> List[str]:
     """The cantrips and the prepared spells (without a prepared list, every
     spell the sheet lists), then a spell that stands only among the attacks,
@@ -290,7 +323,8 @@ def own_spell_attack(encounter: Dict[str, Any], characters: Dict[str, Any],
     plan = deepcopy(intent)
     plan.update(mode="adjudicated", action="cast", ability=intent.get("ability") or intent.get("spellName"))
     spell = player_spell_attack_entry(encounter, characters, plan)
-    if spell is None or spell["targetId"] not in _living_opponent_ids(encounter, actor):
+    if (spell is None or spell["targetId"] not in _living_opponent_ids(encounter, actor)
+            or _nobody_pays(encounter, characters, plan, actor)):
         return None
     target = combatant_by_id(encounter, spell["targetId"])
     # The dice decide now: the plan's own words may tell another end, and what

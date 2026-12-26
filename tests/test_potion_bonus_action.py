@@ -4310,12 +4310,43 @@ def test_a_listed_spell_without_a_slot_is_never_rolled(tmp_path, monkeypatch):
     assert (event["intent"]["action"], event["resources"]) == ("defend", [])
 
 
+STAFF = {"name": "Reed Staff", "description": "Its bearer can cast Guiding Bolt."}
+RUNNING = {"name": "Spiritual Weapon", "authoredBy": "engine", "effectId": "sw", "modifiers": [], "description": "It hovers."}
+
+
+@pytest.mark.parametrize("slots", [2, 0])
+@pytest.mark.parametrize("case,ability,plan,fields,scored", [
+    ("nobody paid", "Spiritual Weapon", {}, {}, False),
+    ("paid now", "Spiritual Weapon", {"resources": _paid(2)}, {}, True),
+    ("a later attack, as the planner declares it", "Spiritual Weapon", {"slotLevel": 2}, {}, True),
+    ("a level the caster has no slots of", "Spiritual Weapon", {"slotLevel": 9}, {}, False),
+    ("a level below the spell's", "Spiritual Weapon", {"slotLevel": 1}, {}, False),
+    ("it runs: the caster concentrates", "Spiritual Weapon", {}, {"concentration": RUNNING}, True),
+    ("it runs: the caster's effect", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Orrin Vashti")]}, True),
+    ("another caster's runs", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Mira")]}, False),
+    ("a feature may give it", "Guiding Bolt", {}, {"classFeatures": [STAFF]}, False),
+    ("no feature: the game takes the slot", "Guiding Bolt", {}, {}, True),
+])
+def test_a_levelled_spell_is_scored_only_when_paid_or_running(tmp_path, monkeypatch, case, ability, plan, fields, scored, slots):
+    plan = {"action": "cast", "ability": ability, **plan}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, slots=slots,
+                                       change=_listed(abilities={"wisdom": 16}, **fields))
+    pays = scored and (bool(plan.get("resources")) or case.startswith("no feature"))
+    if not scored or (pays and not slots):
+        assert (event["intent"]["action"], event["resources"], len(told)) == ("defend", [], 2)
+        assert ("overspend rejected" if scored else "states no outcome") in told[1]
+    else:
+        assert (told, event["outcome"]["hit"], len(event["resources"])) == ([None], True, int(pays))
+
+
 @pytest.mark.parametrize("ability,level,answer", [
     ("Ray of Sickness", 1, -7),   # no record yet
     ("Ray of Sickness", 1, 0),
     ("Eldritch Blast", 5, -9),    # two beams from level 5
     ("Guiding Bolt", 1, -11),     # the planner rolled it itself
     ("Guiding Bolt", 1, 0),       # and missed
+    ("Guiding Bolt", 1, -5.0),    # a decimal is a result too
+    ("Ray of Sickness", 1, -5.0),
 ])
 def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatch, ability, level, answer):
     change = _listed(cantrips=("Eldritch Blast",), level=level)
