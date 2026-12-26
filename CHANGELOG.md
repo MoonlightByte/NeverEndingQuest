@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When the storyteller tells that somebody comes along with you and does not write it down, the game now sees it nearly always and has it put right before you leave. Until now that person could stay behind at the old place, although the story had them at your side (#2577).
+
 ## [1.2.57] - 2026-12-25
 
 ### Changed
