@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When you say goodbye to somebody in the story, the game now goes on. Until now it could take "Goodbye for tonight" for a wish to stop playing, and close. When you ask to stop, it still does (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed
