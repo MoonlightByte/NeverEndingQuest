@@ -3453,6 +3453,59 @@ def recorded_hit_effects(record, target):
     return ops
 
 
+# What an effect keeps when only its concentration stays: whose it is and how long it lasts, never what it does.
+CONCENTRATION_FIELDS = ("concentration", "concentrationId", "effectId", "authoredBy", "source", "sourceEncounterId",
+                        "sourceCombatantId", "created", "durationKind", "duration", "roundsRemaining", "tickTrigger")
+
+
+def _concentration_spell(op, name):
+    """The rulebook spell that an effect op of a cast of ``name`` holds with concentration: the one the effect is
+    named after, else the cast one. None when it holds none, or the rulebook gives that spell no concentration."""
+    from core.ai.srd_reference import load_srd_reference_index
+
+    effect = op.get("effect")
+    if not isinstance(effect, dict) or effect.get("concentration") is not True:
+        return None
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return None  # without the rulebook nothing is sure
+    key = index.resolve_key(effect.get("name")) or index.resolve_key(name)
+    return index.entries[key]["name"] if key and index.entries[key]["concentration"] else None
+
+
+def _concentration_alone(effect, name):
+    """The effect as nothing but the concentration on the spell ``name``. What the plan calls it and tells of it may
+    be what the spell does (Frightened), so the spell's name stands for both."""
+    return {**{field: effect[field] for field in CONCENTRATION_FIELDS if field in effect}, "name": name, "description": name,
+            "conditions": [], "modifiers": []}
+
+
+def _held_after_a_miss(encounter, proposal, op):
+    """A companion concentrates on the spell from its casting on: of what the plan put on the target of a code-scored
+    spell attack, a miss leaves that alone. None when the op holds no concentration on the spell that was cast."""
+    actor = combatant_by_id(encounter, proposal.get("actorId"))
+    if (op.get("op") != "add" or actor is None
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"):
+        return None
+    from core.ai import srd_spell_attacks
+
+    _status, record, _phase = srd_spell_attacks.lookup(proposal.get("ability"))
+    if record is None or _concentration_spell(op, record["name"]) != record["name"]:
+        return None
+    kept = {key: value for key, value in op.items() if key != "hitTargetId"}
+    return {**kept, "applyOn": "always", "effect": _concentration_alone(op["effect"], record["name"])}
+
+
+def _beside_the_record(op, name):
+    """An op that the plan of a cast of ``name`` puts on its target, as it may stand beside what the spell's record
+    leaves there: another spell's concentration whole, the cast one's alone, else None."""
+    spell = _concentration_spell(op, name)
+    if spell is None or spell != name:
+        return op if spell else None
+    return {**op, "applyOn": "always", "effect": _concentration_alone(op["effect"], name)}
+
+
 def _settle_row_spell(encounter, characters, intent, resolution, actor, target, entry, rolls, event_id):
     """What a spell cast as a row of the attack list does besides its damage:
     its slot is spent, and on a hit its recorded effects are staged, both by
@@ -3543,12 +3596,14 @@ def player_spell_attack_entry(encounter, characters, intent):
     dice = srd_spell_attacks.damage_dice(phase, slot_level, level)
     if dice is None:
         return None
-    # The record owns all effects of this attack on its target, regardless of name.
+    # The record owns all effects of this attack on its target, regardless of name; only a concentration
+    # that the plan puts there stays.
     recorded = recorded_hit_effects(record, target)
     if recorded:
-        intent["effects"] = [op for op in effects
-                             if op.get("combatantId") != target["combatantId"]
-                             and op.get("owner") != target["name"]] + recorded
+        kept = [_beside_the_record(op, record["name"])
+                if op.get("combatantId") == target["combatantId"] or op.get("owner") == target["name"] else op
+                for op in effects]
+        intent["effects"] = [op for op in kept if op is not None] + recorded
     entry = {
         "name": record["name"],
         "type": record["attack"],
@@ -4729,8 +4784,10 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     clamped to the limit and journaled as a ``featureHeal`` normalization.
 
     #672: ``attack_hits`` maps the target of a spell attack code scored to
-    whether it hit; an effect op with applyOn 'hit' is staged only on a hit,
-    and is a violation on any other intent.
+    whether it hit; an effect op with applyOn 'hit' is staged only on a hit.
+    Where code scored nothing, the outcome the proposal itself states decides
+    (_stated_outcome_target): hit points lost are a hit, 0 is a miss. With no
+    such outcome, or a save, 'hit' is a violation.
     """
     proposal, ambiguity = bind_named_weapon(encounter, characters, proposal)
     event = {
@@ -5328,6 +5385,8 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 event.setdefault("normalizations", []).append(normalization)
         apply_on = op.get("applyOn", "always")
         if apply_on == "hit" and attack_hits is None:
+            op["hitTargetId"] = _stated_outcome_target(encounter, proposal, op)
+        if apply_on == "hit" and attack_hits is None and op["hitTargetId"] is None:
             resolution["violations"].append(
                 "effect applyOn 'hit' is only for a spell attack code scores; use always, failedSave, or successfulSave"
             )
@@ -5495,6 +5554,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             heal_formula = None
     formula_heal_declared = False
     heal_rows = []
+    stated_hits = {}
     for entry in targets:
         target = combatant_by_id(encounter, entry.get("combatantId"))
         if target is None:
@@ -5515,11 +5575,13 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             )
             continue
         hit = _hit_with_attack_roll(proposal, target, hp_delta, attack_hits)
+        stated_hits[target["combatantId"]] = hp_delta < 0
         hit_riders = riders
         try:
             weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
             if weapon is not None:
                 damage, hit, critical, scored = weapon
+                stated_hits[target["combatantId"]] = hit
                 hp_delta = -damage
                 if scored and len(targets) == 1:
                     # The dice decided it, not the ruling: the event says so, as a scored attack's does.
@@ -5798,11 +5860,15 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             )
             continue
         if apply_on == "hit":
-            # #672: the one target of the code-scored spell attack.
-            hit_target_id = next(iter(attack_hits))
-            if not attack_hits[hit_target_id]:
-                continue
-            op["hitTargetId"] = hit_target_id
+            # #672: the one target of the code-scored spell attack, else the
+            # target whose outcome the proposal states.
+            hit_target_id = op["hitTargetId"] if attack_hits is None else next(iter(attack_hits))
+            if (stated_hits if attack_hits is None else attack_hits).get(hit_target_id):
+                op["hitTargetId"] = hit_target_id
+            else:
+                op = _held_after_a_miss(encounter, proposal, op) if attack_hits is not None else None
+                if op is None:
+                    continue
         elif apply_on != "always":
             save_target_id = op.get("saveTargetId") or op.get("combatantId")
             if not save_target_id and op.get("owner"):
@@ -6288,6 +6354,25 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
                                        "purpose": "damage", "combatantId": target["combatantId"],
                                        "onHit": row.get("name"), "damageType": component["damageType"]})
     return amount, hit, critical, scored
+
+
+def _stated_outcome_target(encounter, proposal, op):
+    """The combatantId whose outcome, stated by the proposal, decides an effect
+    op with applyOn 'hit': the target the effect falls on, else the only target
+    (an effect on the caster). None when the proposal states a save, a heal, or
+    no hit points for it. Typed fields only."""
+    if proposal.get("save"):
+        return None
+    targets = proposal.get("targets")
+    rows = [row for row in targets if isinstance(row, dict)] if isinstance(targets, list) else []
+    own = [row for row in rows if row.get("combatantId") == op.get("combatantId")
+           or (op.get("owner") and (combatant_by_id(encounter, row.get("combatantId")) or {}).get("name") == op["owner"])]
+    rows = own or rows
+    try:  # the number as the target's own row is read
+        stated = len(rows) == 1 and int(rows[0]["hpDelta"]) <= 0
+    except (KeyError, TypeError, ValueError, OverflowError):
+        stated = False
+    return rows[0].get("combatantId") if stated else None
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):
