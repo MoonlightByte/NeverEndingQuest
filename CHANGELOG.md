@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - When the storyteller tells that somebody comes along with you and does not write it down, the game now sees it nearly always and has it put right before you leave. Until now that person could stay behind at the old place, although the story had them at your side (#2577).
+- When you hand over the thing that a quest asks for, it now leaves your pack, also when the person who takes it is not in your party. Until now the quest closed and paid its XP, but often you still carried the thing (#2577).
+- When an adventure has many open quests with several steps, the storyteller now hears of more of them at once (#2577).
 
 ## [1.2.57] - 2026-12-25
 
