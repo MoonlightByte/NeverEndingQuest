@@ -5,6 +5,8 @@ gives its dice (or lets the game roll), across turns if need be (#1118 item 4);
 engine-rolled checks land as results at once. Every result is handed to the DM Note of the next DM turn
 and then cleared. Lives beside effects_state.json; a new game starts empty.
 """
+from __future__ import annotations  # Python 3.9 cannot evaluate "int | None"
+
 from copy import deepcopy
 import os
 from functools import wraps

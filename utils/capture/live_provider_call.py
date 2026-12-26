@@ -5,6 +5,8 @@ request in one spawned child, returns one primitive response envelope, and
 fully reaps that child before returning or reissuing.
 """
 
+from __future__ import annotations  # Python 3.9 cannot evaluate "int | None"
+
 import copy
 import logging
 import math
@@ -88,6 +90,7 @@ _ADVISORY_TASK_IDS = frozenset(
         "T132",  # Travel review narration, #2384.
         "T133",  # Blind travel verdict, #2384.
         "T134",  # What each quest of a new adventure asks for, #2577.
+        "T135",  # Who comes along on a move, #2577.
     }
 )
 _LIVE_TASK_IDS = _REQUIRED_TASK_IDS | _ADVISORY_TASK_IDS
@@ -149,7 +152,9 @@ _TRY_WALL_PROVIDERS = frozenset({"openai", "legacy", "claude"})
 # effort low), and one that is cut is not sent again; the creator's repair asks
 # for its quests once more.
 QUEST_DEEDS_CALL_SECONDS = 45.0
-_WHOLE_CALL_SECONDS = {"T134": QUEST_DEEDS_CALL_SECONDS}
+# T135 is asked beside a review (3.5 s in the middle, 8.9 s at most): 55 whole answers took at
+# most 2.2 s. Its one resend after a silence is inside the limit.
+_WHOLE_CALL_SECONDS = {"T134": QUEST_DEEDS_CALL_SECONDS, "T135": 5.0}
 # #1981 S3: the silent-provider ladder (plan-fail-fast.md section 12, the
 # owner's answers of 2026-12-11). A window is the longest silence a try may
 # have (from the request's delivery to the first stream event, then between
@@ -175,6 +180,9 @@ _LADDER_FIRST_WINDOW = {
     "T108": 3,
     # #2577: whole answers of T134 were silent for up to 6.0 s (44 at effort low).
     "T134": 10,
+    # #2577: 55 whole answers of T135 took 0.8 s in the middle and at most 2.2 s; a later
+    # resend would have no time left inside the call's 5 s.
+    "T135": 2,
     # #1981 S3 (the owner, 2026-12-12, plan-failfast-remaining-windows.md):
     # setup and level-up join the ladder. T092 from 6,131 archived OpenAI
     # calls (whole call p95 6.8 s), T121 from 45 (p95 3.5 s); T093 and T124
@@ -195,7 +203,7 @@ _LADDER_SENDS = 5
 # a companion voice 3 and 5 s, a fight or departure memory 3, 5 and 7 s.
 # #1981 S3 (2026-12-12): T092 has four windows (7, 11, 16, 31: about 65 s in
 # all), under today's worst case (3 tries of about 31 s, 93 s, measured).
-_LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3, "T092": 4}
+_LADDER_WINDOW_COUNT = {"T105": 2, "T108": 3, "T092": 4, "T135": 2}
 # #1981 S3 (the auditor's review of setup, H1 and H2, 2026-12-12): setup and
 # level-up must never wait longer in all than today, so a learned window 1
 # never lengthens them (it is capped at the estimate above, as for optional
@@ -410,7 +418,7 @@ def _after_reply_wait(task_id, purpose, scope):
 
 # Tasks whose SUCCESS envelopes are also written to the master log by the
 # parent (their callers do not log_api_call themselves).
-_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132", "T133"})
+_SUCCESS_LOG_TASK_IDS = frozenset({"T105", "T108", "T113", "T121", "T130", "T132", "T133", "T135"})
 _MAX_BACKOFF_SECONDS = 8.0
 # #1342: reissues one logical call may spend. A billed generation reached the
 # provider's working phases (or answered empty or runaway), so the full prompt
@@ -572,6 +580,8 @@ class LiveTurnScope:
     # #2577: (the storyteller's note, its reviewer's note) with this player turn's
     # leads, frozen before the first draft so every retry tells the same, or None.
     lead_notes: tuple = None
+    # #2577: the same pair with the minutes until morning, frozen with them, or None.
+    morning_notes: tuple = None
     # #2577: the one open quest that every review of this player turn asks about, or None.
     quest_asked: str = None
     # #2577: the places a reviewed draft of this turn named as its trip's own end.
@@ -582,6 +592,8 @@ class LiveTurnScope:
     # #2577: the steps of the moves a reviewer sent back in this turn without having seen
     # the words beside them (main._move_steps).
     refused_moves: set = field(default_factory=set)
+    # #2577: who comes along: each question of this turn, asked once (core/ai/who_comes_along.py).
+    along_asked: dict = field(default_factory=dict)
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn

@@ -272,6 +272,17 @@ def left_behind(module, named, words, *, root=".") -> Optional[str]:
     return _read(module, None, root, lambda *read: _left_behind(read, named, words))
 
 
+def who_to_ask(module, named, tow, *, root="."):
+    """[(id, name)] of the people whom the storyteller's words on a move are asked about (core/ai/who_comes_along.py):
+    those left behind by it whom its actions do not name (``named``), then those whom the engine takes along (``tow``)."""
+    def people(module, _, party, live, *rest):
+        names = {row["id"]: _label(_writable(row.get("name"))) for row in live["occupants"]}
+        left = _left_here((module, _, party, live), set(named) | set(tow))
+        return left + [(ident, names[ident]) for ident in tow if names.get(ident)]
+
+    return _read(module, None, root, people) or []
+
+
 def with_parts(notes, told):
     """The same two notes with the parts of quests (quest_parts.notes) as the last words."""
     return _joined(notes, told)
@@ -694,10 +705,16 @@ def _writable(text):
 
 
 def _left_behind(read, named, words):
+    left = _left_here(read, named)
+    return _LEFT_BEHIND % ("; ".join(name for _, name in left), _writable(words)) if left else None
+
+
+def _left_here(read, named):
+    """[(id, name)] of the people at the party's place who are neither of the party nor ``named``."""
     module, _, party, live, *_ = read
     place = "loc:%s/%s" % (module, party["worldConditions"]["currentLocationId"])
     if not _party_stands(party, live, place):
-        return None
+        return []
     companions = [row for row in party.get("partyNPCs") or () if isinstance(row, dict)]
     ids = {row.get("occupantId") for row in companions} | set(named)
     # A companion can have a second record of their own at a place, "Name, what they do": they go along as it is.
@@ -709,8 +726,8 @@ def _left_behind(read, named, words):
                 or row.get("count", 1) == 0 or row["id"] in ids
                 or any(name.casefold() == known or name.casefold().startswith(known + ",") for known in names)):
             continue
-        left.append(name)
-    return _LEFT_BEHIND % ("; ".join(left), _writable(words)) if left else None
+        left.append((row["id"], name))
+    return left
 
 
 def _crowd(row):

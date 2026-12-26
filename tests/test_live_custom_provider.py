@@ -4,6 +4,7 @@ The fake HTTP transport speaks SSE/JSON; socket connections are forbidden. No
 credentials, keyring contents or live game files are read. Both the parent and
 its real provider child run from a temporary copy of the public Python sources.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -114,6 +115,7 @@ def handler(request):
     record = {"project_visible_at_start":project_visible, "url": str(request.url), "body": body,
               "auth_matches": auth in ("Bearer fixture-token", "fixture-token"),
               "environment": __import__('os').environ.get('FIXTURE_API_KEY'),
+              "call_site": request.headers.get("X-NEQ-Call-Site"),
               "pid": __import__('os').getpid()}
     # One file per request: concurrent appends to a shared file can lose a record on Windows.
     Path("http-requests").mkdir(exist_ok=True)
@@ -158,6 +160,12 @@ def handler(request):
                 time.sleep(0.1)
                 yield b'data: {"type":"response.in_progress","response":{"id":"fixture-endless","object":"response","status":"in_progress","model":"fixture","output":[]}}\n\n'
         return httpx.Response(200,headers={"Content-Type":"text/event-stream"},content=endless())
+    if plan.get("quiet") and calls <= plan["quiet"]:
+        # It takes the request up and then says nothing more.
+        def silent():
+            yield b'data: {"type":"response.created","response":{"id":"fixture-silent","object":"response","status":"in_progress","model":"fixture","output":[]}}\n\n'
+            __import__("time").sleep(20)
+        return httpx.Response(200,headers={"Content-Type":"text/event-stream"},content=silent())
     if request.url.host == "unavailable.invalid":
         raise httpx.ConnectError("Fixture connection unavailable", request=request)
     if plan.get('require_key') and not record['auth_matches']:
@@ -183,6 +191,8 @@ def handler(request):
         if plan.get("finish") == "length":
             events[-1] = dict(type="response.incomplete", response=dict(
                 response, status="incomplete", incomplete_details={"reason": "max_output_tokens"}))
+        elif plan.get("cut_short") and calls <= plan["cut_short"]:
+            events = events[:1]
         elif plan.get("finish") == "refused":
             events.insert(-1, dict(type="response.refusal.delta", delta="Fixture refusal",
                                    output_index=0, content_index=0, item_id="fixture-message"))
@@ -232,7 +242,8 @@ def spawn(*a,**k):
     if scenario.get('change_settings') and not children:
         Path('user_settings.json').write_text(json.dumps({'model_provider':'openai','local_base_url':'https://unavailable.invalid/v1','local_model':'wrong/model','local_api_key':'wrong-fixture-token'}))
         model_config.set_provider('openai')
-    command=[sys.executable, str(Path(live.__file__).resolve()), '--provider-child']
+    from utils import provider_gateway
+    command=provider_gateway.child_argv([sys.executable, str(Path(live.__file__).resolve()), '--provider-child'])
     if '--load-ahead' in a[0]:
         # Started for the next call: it counts as a child only when a call takes it.
         assert list(a[0]) == command+['--load-ahead', a[0][-1]]
@@ -448,6 +459,23 @@ try:
                 result={'kind':type(exc).__name__,'error':str(exc)}
             result.update(beats=beats,seconds=time.monotonic()-started,sends=scope.provider_generations,
                           stop=context.connection.stopped_class)
+        elif scenario.get('along'):
+            from core.ai import who_comes_along
+            from utils import provider_gateway
+            if scenario.get('gateway'):
+                provider_gateway._gateway='https://gateway.invalid/v1'
+            turn=live.open_live_turn_scope()
+            people=[('occ:Three_Cold_Forges/V02/oda','Reeve Oda Brack'),('occ:Three_Cold_Forges/V02/tarn','Tarn Hollis')]
+            ask=lambda words:who_comes_along.ask(turn,scenario['provider'],'Deepvein Smithy','Stonebrow Smithy',people,words)
+            started=time.monotonic()
+            question=ask(scenario['along'])
+            if not scenario.get('review_is_over'):
+                question._ended.wait(30)
+            answers=question.answer()
+            result={'kind':'success','answers':answers,'seconds':time.monotonic()-started,'once':ask(scenario['along']) is question}
+            question._ended.wait(30)
+            result.update(sends=turn.provider_generations,statuses_of_the_turn=list(statuses))
+            live.close_live_turn_scope(turn)
         elif scenario.get('side_work'):
             # Beside the game, in a thread of its own: no build, and no player's turn.
             from core.generators import module_declaration as declaration
@@ -874,6 +902,68 @@ def test_a_quest_call_has_its_own_limit_and_not_that_of_other_advisory_calls(run
     result = run_case({"side_by_side": SMITHIES[:1], "provider": "openai", "optional_total": 2},
                       {"delay_first": 5, "own_answer": SMITHIES})
     assert result["answers"] == [{"asked": SMITHIES[0]}] and result["sends"] == 1, result
+
+
+ALONG = "Oda hooks the keys to her belt and falls in at your side. Tarn stays with his fire."
+COME = json.dumps({"alongside": [{"id": "occ:Three_Cold_Forges/V02/oda", "answer": "comes"},
+                                 {"id": "occ:Three_Cold_Forges/V02/tarn", "answer": "stays"}]})
+SAID = {"occ:Three_Cold_Forges/V02/oda": "comes", "occ:Three_Cold_Forges/V02/tarn": "stays"}
+
+
+def test_who_comes_along_is_asked_once_and_recorded(run_case):
+    """The request is the replayed one (kit 285): the words, the two places and the people by id, nothing else."""
+    result = run_case({"along": ALONG, "provider": "openai", "capture": True, "gateway": True}, {"content": COME})
+    assert result["answers"] == SAID and result["once"] and result["sends"] == 1, result
+    request, = result["http_requests"]
+    assert request["call_site"] == "T135" and request["url"].startswith("https://gateway.invalid/")
+    body = request["body"]
+    # The replayed words: changing them asks for a new replay.
+    assert hashlib.sha256(body["input"][0]["content"].encode()).hexdigest() == (
+        "2b56accbe6489aca0244a6e64d0f7d51394668a86297a759c150ae116e697bef")
+    assert body["reasoning"] == {"effort": "low"} and [m["role"] for m in body["input"]] == ["system", "user"]
+    assert json.loads(body["input"][1]["content"]) == {
+        "from": "Deepvein Smithy", "to": "Stonebrow Smithy", "passage": ALONG, "people": [
+            {"id": "occ:Three_Cold_Forges/V02/oda", "name": "Reeve Oda Brack"},
+            {"id": "occ:Three_Cold_Forges/V02/tarn", "name": "Tarn Hollis"}]}
+    assert body["text"]["format"]["schema"]["properties"]["alongside"]["items"]["properties"]["id"]["enum"] == list(SAID)
+    assert len(result["capture_records"]) == 1 and "T135" in json.dumps(result["capture_records"])
+    assert not result["statuses_of_the_turn"] and len(result["usage_rows"]) == 1
+
+
+@pytest.mark.parametrize("plan", [{"statuses": [429, 200]}, {"statuses": [500, 200]}, {"statuses": [401, 200]},
+                                  {"content": "Oda comes."}, {"content": '{"alongside": 3}'}])
+def test_a_refusal_or_an_unreadable_answer_on_who_comes_along_is_not_asked_again(run_case, plan):
+    result = run_case({"along": ALONG, "provider": "openai"}, dict({"content": COME}, **plan))
+    assert (result["kind"], result["answers"], result["once"]) == ("success", {}, True), result
+    assert len(result["http_requests"]) == 1 == result["sends"] and not result["statuses_of_the_turn"]
+
+
+@pytest.mark.parametrize("plan", [{"quiet": 1}, {"cut_short": 1}])
+def test_a_silent_or_broken_answer_on_who_comes_along_is_asked_for_once_more(run_case, plan):
+    result = run_case({"along": ALONG, "provider": "openai"}, dict(plan, content=COME))
+    assert len(result["http_requests"]) == 2 == result["sends"], result
+    assert result["answers"] == SAID and result["seconds"] < 7 and not result["statuses_of_the_turn"]
+
+
+def test_who_comes_along_is_never_sent_a_third_time(run_case, monkeypatch):
+    from utils import response_times
+    from utils.capture import live_provider_call as live
+    monkeypatch.setattr(response_times, "first_window", lambda *_: None)
+    assert live.ladder_windows("T135", "openai", "low", advisory=True) == (2, 3)
+    result = run_case({"along": ALONG, "provider": "openai"}, {"cut_short": 9, "content": COME})
+    assert result["answers"] == {} and len(result["http_requests"]) == 2 == result["sends"], result
+
+
+@pytest.mark.parametrize("plan, sends", [({"quiet": 9}, 2), ({"alive": "Oda"}, 1), ({"block": True}, 1)])
+def test_who_comes_along_never_takes_longer_than_five_seconds(run_case, plan, sends):
+    result = run_case({"along": ALONG, "provider": "openai"}, plan)
+    assert result["answers"] == {} and 4.5 <= result["seconds"] < 7, result
+    assert len(result["http_requests"]) == sends
+
+
+def test_an_accepted_move_waits_one_second_for_who_comes_along(run_case):
+    result = run_case({"along": ALONG, "provider": "openai", "review_is_over": True}, {"block": True})
+    assert result["answers"] == {} and 1 <= result["seconds"] < 1.5 and result["sends"] <= 1, result
 
 
 def test_a_local_model_has_no_limit_for_a_quest_call(run_case):

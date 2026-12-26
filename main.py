@@ -14339,6 +14339,10 @@ def _main_game_loop(startup_authority, turn_authority):
                     settles_roll=bool(kept_result or check_note), check_failed=check_failed,
                     campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
                 )
+                live_turn_scope.morning_notes = _turn_morning_notes(
+                    party_tracker_data, settles_roll=bool(kept_result or check_note or check_failed),
+                    campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
+                )
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
                     answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
@@ -15686,6 +15690,24 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
 
 
+def _turn_morning_notes(party, *, settles_roll, campaign_end):
+    """#2577: the minutes until morning for this player turn's storyteller and reviewer, or None. No
+    turn that answers a roll carries them, and none that ends the adventure."""
+    if settles_roll or campaign_end:
+        return None
+    from core.nql import game_clock
+
+    return _optional_turn_note("Until morning", lambda: game_clock.morning_notes(party))
+
+
+def _rests_or_waits(draft):
+    """Whether this draft rests, or moves the clock without a move of the party (here or to another
+    adventure), whose minutes are the trip's: only then does its reviewer need the hour."""
+    done = _optional_turn_note("Time in the draft", lambda: {
+        action.get("action") for action in json.loads(draft)["actions"]}) or set()
+    return "rest" in done or "updateTime" in done and not done & {"transitionLocation", "updatePartyTracker"}
+
+
 def _foes_still_here(draft, event_origin):
     """#2577: the reviewer's note on the foes here whom this draft does not deal with, or None."""
     if event_origin is None or not event_origin.hostile:
@@ -15703,6 +15725,38 @@ def _left_behind(draft, party):
 
     return _optional_turn_note("Left behind", lambda: quest_leads.left_behind(
         party.get("module"), action_handler.named_occupants(draft), json.loads(draft)["narration"]))
+
+
+def _ask_who_comes_along(draft, party, named, turn, provider, destination):
+    """#2577: the question who comes along on this move, on its way beside the review, or None. It is about the draft's
+    own words, which the reviewer does not read, and about those left behind and those whom the engine takes along."""
+    from core.ai import who_comes_along
+    from utils import quest_leads
+
+    def ask():
+        data = json.loads(draft)
+        tow = action_handler.engines_own_escorts(data["actions"], named)
+        return who_comes_along.ask(
+            turn, provider, party["worldConditions"].get("currentLocation") or "", destination or "",
+            quest_leads.who_to_ask(party.get("module"), action_handler.named_occupants(draft) | set(named), tow),
+            quest_leads._writable(data["narration"]))
+
+    return _optional_turn_note("Who comes along", ask)
+
+
+def _with_who_comes_along(draft, party, answers, named):
+    """#2577: this accepted draft with the people whom its words take along or leave (the very same draft where nothing
+    changes, or where the records cannot be read)."""
+    if not answers:
+        return draft
+    data = json.loads(draft)
+    actions = _optional_turn_note("Who comes along", lambda: action_handler.with_who_comes_along(
+        data["actions"], party, answers, named))
+    if actions is None or actions is data["actions"]:
+        return draft
+    info("VALIDATION: the storyteller's words on who comes along were put into the draft: %s" % answers,
+         category="location_transitions")
+    return json.dumps(dict(data, actions=actions))
 
 
 def _quest_to_ask(party):
@@ -15865,6 +15919,9 @@ def _review_dm_candidate_body(
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
+    storyteller_morning, reviewer_morning = (
+        player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
+    storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
     if player_turn and live_turn_scope is not None:
@@ -17084,8 +17141,18 @@ def _review_dm_candidate_body(
             # draft, so each one gets its own; it stands behind the turn's other notes for the reviewer.
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
             quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
-            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open)))
-            left_note = _left_behind(ai_response_content, party) if words_unread and not read_before else None
+            morning = reviewer_morning if reviewer_morning and _rests_or_waits(ai_response_content) else None
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open, morning)))
+            # Who comes along: a local model, which answers one request at a time, gets the question in its review.
+            from model_config import get_provider
+
+            left_note, along, provider = None, None, get_provider()
+            own_people = normalization.get("named_people", ())
+            if words_unread and provider == "lmstudio":
+                left_note = None if read_before else _left_behind(ai_response_content, party)
+            elif words_unread and move_read not in refused_reads:
+                along = _ask_who_comes_along(ai_response_content, party, own_people, scope, provider,
+                                             planner_projection.get("destination_location_name"))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 shown, player_input, validation_prompt,
                 accepted_history, party,
@@ -17182,6 +17249,9 @@ def _review_dm_candidate_body(
                 retry_count += 1
                 review_retry_status(retry_count)
                 continue
+            if along is not None:
+                ai_response_content = _with_who_comes_along(ai_response_content, party, along.answer(), own_people)
+                require_current()
             # The exact draft has cleared guardian, provisional route and T065.
             # Publication still owns currentness and committed route authority.
             validated_data = json.loads(ai_response_content)
