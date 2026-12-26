@@ -143,6 +143,15 @@ def lookup(name):
     return "recorded", dict(record), _attack_phases(contracts.get(record["contractKey"]))[1]
 
 
+def left_by_a_hit(effect):
+    """Whether this effect is what a hit of a recorded spell leaves behind (its record's ``onHit``), and so no sign
+    that the spell is still going on: it has the spell's name and nobody concentrates on it."""
+    if not isinstance(effect, dict) or effect.get("concentration") is True:
+        return False
+    _status, record, _phase = lookup(effect.get("name"))
+    return bool((record or {}).get("onHit"))
+
+
 def damage_dice(phase, slot_level=None, character_level=None):
     """(count, sides) of the damage phase at this slot or character level, or None."""
     try:

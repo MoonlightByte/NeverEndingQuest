@@ -4042,6 +4042,8 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
         _LOGGER.warning("Open-roll reply failed; the stored request is shown again: %s", type(exc).__name__)
         _phase_diagnostic(encounter, pending, "T096", "open_roll_reply_failed", error_code=exc.__class__.__name__)
         return None
+    # The open plan was read this way too: the same spell under the label "adjudicated" is no other action.
+    read_spells_as_casts(batch, encounter, reply.get("characters"))
     text = None
     ignored = 0
     for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:

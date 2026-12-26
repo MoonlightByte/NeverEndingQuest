@@ -270,7 +270,9 @@ def test_r3_critical_and_natural_one(face, critical, hit):
 
 
 def test_r5_excluded_and_g1_citations():
-    for name in ("Chill Touch", "Shocking Grasp"):
+    unrecorded = srd_spell_attacks.load_spell_attacks()["_metadata"]["notRecorded"]
+    assert set(unrecorded) == {"Acid Arrow", "Chromatic Orb", "Ice Knife", "Scorching Ray", "Sorcerous Burst", "Vampiric Touch"}
+    for name in unrecorded:
         assert srd_spell_attacks.lookup(name)[0] == "unrecorded"
     entry = srd_spell_attacks.lookup("Ray of Frost")[1]
     assert entry["source"] == "SRD 5.2.1 p.157" and entry["_srd_attribution"]
@@ -1329,7 +1331,7 @@ def casting(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     encounter, sheets = world()
     sheets["Mira"]["spellcasting"]["spells"] = {
-        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch"], "level2": ["Scorching Ray"], "level1": ["Charm Person"],
+        "cantrips": ["Eldritch Blast", "Poison Spray", "Chill Touch", "Sorcerous Burst"], "level2": ["Scorching Ray"], "level1": ["Charm Person"],
         "level5": ["Animate Objects"]}
     sheets["Mira"]["spellcasting"]["spellSlots"]["level5"] = {"current": 1, "max": 1}
     encounter["combatState"] = {"pipelineMode": "agentic"}
@@ -1398,7 +1400,7 @@ D20_FIRST = ("Mira's attack on Gorvek states no outcome. No attack roll has been
              "requiresPlayerInput for the roll it still needs (the damage dice after a hit).")
 
 
-@pytest.mark.parametrize("name,level", [("Eldritch Blast", 5), ("Chill Touch", 1)])
+@pytest.mark.parametrize("name,level", [("Eldritch Blast", 5), ("Sorcerous Burst", 1)])
 @pytest.mark.parametrize("effects", [[], [{"op": "add", "combatantId": "g", "effect": {
     "name": "Hex", "description": "Cursed by Mira.", "concentration": True}}]])
 def test_an_attack_spell_without_its_d20_goes_back_once_then_code_asks(casting, name, level, effects):
@@ -1501,7 +1503,7 @@ def marking(tmp_path, monkeypatch):
                     {"name": "Longbow", "type": "ranged", "damageType": "piercing", **row}])
             sheets["Mira"]["spellcasting"].update(
                 spellSlots={"level1": {"current": slots[0], "max": slots[1]}},
-                spells={"cantrips": ["Eldritch Blast", "Chill Touch"], "level1": ["Hex", "Hunter's Mark", "Guiding Bolt"]})
+                spells={"cantrips": ["Eldritch Blast", "Sorcerous Burst"], "level1": ["Hex", "Hunter's Mark", "Guiding Bolt"]})
             sheets["Mira"].update(sheet)
             hero, foe = encounter["creatures"]
             encounter["combatState"] = {"pipelineMode": "agentic"}
@@ -1828,7 +1830,7 @@ def test_a_mark_beside_an_action_that_is_no_attack(marking):
 
 def test_a_mark_keeps_its_hour_and_adds_nothing_to_damage_the_planner_stated(marking):
     encounter, sheets = world()
-    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Chill Touch", **marks("Hex", "g")}]}
+    batch = {"intents": [{"actorId": "p", "action": "cast", "ability": "Sorcerous Burst", **marks("Hex", "g")}]}
     sheets["Mira"]["spellcasting"]["spells"]["level1"].append("Hex")
     from core.combat.bonus_actions import type_bonus_spells
     from core.managers.combat_orchestrator import _apply_trusted_spell_durations
@@ -1839,9 +1841,9 @@ def test_a_mark_keeps_its_hour_and_adds_nothing_to_damage_the_planner_stated(mar
     assert (effect["durationKind"], effect["duration"]) == ("rounds", "Concentration, up to 1 hour")
     # A spell the planner rules: it asked for the dice and states the damage, so the mark's die waits for the next hit.
     ask = [{"requiresPlayerInput": {"kind": "roll", "phase": phase, "die": die, "prompt": phase}}
-           for phase, die in (("attack", "1d20"), ("damage", "1d10"))]
+           for phase, die in (("attack", "1d20"), ("damage", "1d8"))]
     stated = {"targets": [{"combatantId": "g0", "hpDelta": -6}]}
-    told = [marking.turn(line, {"ability": "Chill Touch", **marks("Hex"), **answer})
+    told = [marking.turn(line, {"ability": "Sorcerous Burst", **marks("Hex"), **answer})
             for line, answer in zip(("Both.", "17", "6"), (*ask, stated))]
     assert told == ["attack", "damage", "turn played"] and marking.now() == (0, (21, 1))
 
@@ -2757,6 +2759,21 @@ def test_an_answer_may_say_again_what_the_open_turn_already_holds(paladin):
     paladin.turn("17")
     assert paladin.turn("Is he still up?", {**bolt, **choice}) == STILL_UP
     assert paladin.turn("9") == "turn played" and paladin.now()[0] == 0
+
+
+@pytest.mark.parametrize("first,then", [("cast", "adjudicated"), ("adjudicated", "adjudicated"), ("adjudicated", "cast")])
+def test_an_answer_at_a_spells_open_card_is_shown_under_either_label(paladin, first, then):
+    bolt, choice = {"ability": "Guiding Bolt", "resources": [SLOT]}, {"requiresPlayerInput": {"kind": "choice", "prompt": STILL_UP}}
+    paladin.start(**knows(paladin, "Guiding Bolt", level1=(1, 2))).turn("I cast it.", {**bolt, "action": first})
+    for answer in ("17", "9"):
+        card, before = paladin.card, pending_turn(paladin)["weaponAttack"]
+        assert paladin.turn("Is he still up?", {**bolt, "action": then, **choice}) == STILL_UP
+        assert paladin.card == card and pending_turn(paladin)["weaponAttack"]["dice"] == before["dice"]
+        # Another spell is still another action.
+        other = {"requiresPlayerInput": {"kind": "choice", "prompt": "The light falls on you all."}}
+        assert "falls on you all" not in paladin.turn("And now?", {"ability": "Bless", "action": then, **other})
+        said = paladin.turn(answer)
+    assert said == "turn played" and paladin.now()[0] == 0
 
 
 def test_a_bonus_action_in_an_answer_counts_only_where_the_open_turn_holds_it(paladin):
@@ -4355,7 +4372,7 @@ GLOW = {"op": "add", "combatantId": "g0", "effect": {
     "tickTrigger": "end_of_round"}}
 
 
-def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness"), level2=("Spiritual Weapon",), more=None, **sheet_fields):
+def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness", "Ice Knife"), level2=("Spiritual Weapon",), more=None, **sheet_fields):
     """The spells stand in Orrin's spell list only: no row of the attack list."""
     def change(encounter, sheet):
         sheet["spellcasting"].update(spells={"cantrips": list(cantrips), "level1": list(level1), "level2": list(level2)},
@@ -4500,13 +4517,13 @@ def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, pla
 
 
 @pytest.mark.parametrize("ability,level,answer", [
-    ("Ray of Sickness", 1, -7),   # no record yet
-    ("Ray of Sickness", 1, 0),
+    ("Ice Knife", 1, -7),         # no record
+    ("Ice Knife", 1, 0),
     ("Eldritch Blast", 5, -9),    # two beams from level 5
     ("Guiding Bolt", 1, -11),     # the planner rolled it itself
     ("Guiding Bolt", 1, 0),       # and missed
     ("Guiding Bolt", 1, -5.0),    # a decimal is a result too
-    ("Ray of Sickness", 1, -5.0),
+    ("Ice Knife", 1, -5.0),
 ])
 def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatch, ability, level, answer):
     change = _listed(cantrips=("Eldritch Blast",), level=level)
@@ -4518,7 +4535,7 @@ def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("kind", ["npc", "enemy"])
-@pytest.mark.parametrize("ability,level", [("Ray of Sickness", 1), ("Eldritch Blast", 5)])
+@pytest.mark.parametrize("ability,level", [("Ice Knife", 1), ("Eldritch Blast", 5)])
 @pytest.mark.parametrize("apply_on", [None, "always", "hit"])
 def test_no_attack_spell_passes_without_a_result(tmp_path, monkeypatch, kind, ability, level, apply_on):
     target = "g0" if kind == "npc" else "p"
@@ -4653,6 +4670,9 @@ def _pays(kind, name, owner="Sister Vael"):
     # A plain act that bears a spell's name.
     ("adjudicated", _FIGHTER, {"ability": "Jump"}),
     ("adjudicated", _caster(), {"ability": "Shield", "description": "She raises it over the boy."}),
+    *[("adjudicated", _FIGHTER, {"ability": name})
+      for name in ("Shatter", "Entangle", "Mending", "Disguise Self", "Calm Emotions")],
+    ("cast", _caster(casting={"spells": {"level2": ["Shatter"]}}), {"ability": "Shatter"}),
     ("adjudicated", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1", "Somebody Else")}),
     ("cast", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1")}),
     ("cast", _caster(), {"ability": "Jump", "slotLevel": 1}),
@@ -4765,3 +4785,340 @@ def test_an_unlisted_attack_spell_is_never_scored(tmp_path, monkeypatch):
         tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], rows=HOOK, change=_listed(level1=()))
     assert len(told) == 2 and "does not have the spell" in told[1]
     assert event["intent"]["action"] == "defend"
+
+
+@pytest.mark.parametrize("name,kind,damage,bonus,dice", [
+    # dice: {character level or slot level: count}, sides
+    ("Arcane Sword", "melee", "force", 3, ({7: 4}, 12)),
+    ("Chill Touch", "melee", "necrotic", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 10)),
+    ("Conjure Fey", "melee", "psychic", 3, ({6: 3, 8: 5}, 12)),
+    ("Flame Blade", "melee", "fire", 3, ({2: 3, 4: 5}, 6)),
+    ("Produce Flame", "ranged", "fire", None, ({1: 1, 4: 1, 5: 2, 11: 3, 17: 4}, 8)),
+    ("Ray of Sickness", "ranged", "poison", None, ({1: 2, 3: 4}, 8)),
+    ("Shocking Grasp", "melee", "lightning", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 8)),
+    ("Starry Wisp", "ranged", "radiant", None, ({1: 1, 5: 2, 11: 3, 17: 4}, 8)),
+])
+def test_the_rulebooks_plain_attack_spells_are_rolled_by_the_game(name, kind, damage, bonus, dice):
+    from core.ai.combat_agent import _spell_attack_prompt
+    from core.ai.srd_reference import load_srd_reference_index
+
+    spell = load_srd_reference_index().reference(name)["entry"]
+    assert "Make a %s spell attack" % kind in spell["description"] or "make a melee spell attack" in spell["description"] \
+        or "make one melee spell attack" in spell["description"]
+    assert ("%dd%d" % (min(dice[0].values()), dice[1])) in spell["description"] and damage.capitalize() in spell["description"]
+    assert ("plus your spellcasting ability modifier" in spell["description"]) == (bonus is not None)
+    assert name not in _spell_attack_prompt()
+    for level, count in dice[0].items():
+        encounter, characters = world()
+        characters["Mira"]["spellcasting"]["spells"] = {"known": [name]}
+        intent = dict(cast(), ability=name)
+        if spell["level"]:
+            intent["slotLevel"] = level
+        else:
+            characters["Mira"]["level"] = level
+        record, entry, hit = phase(encounter, characters, intent, 15, 5)
+        record["phase"] = "damage"
+        assert hit and r.player_weapon_attack_dice(record, entry) == (count, dice[1])
+        assert (entry["type"], entry["damageType"], record["spell"].get("damageBonus")) == (kind, damage, bonus)
+
+
+@pytest.mark.parametrize("face,hurt,held", [(15, 6, ["poisoned"]), (2, 0, [])])
+def test_a_companions_ray_of_sickness_poisons_whom_it_hits(tmp_path, monkeypatch, face, hurt, held):
+    plan = {"action": "cast", "ability": "Ray of Sickness", "effects": [dict(GLOW, applyOn="hit")]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], face=face, rows=HOOK, change=_listed())
+    struck = event["outcome"]["targets"][0]
+    assert told == [None] and struck["hpBefore"] - struck["hpAfter"] == hurt
+    assert [name for op in event["effects"] for name in op["effect"]["conditions"]] == held
+    assert [row["name"] for row in event["resources"]] == ["level1"]
+
+
+@pytest.mark.parametrize("name,held", [("Ray of Sickness", "poisoned"), ("Conjure Fey", "frightened")])
+@pytest.mark.parametrize("immune", [None, "damage", "condition"])
+def test_a_hit_for_nothing_is_still_a_hit(name, held, immune):
+    encounter, characters = world()
+    characters["Mira"]["spellcasting"]["spells"] = {"known": [name]}
+    kind = "poison" if name == "Ray of Sickness" else "psychic"
+    characters["Gorvek"].update({"damage": {"damageImmunities": [kind]}, "condition": {"conditionImmunities": [held]}}.get(immune, {}))
+    intent = dict(cast(), ability=name)
+    del intent["bonusAction"]
+    record, _entry, hit = phase(encounter, characters, intent, 15, 5)
+    record["phase"] = "damage"
+    result = r.resolve_player_spell_attack(encounter, characters, intent, record, "E-R1-turn-A1", r.DeterministicRollSource({}))
+    assert hit and not result["violations"]
+    after, sheets = r.apply_resolution(encounter, characters, result)
+    foe = after["creatures"][1]
+    assert foe["currentHitPoints"] == (27 if immune == "damage" else 22 if name == "Ray of Sickness" else 19)
+    assert [c for effect in foe.get("activeEffects") or [] for c in effect["conditions"]] == ([] if immune == "condition" else [held])
+    # It lasts through the caster's next turn and ends with that round.
+    assert not r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=1)
+    over = r.apply_encounter_effect_ticks(after, r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=2))
+    assert not over["creatures"][1].get("activeEffects")
+
+
+def _rounds(marking, name, level, *casts):
+    """Whole turns in which the hero casts this spell of the list, each time a hit: after each one the slots spent of
+    its level, the foe's effects (conditions, or "held" for concentration) and what the hero concentrates on."""
+    slots = {"level%d" % n: {"current": 3, "max": 3} for n in range(1, 8)}
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level%d" % level: [name]}, "spellSlots": slots})
+    told = []
+    for cast_now in casts:
+        plan = {"ability": name, **cast_now}
+        marking.turn("I cast it.", plan)
+        marking.turn("17")
+        assert marking.turn("") == "turn played" and not any(marking.corrections)
+        foe = json.loads(marking.files[0][1])["creatures"][1]
+        told.append((3 - marking.sheet()["spellcasting"]["spellSlots"]["level%d" % level]["current"],
+                     sorted(c for e in foe["activeEffects"] for c in (e["conditions"] or ["held"])),
+                     (marking.sheet().get("concentration") or {}).get("name")))
+    return told
+
+
+def _slot_of(level):
+    return {"resources": [{"owner": "Mira", "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]}
+
+
+@pytest.mark.parametrize("first,second", [({}, {}), (_slot_of(1), {}), ({}, _slot_of(1)), (_slot_of(1), _slot_of(1))])
+def test_a_second_ray_costs_its_slot_while_the_first_still_poisons(marking, first, second):
+    assert _rounds(marking, "Ray of Sickness", 1, first, second) == [(1, ["poisoned"], None), (2, ["poisoned"], None)]
+
+
+def _concentrates(name):
+    return {"effects": [{"op": "add", "combatantId": "g0", "effect": {"name": name, "description": "It holds.", "concentration": True}}]}
+
+
+def test_the_concentration_that_the_plan_puts_on_the_target_stays_beside_the_recorded_effect(marking):
+    name, both = "Conjure Fey", (["frightened", "held"], "Conjure Fey")
+    opening = {**_slot_of(6), **_concentrates(name)}
+    # The later attack is free; what it leaves takes the place of the older fright, never of the concentration.
+    assert _rounds(marking, name, 6, opening, {}) == [(1, *both), (1, *both)]
+    marking.turn("I wait.", {"action": "dodge", "ability": None, "targetId": None})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [bool(e.get("concentration")) for e in foe["activeEffects"]] == [True]  # the fright ended with its round
+    # The other order, and a plan that puts none there.
+    assert _rounds(marking, name, 6, _slot_of(6), {**_slot_of(6), **_concentrates(name)}) == [(1, ["frightened"], None), (2, *both)]
+    # A second concentration ends the first everywhere.
+    sheet = marking.sheet()["spellcasting"]
+    marking.start(hp=400, spellcasting={**sheet, "spells": {"level6": [name], "level1": ["Hex"]},
+                                        "spellSlots": {"level1": {"current": 1, "max": 1}, "level6": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": name, **opening})
+    marking.turn("17")
+    marking.turn("")
+    marking.turn("I hex him.", {"ability": "Hex", **_slot_of(1), **_concentrates("Hex")})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe["activeEffects"] if e.get("concentration")] == ["Hex"] == [marking.sheet()["concentration"]["name"]]
+
+
+def _one_effect(name, **fields):
+    """The planner's usual form: one effect that holds the condition and the concentration together."""
+    return {"op": "add", "combatantId": "g0", "effect": {
+        "name": name, "description": "Frightened of the fey spirit.", "conditions": ["frightened"], "concentration": True,
+        "modifiers": [{"stat": "speed", "value": -10}], "roundsRemaining": 100, "tickTrigger": "end_of_round",
+        "incapacitates": True}, **fields}
+
+
+def _alone(foe, name):
+    """The one concentration on the foe, which does nothing of itself."""
+    held = [e for e in foe["activeEffects"] if e.get("concentration")]
+    assert not any(e.get("incapacitates") for e in held)
+    return [(e["name"], e["description"], e["conditions"], e["modifiers"]) for e in held] == [(name, name, [], [])]
+
+
+@pytest.mark.parametrize("face", ["17", "2"])
+@pytest.mark.parametrize("op", [
+    _one_effect("Conjure Fey"), _one_effect("Frightened"), _one_effect("Conjure Fey", applyOn="hit"),
+    _one_effect("Conjure Fey", applyOn="always")])
+def test_of_a_condition_with_concentration_only_the_concentration_stays_beside_the_record(marking, op, face):
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level6": ["Conjure Fey"]},
+                                        "spellSlots": {"level6": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": "Conjure Fey", **_slot_of(6), "effects": [op]})
+    marking.turn(face)
+    if face == "17":
+        marking.turn("")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert _alone(foe, "Conjure Fey") and marking.sheet()["concentration"]["name"] == "Conjure Fey"
+    assert [e["conditions"] for e in foe["activeEffects"] if not e.get("concentration")] == ([["frightened"]] if face == "17" else [])
+    for _ in range(2):
+        marking.turn("I wait.", {"action": "dodge", "ability": None, "targetId": None})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert len(foe["activeEffects"]) == 1 and _alone(foe, "Conjure Fey")
+    assert not any(marking.corrections)
+
+
+@pytest.mark.parametrize("apply_on,stays", [({}, True), ({"applyOn": "always"}, True), ({"applyOn": "hit"}, False)])
+def test_the_heros_own_plan_still_decides_where_the_spell_has_no_record_of_an_effect(marking, apply_on, stays):
+    name = "Spiritual Weapon"
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level2": [name]},
+                                        "spellSlots": {"level2": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": name, **_slot_of(2), "effects": [{**_concentrates(name)["effects"][0], **apply_on}]})
+    marking.turn("2")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe.get("activeEffects") or []] == [name] * stays
+    assert bool(marking.sheet().get("concentration")) is stays
+
+
+def test_two_concentration_effects_of_one_cast_are_one_concentration(marking):
+    plan = {**_slot_of(6), "effects": [_one_effect("Frightened"), *_concentrates("Conjure Fey")["effects"]]}
+    assert _rounds(marking, "Conjure Fey", 6, plan, {}) == [(1, ["frightened", "held"], "Conjure Fey")] * 2
+
+
+@pytest.mark.parametrize("face", ["17", "2"])
+@pytest.mark.parametrize("name,level", [("Ray of Frost", 0), ("Ray of Sickness", 1)])
+def test_a_ray_marked_with_concentration_ends_no_spell_that_runs(marking, name, level, face):
+    spells = {"level1": ["Hex"] + [name] * level, "cantrips": [name] * (not level)}
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": spells,
+                                        "spellSlots": {"level1": {"current": 3, "max": 3}}})
+    marking.turn("I hex him.", {"ability": "Hex", **_slot_of(1), **_concentrates("Hex")})
+    marking.turn("I cast the ray.", {"ability": name, "effects": [_one_effect(name)]})
+    marking.turn(face)
+    if face == "17":
+        marking.turn("")
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe["activeEffects"] if e.get("concentration")] == ["Hex"] == [marking.sheet()["concentration"]["name"]]
+    assert len(foe["activeEffects"]) == (2 if face == "17" else 1)
+
+
+def test_another_spells_concentration_beside_the_ray_stays_whole():
+    from core.combat import resolver
+
+    encounter, sheets = world()
+    hexed = {"op": "add", "combatantId": "g", "effect": {"name": "Hex", "description": "Cursed.", "concentration": True,
+                                                          "damageRider": {"die": "1d6", "damageType": "necrotic", "on": "attack_hit", "label": "Hex"}}}
+    # The other spell needs concentration by the rulebook too.
+    wrong = {"op": "add", "combatantId": "g", "effect": {"name": "Fire Bolt", "description": "Singed.", "concentration": True}}
+    intent = {"actorId": "p", "action": "cast", "ability": "Ray of Frost", "targetId": "g", "targets": [], "resources": [],
+              "effects": [json.loads(json.dumps(hexed)), wrong]}
+    for _ in range(2):  # the phase may be opened anew
+        assert resolver.player_spell_attack_entry(encounter, sheets, intent) is not None
+        assert intent["effects"][0] == hexed and [op["effect"]["name"] for op in intent["effects"]] == ["Hex", "Ray of Frost"]
+
+
+def test_every_recorded_effect_of_a_hit_is_told_apart_from_a_spell_that_runs():
+    from core.ai import srd_spell_attacks as records
+    from core.effects.lifecycle import _same_live_name
+
+    for record in records.load_spell_attacks()["attacks"].values():
+        name, leaves = record["name"], bool(record.get("onHit"))
+        assert records.left_by_a_hit({"name": name}) is leaves and not records.left_by_a_hit({"name": name, "concentration": True})
+        left, runs = {"name": name, "authoredBy": "engine"}, {"name": name, "authoredBy": "engine", "concentration": True}
+        assert _same_live_name(left, dict(left)) and _same_live_name(runs, dict(runs))
+        assert _same_live_name(left, runs) is _same_live_name(runs, left) is (not leaves)
+    assert not records.left_by_a_hit(None) and not records.left_by_a_hit({"name": "Salt Lance"})
+
+
+@pytest.mark.parametrize("mark,free", [({}, False), ({"concentration": True}, True)])
+def test_a_companions_later_attack_is_free_by_concentration_and_not_by_what_a_hit_left(tmp_path, monkeypatch, mark, free):
+    left = {**RUNNING, "name": "Conjure Fey", "source": "Orrin Vashti", "sourceCombatantId": "o", **mark}
+    change = _listed(level2=(), level1=("Conjure Fey",), abilities={"wisdom": 16}, more=lambda encounter, sheet: encounter["creatures"][1].update(
+        activeEffects=[left]))
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": "Conjure Fey"}], rows=HOOK, change=change)
+    assert (told == [None]) is free and event["resources"] == []
+
+
+@pytest.mark.parametrize("name", ["Conjure Fey", "Spiritual Weapon", "Flame Blade"])
+def test_a_companions_later_attack_is_free_by_the_concentration_on_the_sheet(tmp_path, monkeypatch, name):
+    """The first target fell: only the caster's own record tells that the spell runs."""
+    record = {"name": name, "group": "E-R1", "targets": ["Somebody else"], "expiration": None}
+    change = _listed(level2=(), level1=(name,), abilities={"wisdom": 16}, concentration=record)
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": name}], rows=HOOK, change=change)
+    assert (told, event["resources"], event["outcome"]["hit"]) == ([None], [], True)
+
+
+@pytest.mark.parametrize("face", [15, 2])
+@pytest.mark.parametrize("apply_on", [{}, {"applyOn": "always"}, {"applyOn": "hit"}])
+@pytest.mark.parametrize("one,called", [(False, None), (True, None), (True, "Frightened")])
+@pytest.mark.parametrize("name,level", [("Spiritual Weapon", 2), ("Arcane Sword", 7), ("Conjure Fey", 6), ("Flame Blade", 2)])
+def test_a_companion_keeps_the_concentration_when_the_opening_attack_misses(
+        tmp_path, monkeypatch, name, level, one, called, apply_on, face):
+    op = _one_effect(called or name) if one else _concentrates(name)["effects"][0]
+
+    def slot(_encounter, sheet):
+        sheet["spellcasting"]["spellSlots"]["level%d" % level] = {"current": 2, "max": 2}
+
+    # What else the plan puts on the target still needs the hit.
+    plan = {"action": "cast", "ability": name, "resources": _paid(level), "effects": [{**op, **apply_on}, GLOW]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, rows=HOOK, change=_listed(
+        level2=(), level1=(name,), abilities={"wisdom": 16}, more=slot))
+    foe = next(row for row in json.loads((tmp_path / "fight.json").read_text())["creatures"] if row["combatantId"] == "g0")
+    hit, recorded = face == 15, name == "Conjure Fey"
+    assert (told, event["outcome"]["hit"]) == ([None], hit)
+    assert [(row["name"], row["after"]) for row in event["resources"]] == [("level%d" % level, 1)]
+    held = [e for e in foe["activeEffects"] if e.get("concentration")]
+    if hit and not recorded:  # as before: the plan's own effect
+        assert [(e["name"], e["conditions"]) for e in held] == [(called or name, ["frightened"] if one else [])]
+    elif one or not hit:
+        assert _alone(foe, name)
+    # Where the spell has a record of what it leaves, that comes with the hit in place of GLOW.
+    assert [e["name"] for e in foe["activeEffects"] if not e.get("concentration")] == ([name if recorded else "Salt Glow"] if hit else [])
+    assert json.loads((tmp_path / "Orrin Vashti.json").read_text())["concentration"]["name"] == (called or name if hit and not recorded else name)
+
+
+def test_a_concentration_on_a_spell_that_does_not_last_still_needs_the_hit(tmp_path, monkeypatch):
+    mark = {**GLOW, "effect": {**GLOW["effect"], "concentration": True}}
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt", "effects": [mark]}], 2, rows=HOOK, change=_listed())
+    assert (event["outcome"]["hit"], event.get("effects") or []) == (False, [])
+
+
+SPLIT = [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "g2", "hpDelta": 0}]
+
+
+@pytest.mark.parametrize("change,lands", [
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}]}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": -5.0}]}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}]}, False),
+    ({"targets": SPLIT}, True),
+    ({"targets": SPLIT, "on": {"combatantId": "g2"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}], "on": {"owner": "Mira"}}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}], "on": {"owner": "Mira"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "p", "hpDelta": 0}], "on": {"owner": "Mira"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}, {"combatantId": "p", "hpDelta": -1}], "on": {"owner": "Mira"}}, True),
+    ({"action": "ability", "ability": "Salt Lance", "targets": [{"combatantId": "g", "hpDelta": -7}]}, True),
+    # Nothing states whether it hit: sent back as before.
+    ({"targets": SPLIT, "on": {"owner": "Mira"}}, None),
+    ({"targets": []}, None),
+    ({"targets": [{"combatantId": "g"}]}, None),
+    ({"targets": [{"combatantId": "g", "hpDelta": 3}]}, None),
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}], "save": {"ability": "dexterity", "dc": 13}}, None),
+])
+def test_an_effect_on_a_hit_reads_the_outcome_that_the_plan_states(change, lands):
+    encounter, characters = world()
+    encounter["creatures"].append(dict(encounter["creatures"][1], combatantId="g2", name="Brakk"))
+    change = dict(change)
+    op = {"op": "add", "applyOn": "hit", **change.pop("on", {"combatantId": "g"}),
+          "effect": {"name": "Salt Sting", "description": "The salt burns.", "roundsRemaining": 1, "tickTrigger": "end_of_round"}}
+    intent = {"actorId": "p", "action": "cast", "ability": "Salt Lance", "resources": [], "effects": [op], **change}
+    result = r.resolve_adjudicated(encounter, characters, intent, r.DeterministicRollSource({"d20": [10, 10]}), "E-R1-turn-A1")
+    assert any("applyOn 'hit' is only for" in text for text in result["violations"]) == (lands is None)
+    assert [row["effect"]["name"] for row in result["event"]["effects"]] == (["Salt Sting"] if lands else [])
+    if lands:
+        from core.combat.events import validate_event
+
+        assert not result["violations"] and not validate_event(result["event"])
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("number,held", [(-7, ["Salt Glow"]), (0, [])])
+def test_a_plan_with_a_number_and_an_effect_on_a_hit_is_not_sent_back(tmp_path, monkeypatch, kind, number, held):
+    target = "g0" if kind == "npc" else "p"
+    glow = dict(GLOW, applyOn="hit")
+    if kind == "enemy":
+        glow = {**{key: value for key, value in glow.items() if key != "combatantId"}, "owner": "Mira"}
+    plan = {"action": "cast", "ability": "Ice Knife", "effects": [glow], "targets": [{"combatantId": target, "hpDelta": number}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], kind=kind, rows=HOOK, change=_listed())
+    assert told == [None] and [op["effect"]["name"] for op in event["effects"]] == held
+
+
+@pytest.mark.parametrize("face,stated,held", [(15, -6, 1), (15, 0, 1), (2, -6, 0), (2, 0, 0)])
+def test_the_dice_of_a_weapon_come_before_the_number_that_the_plan_states(face, stated, held):
+    encounter, characters = world()
+    characters["Mira"]["attacksAndSpellcasting"] = [{"name": "Billhook", "type": "melee", "damageDice": "1d10", "damageBonus": 3,
+                                                     "attackBonus": 5, "damageType": "slashing"}]
+    op = {"op": "add", "applyOn": "hit", "combatantId": "g",
+          "effect": {"name": "Snagged", "description": "The hook holds.", "roundsRemaining": 1, "tickTrigger": "end_of_round"}}
+    intent = {"mode": "adjudicated", "action": "attack", "actorId": "p", "targetId": "g", "ability": "Billhook", "effects": [op],
+              "abilityRow": {"family": "attacksAndSpellcasting", "index": 0, "combatantId": "p"},
+              "targets": [{"combatantId": "g", "hpDelta": stated}],
+              "answeredRolls": [{"purpose": "attack", "terms": [[1, 20]], "faces": [[face]]}]}
+    result = r.resolve_adjudicated(encounter, characters, intent, r.DeterministicRollSource({"d10": [3]}), "E-R1-turn-A1")
+    assert not result["violations"] and result["event"]["outcome"]["hit"] is bool(held)
+    assert len(result["event"]["effects"]) == held
