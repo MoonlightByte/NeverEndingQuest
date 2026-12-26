@@ -127,7 +127,7 @@ def test_a_plain_check_that_turns_out_to_have_a_hazard_is_one_roll(check_world):
 
 
 def test_invalid_dice_and_interruption_preserve_pending(check_world, monkeypatch):
-    entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "netMode": "advantage"}
+    entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "mode": "advantage", "netMode": "advantage", "sources": []}
     checks_state.add_pending(entry)
     resolve = Mock()
     monkeypatch.setattr(checks_runtime.checks, "resolve", resolve)

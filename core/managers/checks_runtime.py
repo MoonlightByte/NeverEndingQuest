@@ -193,10 +193,8 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     entry = {"characterName": resolved, "stat": stat, "dc": dc, "mode": mode, "netMode": net.mode,
-             "sources": net.sources, "faces": checks.faces_needed(net.mode), "reason": reason}
-    if net.dice:
-        # #889: an added die (Guidance, Bless) is the game's to roll.
-        entry["dice"] = [{"name": d["name"], "count": d["count"], "sides": d["sides"]} for d in net.dice]
+             "sources": net.sources, "faces": checks.faces_needed(net.mode), "reason": reason, **asked_from()}
+    entry.update(_added(net))
     if not checks_state.add_pending(entry, current_place()):
         # #1118 item 4: a check persists across turns; asking for it again stages nothing new.
         line = f"{resolved} {checks.label(stat)}: not resolved (already waiting for the player's roll; not staged again)"
@@ -205,6 +203,88 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         return {"resolved": line}
     info(f"CHECK: pending for {resolved}: {checks.label(stat)} ({net.mode}, {entry['faces']} dice)", category="character_updates")
     return {"pending": entry}
+
+
+# {"tick", "place"} at the last end of effects, which stands before every turn: what was over by then is over.
+_TURN_FROM: Optional[Dict[str, Any]] = None
+
+
+def asked_from() -> Dict[str, Any]:
+    """The waiting check's own note of the turn that asks for it ({} when the party has rested in it)."""
+    return {"askedFrom": dict(_TURN_FROM)} if _TURN_FROM is not None else {}
+
+
+def lasting_for_rolls(sheets: Dict[str, Any], now: int, *, rest: bool = False) -> Dict[str, Any]:
+    """``sheets`` as the engine should end their effects at ``now``. The time that passes in the reply that asks for a
+    roll ends no effect that counts on it before the player has rolled: that one gets a deadline just after ``now``.
+    It holds while the roll waits, the party stays and the clock does not move on; a rest ends it at once."""
+    global _TURN_FROM
+    waiting, place = checks_state.pending_checks(), current_place()
+    _TURN_FROM = {"tick": now, "place": list(place)} if place and not rest else None
+    if rest:
+        checks_state.renew_pending([(entry, {key: value for key, value in entry.items() if key != "askedFrom"})
+                                    for entry in waiting if "askedFrom" in entry])
+        return sheets
+    stamped = [(entry, dict(entry, waitsAt=now)) for entry in waiting if "askedFrom" in entry and "waitsAt" not in entry]
+    if stamped:
+        checks_state.renew_pending(stamped)
+        waiting = checks_state.pending_checks()
+    held: Dict[str, Any] = {}
+    for entry in waiting:
+        asked, name = entry.get("askedFrom"), entry.get("characterName")
+        if (isinstance(asked, dict) and place and asked.get("place") == list(place) and entry.get("waitsAt") == now
+                and name in sheets):
+            for effect in _counting_on(sheets[name], entry, asked["tick"], now):
+                held.setdefault(name, []).append(effect)
+    out = dict(sheets)
+    for name, effects in held.items():
+        out[name] = dict(sheets[name], temporaryEffects=[
+            dict(effect, expiresTick=now + 1) if effect in effects else effect
+            for effect in sheets[name]["temporaryEffects"]])
+    return out
+
+
+def _counting_on(sheet: Dict[str, Any], entry: Dict[str, Any], since: int, now: int) -> List[Dict[str, Any]]:
+    """The effects that are over between ``since`` and ``now`` and without which the engine scores the waiting check
+    otherwise."""
+    from core.nql import effects as nql_effects
+
+    def scored(without=None):
+        net = checks.net_mode(dict(sheet, temporaryEffects=[
+            effect for effect in sheet["temporaryEffects"] if effect is not without]), entry["stat"], entry.get("mode"))
+        return not net.reason and (net.mode, net.sources, net.modifier,
+                                   [(die["name"], die["count"], die["sides"]) for die in net.dice])
+
+    due = [effect for effect in nql_effects.timed_effects(sheet) if since < effect["expiresTick"] <= now]
+    whole = scored() if due else None
+    return [effect for effect in due if whole and scored(effect) != whole]
+
+
+def renewed_card(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The waiting check with its dice as the sheet has them now, kept so: what the card shows is what is scored. A
+    condition or a spell may have begun or ended since the check was asked for."""
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        _resolved, _role, _path, sheet = _resolve_character(entry["characterName"])
+        net = checks.net_mode(sheet, entry["stat"], entry.get("mode"))
+        if net.reason or net.mode == "fail":
+            return entry
+        now = {**{key: value for key, value in entry.items() if key != "dice"}, "netMode": net.mode,
+               "sources": net.sources, "faces": checks.faces_needed(net.mode), **_added(net)}
+        return now if now != entry and checks_state.renew_pending([(entry, now)]) else entry
+    except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
+        raise
+    except Exception as exc:  # the card as it was asked for
+        warning(f"CHECK: card not renewed ({type(exc).__name__}: {exc})", category="character_updates")
+        return entry
+
+
+def _added(net: checks.RollMode) -> Dict[str, Any]:
+    """#889: an added die (Guidance, Bless) is the game's to roll."""
+    return {"dice": [{key: die[key] for key in ("name", "count", "sides")} for die in net.dice]} if net.dice else {}
 
 
 def fitting_faces(text: Any, count: int, sides: int) -> Any:
@@ -288,7 +368,7 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     from core.managers.status_manager import status_ready
     from web.shared_state import has_player_output_sink
 
-    pending = checks_state.pending_checks()
+    pending = [renewed_card(entry) for entry in checks_state.pending_checks()[:1]]
     rest = None if pending else checks_state.pending_rest()
     roll_prompt.mark_free_read(True)
     try:

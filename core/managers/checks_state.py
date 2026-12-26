@@ -84,11 +84,39 @@ def add_pending(entry: Dict[str, Any], place: Any = None) -> bool:
         return False
     for replaced in state["pending"][at:at + 1]:
         kept = state.get("damageChecks", {}).get(replaced.get("damageCheckId"))
+        entry = _asked_since(replaced, entry)
         if kept:
             entry = kept["entry"] = {**entry, "damageCheckId": replaced["damageCheckId"]}
     state["pending"][at:at + 1] = [entry]
     write_checks_state(state)
     return True
+
+
+# When a check was asked for (optional keys): "askedFrom" is the {tick, place} of the turn that asks, "waitsAt" the
+# clock when that turn was over. checks_runtime.lasting_for_rolls reads them.
+_ASKED = ("askedFrom", "waitsAt")
+
+
+def _asked_since(replaced: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
+    """``entry`` asked for since ``replaced`` was: it is the same attempt."""
+    return {**{key: value for key, value in entry.items() if key not in _ASKED},
+            **{key: replaced[key] for key in _ASKED if key in replaced}}
+
+
+@_locked
+def renew_pending(changed: List[Any]) -> bool:
+    """[(a waiting check, the same with other fields)]: written where it still waits, its hazard's record too."""
+    state, found = load_checks_state(), False
+    for before, after in changed:
+        if before not in state["pending"]:
+            continue
+        state["pending"][state["pending"].index(before)], found = after, True
+        kept = state.get("damageChecks", {}).get(before.get("damageCheckId"))
+        if kept and kept["entry"] == before:
+            kept["entry"] = after
+    if found:
+        write_checks_state(state)
+    return found
 
 
 def _left_behind(state: Dict[str, Any], entry: Dict[str, Any], place: Any) -> List[Dict[str, Any]]:
@@ -288,6 +316,7 @@ def arm_damage(check_id, record):
                 write_checks_state(state)
             return False
         for replaced in state["pending"][at:at + 1]:  # as in add_pending; its own draw is not made any more
+            record["entry"] = _asked_since(replaced, record["entry"])
             kept = state.get("damageChecks", {}).get(replaced.get("damageCheckId"))
             if kept:
                 _close_damage(kept, "replaced")
