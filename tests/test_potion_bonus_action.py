@@ -4045,7 +4045,7 @@ def test_a_companions_card_says_which_spells_are_ready():
         assert not any("Spells ready" in row for row in _combat_capabilities({"name": "Finn", "spellcasting": casting}))
 
 
-def _own_row_turn(tmp_path, monkeypatch, plans, face=15, kind="npc", rows=None, slots=2, twins=False):
+def _own_row_turn(tmp_path, monkeypatch, plans, face=15, kind="npc", rows=None, slots=2, twins=False, change=None, crash=None):
     """One whole turn of Orrin Vashti of the Salt Orchard, an invented caster:
     what was told back to the planner, the committed event, the slots left."""
     from core.combat import resolver
@@ -4077,6 +4077,8 @@ def _own_row_turn(tmp_path, monkeypatch, plans, face=15, kind="npc", rows=None, 
                      "spellSlots": {"level1": {"current": slots, "max": 2}, "level2": {"current": slots, "max": 2}}
                      if slots is not None else {}})
     files, held = {}, {"Mira": dict(sheets["Mira"], hitPoints=8)}
+    if change:
+        change(encounter, sheet)
     if kind == "npc":
         held["Orrin Vashti"] = sheet
     for name, content in held.items():
@@ -4096,8 +4098,20 @@ def _own_row_turn(tmp_path, monkeypatch, plans, face=15, kind="npc", rows=None, 
         facts.append(json.dumps(args[1]))
         return {"narration": "Told.", "coveredEventIds": [event["eventId"] for event in args[1]]}
 
+    window = ["o", "o2"] if twins else ["o"]
+    if crash:  # the game dies there once, and starts again from what is on the disk
+        with pytest.raises(KeyboardInterrupt):
+            with monkeypatch.context() as broken:
+                def dies(*_args, **_kwargs):
+                    raise KeyboardInterrupt
+
+                broken.setattr(co, crash, dies)
+                co.execute_agentic_turn(str(fight), window, files, {**held, "Gorvek": {"name": "Gorvek"}}, "",
+                                        intent_provider=scripted, narrator=narrator)
+        held = {name: json.loads(open(path).read()) for name, path in files.items()}
+        plans = [{"action": "defend"}]
     done = co.execute_agentic_turn(
-        str(fight), ["o", "o2"] if twins else ["o"], files, {**held, "Orrin Vashti": sheet, "Gorvek": {"name": "Gorvek"}}, "",
+        str(fight), window, files, {**held, "Orrin Vashti": held.get("Orrin Vashti", sheet), "Gorvek": {"name": "Gorvek"}}, "",
         intent_provider=scripted, narrator=narrator)["events"]
     event = next(event for event in done if event["actorId"] == "o")
     return told, event, facts[-1]
@@ -4193,7 +4207,10 @@ def test_a_recorded_spell_leaves_its_effect_only_on_a_hit(tmp_path, monkeypatch)
     [{"name": "Brine Hook", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageType": "piercing"}],
 ])
 def test_two_rows_or_none_of_that_name_send_the_cast_back_once(tmp_path, monkeypatch, rows):
-    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [FIRE_BOLT], rows=rows)
+    def no_bonus(_encounter, sheet):
+        sheet["spellcasting"].pop("spellAttackBonus")
+
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [FIRE_BOLT], rows=rows, change=no_bonus)
     assert len(told) == 2 and "states no outcome" in told[1]
     assert event["intent"]["action"] == "defend"
 
@@ -4223,3 +4240,213 @@ def test_two_foes_of_one_name_pay_only_for_themselves(tmp_path, monkeypatch):
     _told, event, _facts = _own_row_turn(
         tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], kind="enemy", twins=True)
     assert (event["outcome"]["hit"], len(event["resources"])) == (True, 1)
+
+
+HOOK = [{"name": "Brine Hook", "type": "melee", "attackBonus": 4, "damageDice": "1d6", "damageType": "piercing"}]
+GLOW = {"op": "add", "combatantId": "g0", "effect": {
+    "name": "Salt Glow", "description": "The next strike against it is easier.", "roundsRemaining": 1,
+    "tickTrigger": "end_of_round"}}
+
+
+def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness"), level2=("Spiritual Weapon",), more=None, **sheet_fields):
+    """The spells stand in Orrin's spell list only: no row of the attack list."""
+    def change(encounter, sheet):
+        sheet["spellcasting"].update(spells={"cantrips": list(cantrips), "level1": list(level1), "level2": list(level2)},
+                                     preparedSpells=[])
+        sheet.update(sheet_fields)
+        if more:
+            more(encounter, sheet)
+    return change
+
+
+def _paid(level, owner="Orrin Vashti"):
+    return [{"owner": owner, "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]
+
+
+@pytest.mark.parametrize("face,hit", [(15, True), (2, False), (20, True)])
+@pytest.mark.parametrize("plan", [
+    {},
+    {"mode": "known"},
+    {"action": "attack"},
+    {"targets": [{"combatantId": "g0"}]},
+    {"effects": [GLOW]},
+    {"effects": [dict(GLOW, applyOn="hit")]},
+    {"effects": [dict(GLOW, applyOn="always")]},
+])
+def test_a_companions_listed_attack_spell_is_scored_at_the_first_plan(tmp_path, monkeypatch, plan, face, hit):
+    plan = {"action": "cast", "ability": "Guiding Bolt", "description": "It never strikes.", **plan}
+    told, event, facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, rows=HOOK, change=_listed())
+    done = event["outcome"]
+    assert told == [None] and "It never strikes" not in facts
+    assert (done["hit"], done["damage"], done["totalAttack"]) == (hit, {15: 12, 2: 0, 20: 24}[face], face + 5)
+    assert [(row["name"], row["before"], row["after"]) for row in event["resources"]] == [("level1", 2, 1)]
+    # What the spell leaves on whom it strikes comes with the hit only.
+    assert len(event.get("effects") or []) == (1 if hit and "effects" in plan else 0)
+    fact = json.loads(facts)[0]
+    assert '"hit": %s' % str(hit).lower() in json.dumps(fact)
+
+
+def test_the_companions_own_numbers_count(tmp_path, monkeypatch):
+    def better(_encounter, sheet):
+        sheet["spellcasting"]["spellAttackBonus"] = 8
+        sheet["level"] = 5
+
+    _told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [FIRE_BOLT], 7, rows=HOOK, change=_listed(more=better))
+    assert (event["outcome"]["totalAttack"], event["outcome"]["damage"], event["resources"]) == (15, 6, [])
+
+
+def test_a_higher_slot_rolls_more_dice_and_is_paid_once(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt", "resources": _paid(2)}], rows=HOOK, change=_listed())
+    assert (told, event["outcome"]["damage"]) == ([None], 15)
+    assert [(row["name"], row["after"]) for row in event["resources"]] == [("level2", 1)]
+
+
+def test_a_listed_spell_without_a_slot_is_never_rolled(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], rows=HOOK, slots=0, change=_listed())
+    assert len(told) == 2 and "overspend rejected" in told[1]
+    assert (event["intent"]["action"], event["resources"]) == ("defend", [])
+
+
+@pytest.mark.parametrize("ability,level,answer", [
+    ("Ray of Sickness", 1, -7),   # no record yet
+    ("Ray of Sickness", 1, 0),
+    ("Eldritch Blast", 5, -9),    # two beams from level 5
+    ("Guiding Bolt", 1, -11),     # the planner rolled it itself
+    ("Guiding Bolt", 1, 0),       # and missed
+])
+def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatch, ability, level, answer):
+    change = _listed(cantrips=("Eldritch Blast",), level=level)
+    plan = {"action": "cast", "ability": ability, "targets": [{"combatantId": "g0", "hpDelta": answer}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=change)
+    assert told == [None] and event["intent"]["action"] == "cast" and "scoredBy" not in event["outcome"]
+    assert event["outcome"]["targets"][0]["hpBefore"] - event["outcome"]["targets"][0]["hpAfter"] == min(
+        -answer, event["outcome"]["targets"][0]["hpBefore"])
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("ability,level", [("Ray of Sickness", 1), ("Eldritch Blast", 5)])
+@pytest.mark.parametrize("apply_on", [None, "always", "hit"])
+def test_no_attack_spell_passes_without_a_result(tmp_path, monkeypatch, kind, ability, level, apply_on):
+    target = "g0" if kind == "npc" else "p"
+    glow = {**GLOW, **({"applyOn": apply_on} if apply_on else {})}
+    if kind == "enemy":
+        glow = {**{key: value for key, value in glow.items() if key != "combatantId"}, "owner": "Mira"}
+    change = _listed(cantrips=("Eldritch Blast",), level=level)
+    empty = {"action": "cast", "ability": ability, "effects": [glow]}
+    ruled = {"action": "cast", "ability": ability, "targets": [{"combatantId": target, "hpDelta": -2}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [empty, ruled], kind=kind, rows=HOOK, change=change)
+    assert len(told) == 2 and "states no outcome" in told[1]
+    struck = event["outcome"]["targets"][0]
+    assert struck["hpBefore"] - struck["hpAfter"] == 2
+
+
+def test_an_attack_spell_at_a_thing_in_the_room_still_goes_through(tmp_path, monkeypatch):
+    plan = {"action": "cast", "ability": "Fire Bolt", "targetId": None, "description": "The rope burns through."}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=_listed())
+    assert (told, event["intent"]["action"], event["outcome"]["targets"]) == ([None], "cast", [])
+
+
+def test_a_spell_at_a_friend_is_never_scored_by_code(tmp_path, monkeypatch):
+    plan = {"action": "cast", "ability": "Fire Bolt", "targetId": "p"}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=_listed())
+    assert len(told) == 2 and "states no outcome" in told[1]
+    assert "spellAttack" not in event["outcome"]
+
+
+def _orrins_table(**change):
+    """Orrin, an opponent, a second one, and somebody who only looks on."""
+    encounter, sheets = world()
+    _hero, foe = encounter["creatures"]
+    orrin = {"combatantId": "o", "name": "Orrin Vashti", "type": "npc", "faction": "party", "status": "alive",
+             "currentHitPoints": 9, "maxHitPoints": 9}
+    encounter["creatures"] += [dict(foe, combatantId="g1", name="Second"), dict(foe, combatantId="b0", name="Salt Picker"), orrin]
+    encounter["sceneFacts"] = {"contractVersion": "typed-agentic-v1", "participants": [
+        {"combatantId": creature["combatantId"], "initiativeEligible": creature["combatantId"] != "b0"}
+        for creature in encounter["creatures"]]}
+    sheet = dict(sheets["Mira"], name="Orrin Vashti", level=1, attacksAndSpellcasting=[], spellcasting={
+        "ability": "wisdom", "spellAttackBonus": 5, "spells": {"cantrips": ["Fire Bolt"]}, "spellSlots": {}}, **change)
+    return encounter, dict(sheets, **{"Orrin Vashti": sheet}), foe["combatantId"]
+
+
+def test_a_spell_at_a_bystander_or_the_fallen_is_never_scored_by_code():
+    from core.combat.listed_casts import own_spell_attack
+
+    encounter, sheets, foe = _orrins_table()
+    plan = {"actorId": "o", "mode": "adjudicated", "action": "cast", "ability": "Fire Bolt"}
+    assert own_spell_attack(encounter, sheets, dict(plan, targetId=foe))[1]["attackBonus"] == 5
+    assert own_spell_attack(encounter, sheets, dict(plan, targetId="b0")) is None
+    for row in encounter["creatures"]:
+        row.update({"currentHitPoints": 0, "status": "dead"} if row["combatantId"] == foe else {})
+    assert own_spell_attack(encounter, sheets, dict(plan, targetId=foe)) is None
+
+
+@pytest.mark.parametrize("left,played", [(["g1"], "retarget"), (["g1", "b1"], "defend"), ([], "defend")])
+def test_when_another_struck_the_target_down_first_the_spell_is_not_wasted(left, played):
+    from core.combat.pipeline import _recover_stale_known_target
+
+    encounter, sheets, foe = _orrins_table()
+    before = json.loads(json.dumps(encounter))
+    if "b1" in left:
+        extra = dict(encounter["creatures"][1], combatantId="b1", name="Third")
+        for fight in (encounter, before):
+            fight["creatures"].append(dict(extra))
+            fight["sceneFacts"]["participants"].append({"combatantId": "b1", "initiativeEligible": True})
+    for row in encounter["creatures"]:
+        if row["combatantId"] == foe or (row["combatantId"] == "g1" and "g1" not in left):
+            row.update(currentHitPoints=0, status="dead")
+    plan = {"actorId": "o", "mode": "adjudicated", "action": "cast", "ability": "Fire Bolt", "targetId": foe,
+            "targets": [], "effects": [dict(GLOW, combatantId=foe, applyOn="hit")]}
+    actor = next(row for row in encounter["creatures"] if row["combatantId"] == "o")
+    intent, note = _recover_stale_known_target(before, encounter, sheets, actor, plan)
+    assert note["action"] == played
+    if played == "retarget":
+        assert (intent["action"], intent["targetId"], intent["effects"][0]["combatantId"]) == ("cast", "g1", "g1")
+    else:
+        assert intent["action"] == "defend" and "effects" not in intent
+
+
+def test_blessed_and_against_a_marked_foe_each_die_is_taken_once():
+    from core.combat.listed_casts import own_spell_attack
+    from core.combat.resolver import resolve_own_spell_attack
+
+    class Dice:
+        def __init__(self):
+            self.taken = []
+
+        def take(self, die):
+            self.taken.append(die)
+            return 20 if die == "d20" else 2
+
+    bless = {"authoredBy": "engine", "effectId": "bless", "name": "Bless", "modifiers": [{"stat": "attackRolls", "die": "1d4"}]}
+    encounter, sheets, foe = _orrins_table(temporaryEffects=[bless])
+    marked = next(row for row in encounter["creatures"] if row["combatantId"] == foe)
+    marked["activeEffects"] = [{"authoredBy": "engine", "effectId": "mark", "name": "Hunter's Mark", "sourceCombatantId": "o", "modifiers": [],
+                                "damageRider": {"label": "Hunter's Mark", "die": "1d6", "damageType": "force"}}]
+    plan = {"actorId": "o", "mode": "adjudicated", "action": "cast", "ability": "Fire Bolt", "targetId": foe}
+    dice = Dice()
+    event = resolve_own_spell_attack(encounter, sheets, *own_spell_attack(encounter, sheets, plan), "E1", dice)["event"]
+    assert dice.taken == ["d4", "d20", "d10", "d10", "d6", "d6"]
+    assert event["outcome"]["totalAttack"] == 27
+
+
+@pytest.mark.parametrize("crash", ["stage_events", "apply_staged_turn"])
+def test_a_restart_neither_rolls_nor_pays_the_spell_twice(tmp_path, monkeypatch, crash):
+    plan = {"action": "cast", "ability": "Guiding Bolt"}
+    if crash == "stage_events":
+        plan["resources"] = _paid(1)
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=_listed(), crash=crash)
+    left = json.loads((tmp_path / "Orrin Vashti.json").read_text())["spellcasting"]["spellSlots"]["level1"]["current"]
+    if crash == "stage_events":  # nothing was kept, so the turn is planned again
+        assert (len(told), event["intent"]["action"], left) == (2, "defend", 2)
+    else:
+        assert (len(told), event["outcome"]["damage"], left) == (1, 12, 1)
+
+
+def test_an_unlisted_attack_spell_is_never_scored(tmp_path, monkeypatch):
+    told, event, _facts = _own_row_turn(
+        tmp_path, monkeypatch, [{"action": "cast", "ability": "Guiding Bolt"}], rows=HOOK, change=_listed(level1=()))
+    assert len(told) == 2 and "does not have the spell" in told[1]
+    assert event["intent"]["action"] == "defend"

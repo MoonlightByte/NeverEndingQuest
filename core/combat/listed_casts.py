@@ -16,6 +16,8 @@ And what a companion or a foe attacks with is scored by code: a cast or an
 attack that states no outcome, aims at one opponent and names exactly one row
 of the actor's own attack list becomes that row's attack, as the planner may
 declare it itself; a spell only when the rulebook gives it an attack roll. A levelled spell among those rows costs its slot there too.
+A spell attack with a typed record that has no such row, but stands in the
+caster's spell list, is scored as the player's is, from that list.
 
 It speaks only where the sheet is sure. A name the rulebook does not know, a
 cast that an item, its charges or a feature pays for, a row of a stat block, a
@@ -26,6 +28,7 @@ runs are left as they are.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 PAID_WITHOUT_A_SLOT = ("featureUse", "item", "charges")
@@ -262,6 +265,53 @@ def score_own_row(encounter: Dict[str, Any], characters: Dict[str, Any], intent:
     # The dice decide now: the plan's own words may tell another end.
     for field in ("description", "targets", "effects", "save", "spellName", "slotLevel"):
         intent.pop(field, None)
+    return True
+
+
+def own_spell_attack(encounter: Dict[str, Any], characters: Dict[str, Any],
+                     intent: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """(the cast as code scores it, its spell entry) when a companion casts a
+    recorded spell attack from their own spell list at one opponent and the
+    plan states no outcome; None otherwise. The entry is the player's own
+    (player_spell_attack_entry). ``intent`` is not changed."""
+    from core.combat.resolver import _living_opponent_ids, player_spell_attack_entry
+    from core.managers.combat_state import combatant_by_id, resolve_creature_controller
+
+    actor = combatant_by_id(encounter, intent.get("actorId"))
+    targets = intent.get("targets") or []
+    if (actor is None or intent.get("action") not in ("cast", "attack")
+            or (intent["action"] == "attack" and intent.get("abilityRow") is not None)
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"
+            or intent.get("save") or intent.get("requiresPlayerInput")
+            or not isinstance(targets, list) or len(targets) > 1
+            # A stated number is the planner's own ruling, a miss (0) too.
+            or any(not isinstance(row, dict) or "hpDelta" in row for row in targets)):
+        return None
+    plan = deepcopy(intent)
+    plan.update(mode="adjudicated", action="cast", ability=intent.get("ability") or intent.get("spellName"))
+    spell = player_spell_attack_entry(encounter, characters, plan)
+    if spell is None or spell["targetId"] not in _living_opponent_ids(encounter, actor):
+        return None
+    target = combatant_by_id(encounter, spell["targetId"])
+    # The dice decide now: the plan's own words may tell another end, and what
+    # the spell leaves on whom it strikes needs the hit.
+    for field in ("description", "abilityRow", "attackMode", "attackModeReason"):
+        plan.pop(field, None)
+    plan.update(targetId=spell["targetId"], targets=[])
+    for op in plan.get("effects") or []:
+        if op.get("op", "add") == "add" and (op.get("combatantId") == target["combatantId"]
+                                             or op.get("owner") == target.get("name")):
+            op["applyOn"] = "hit"
+    return plan, spell
+
+
+def score_own_spell(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any]) -> bool:
+    """Write own_spell_attack's cast on ``intent`` itself, before it is paid."""
+    found = own_spell_attack(encounter, characters, intent)
+    if found is None:
+        return False
+    intent.clear()
+    intent.update(found[0])
     return True
 
 

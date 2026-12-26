@@ -1986,12 +1986,13 @@ def _validate_bonus_actions(batch, encounter, characters):
 
 def _score_own_rows(batch, encounter, characters):
     """What a companion or a foe attacks with, by spell or by weapon, is
-    scored by code when the plan states no outcome (score_own_row)."""
-    from core.combat.listed_casts import score_own_row
+    scored by code when the plan states no outcome: a row of the attack list
+    (score_own_row), else a companion's listed spell (score_own_spell)."""
+    from core.combat.listed_casts import score_own_row, score_own_spell
 
     for intent in (batch or {}).get("intents", []) or []:
-        if isinstance(intent, dict):
-            score_own_row(encounter, characters, intent)
+        if isinstance(intent, dict) and not score_own_row(encounter, characters, intent):
+            score_own_spell(encounter, characters, intent)
 
 
 def _settle_casts(batch, encounter, characters, pending):
