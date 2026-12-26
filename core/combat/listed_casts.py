@@ -163,10 +163,16 @@ def _shows_it_runs(effect: Any, key: str, index) -> bool:
     return isinstance(effect, dict) and index.resolve_key(effect.get("name")) == key and not left_by_a_hit(effect)
 
 
+def _concentration(sheet: Dict[str, Any]) -> Dict[str, Any]:
+    """The sheet's own concentration record, which does not say itself that it is one, as an effect."""
+    record = sheet.get("concentration")
+    return {**record, "concentration": True} if isinstance(record, dict) else {}
+
+
 def _runs(encounter: Dict[str, Any], characters: Dict[str, Any], key: str, index) -> bool:
     """True while an effect of the spell stands on anybody in the fight."""
     held = [effect for sheet in (characters or {}).values() if isinstance(sheet, dict)
-            for effect in [*(sheet.get("temporaryEffects") or []), sheet.get("concentration")]]
+            for effect in [*(sheet.get("temporaryEffects") or []), _concentration(sheet)]]
     held += [effect for creature in encounter.get("creatures") or [] if isinstance(creature, dict)
              for effect in creature.get("activeEffects") or []]
     return any(_shows_it_runs(effect, key, index) for effect in held)
@@ -186,7 +192,7 @@ def _own_spell_runs(encounter: Dict[str, Any], characters: Dict[str, Any], actor
     held += [effect for row in encounter.get("creatures") or [] if isinstance(row, dict) for effect in row.get("activeEffects") or []]
     own = [effect for effect in held if isinstance(effect, dict) and (
         effect.get("sourceCombatantId") == actor["combatantId"] or effect.get("source") == actor.get("name"))]
-    return any(_shows_it_runs(effect, key, index) for effect in [*own, characters[actor.get("name")].get("concentration")])
+    return any(_shows_it_runs(effect, key, index) for effect in [*own, _concentration(characters[actor.get("name")])])
 
 
 def _is_paid_for(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],

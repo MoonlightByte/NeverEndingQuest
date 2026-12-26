@@ -4681,6 +4681,15 @@ def test_a_companions_later_attack_is_free_by_concentration_and_not_by_what_a_hi
     assert (told == [None]) is free and event["resources"] == []
 
 
+@pytest.mark.parametrize("name", ["Conjure Fey", "Spiritual Weapon", "Flame Blade"])
+def test_a_companions_later_attack_is_free_by_the_concentration_on_the_sheet(tmp_path, monkeypatch, name):
+    """The first target fell: only the caster's own record tells that the spell runs."""
+    record = {"name": name, "group": "E-R1", "targets": ["Somebody else"], "expiration": None}
+    change = _listed(level2=(), level1=(name,), abilities={"wisdom": 16}, concentration=record)
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": name}], rows=HOOK, change=change)
+    assert (told, event["resources"], event["outcome"]["hit"]) == ([None], [], True)
+
+
 SPLIT = [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "g2", "hpDelta": 0}]
 
 
