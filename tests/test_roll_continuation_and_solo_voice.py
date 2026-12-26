@@ -55,6 +55,77 @@ def test_review_names_remaining_check_without_rescoring(check_world, monkeypatch
     assert "pending short rest" in checks_runtime.validation_context()
 
 
+def _ask(mode=None, stat="check:strength", dc=13, **more):
+    faces = {None: 1}.get(mode, 2)
+    return dict(characterName="Mira", stat=stat, dc=dc, mode=mode, netMode=mode or "normal", faces=faces,
+                reason="lifting the beam", **more)
+
+
+def test_a_friend_called_while_the_roll_waits_changes_that_roll(check_world, monkeypatch):
+    """One attempt, one roll (#2577): the same check with another mode takes the waiting one's place in the queue."""
+    helped, other = _ask("advantage"), _ask(stat="skill:arcana")
+    assert checks_state.add_pending(_ask()) and checks_state.add_pending(other)
+    assert checks_state.add_pending(helped)
+    assert checks_state.pending_checks() == [helped, other]
+    before = Path(checks_state.CHECKS_STATE_PATH).read_bytes()
+    assert not checks_state.add_pending(_ask("advantage"))  # a turn that is played again changes nothing
+    assert Path(checks_state.CHECKS_STATE_PATH).read_bytes() == before
+    # The player now gives two dice, and the engine scores the helped roll.
+    resolve = Mock(return_value=checks_runtime.checks.CheckResult(True, "check:strength", "Mira", faces=[4, 15]))
+    monkeypatch.setattr(checks_runtime.checks, "resolve", resolve)
+    monkeypatch.setattr(checks_runtime.checks, "describe", lambda result: "scored")
+    assert checks_runtime.settle_pending_rolls("4", [])["unfitting"] == [4]
+    assert checks_runtime.settle_pending_rolls("4 15", [])["settled"]
+    assert (resolve.call_args.kwargs["mode"], resolve.call_args.kwargs["faces"]) == ("advantage", [4, 15])
+    assert checks_state.pending_checks() == [other]
+    # Ice under the feet instead: that roll changes again. Another stat or DC is another check.
+    for entry in (helped, _ask("disadvantage"), _ask("advantage", dc=15), _ask("advantage", stat="skill:athletics")):
+        assert checks_state.add_pending(entry)
+    assert checks_state.pending_checks()[1:] == [
+        _ask("disadvantage"), _ask("advantage", dc=15), _ask("advantage", stat="skill:athletics")]
+
+
+@pytest.mark.parametrize("mode", ["advantage", "disadvantage"])
+def test_a_repeat_that_names_no_mode_leaves_the_waiting_roll(check_world, mode):
+    """The storyteller forgot a word; that takes no earned advantage away (#2577)."""
+    assert checks_state.add_pending(_ask(mode))
+    before = Path(checks_state.CHECKS_STATE_PATH).read_bytes()
+    assert not checks_state.add_pending(_ask())
+    assert not checks_state.arm_damage("d1", _armed(_ask(damageCheckId="d1"), "spikes"))
+    assert Path(checks_state.CHECKS_STATE_PATH).read_bytes() == before
+
+
+def _armed(entry, hazard):
+    return dict(stage="armed", waits=True, entry=entry, hazardId=hazard)
+
+
+def test_a_changed_mode_keeps_what_a_failure_costs(check_world):
+    waiting = _ask(damageCheckId="d1")
+    assert checks_state.arm_damage("d1", _armed(waiting, "spikes"))
+    # Said again without the hazard: its damage stays with the roll, in the record too, so the roll can be scored.
+    assert checks_state.add_pending(_ask("advantage"))
+    state = checks_state.load_checks_state()
+    assert state["pending"] == [_ask("advantage", damageCheckId="d1")] == [state["damageChecks"]["d1"]["entry"]]
+    assert state["damageChecks"]["d1"]["stage"] == "armed"
+    # Said again with it: the new record counts, and the old one is closed.
+    slowed = _ask("disadvantage", damageCheckId="d2")
+    assert checks_state.arm_damage("d2", _armed(slowed, "spikes"))
+    state = checks_state.load_checks_state()
+    assert state["pending"] == [slowed] and state["damageChecks"]["d2"]["stage"] == "armed"
+    assert (state["damageChecks"]["d1"]["stage"], state["damageChecks"]["d1"]["dropReason"]) == ("closed", "replaced")
+    # Another hazard is another roll, whatever its mode; the same one with the same mode waits already.
+    rocks = _ask("advantage", damageCheckId="d3")
+    assert checks_state.arm_damage("d3", _armed(rocks, "rocks"))
+    assert not checks_state.arm_damage("d4", _armed(_ask(damageCheckId="d4"), "spikes"))
+    assert checks_state.pending_checks() == [slowed, rocks]
+
+
+def test_a_plain_check_that_turns_out_to_have_a_hazard_is_one_roll(check_world):
+    armed = _ask("advantage", damageCheckId="d1")
+    assert checks_state.add_pending(_ask()) and checks_state.arm_damage("d1", _armed(armed, "spikes"))
+    assert checks_state.pending_checks() == [armed]
+
+
 def test_invalid_dice_and_interruption_preserve_pending(check_world, monkeypatch):
     entry = {"characterName": "Hero", "stat": "perception", "faces": 2, "netMode": "advantage"}
     checks_state.add_pending(entry)
@@ -5544,7 +5615,7 @@ def reviewed(under_way, monkeypatch):
     monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
     monkeypatch.setattr(game.handler, "pre_validate_transition", check)
 
-    def run(scope, drafts, verdicts, category=None, player_turn=True, history=None):
+    def run(scope, drafts, verdicts, category=None, player_turn=True, history=None, campaign_end=False):
         left, answers, seen = [d if isinstance(d, str) else game.draft(*d) for d in drafts], list(verdicts), []
 
         def judge(text, *args, **kw):
@@ -5560,7 +5631,7 @@ def reviewed(under_way, monkeypatch):
         result = main._review_dm_candidate(
             None, accepted_history=history or [dict(role="user", content="We go on.")], player_input="We go on.",
             party=game.party, validation_prompt="V", npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope,
-            path_manager=None, location_graph=None, campaign_end=False, turn_roster={}, player_turn=player_turn,
+            path_manager=None, location_graph=None, campaign_end=campaign_end, turn_roster={}, player_turn=player_turn,
             module_snapshot=game.snapshot)
         assert not left and not answers
         return result, json.loads(result["candidate"])["actions"] if "candidate" in result else None, seen
@@ -5648,6 +5719,144 @@ def test_a_reply_that_changes_the_party_cancels_its_move_and_brings_nobody(revie
     monkeypatch.setattr(main, "_party_change_refusal", lambda *a: None)
     monkeypatch.setattr(party_guardian, "review_party_membership", lambda *a, **kw: (True, ""))
     assert game.run(LiveTurnScope(), [[game.move("TW01"), part]], [True], player_turn=False)[1] == [part]
+
+
+_IF_NOT = ("Otherwise this is no adventure of this game yet: if the player has taken on this job, answer with createNewModule for "
+           "it as the sole action; if not, keep the party where it is and answer the player. Return the complete corrected JSON.")
+_NO_MODULE = ("The previous structured response was rejected before mutation: module 'Saltmere' is not a module id; the joined "
+              "module ids are: The_Glass_Orchard, The_Three_Cold_Forges. ")
+_NOT_REACHED = ("Do not move the party or narrate an arrival there. Tell the player that place cannot be reached yet, keep the "
+                "party where it is, and invite the next action. Return the complete corrected JSON.")
+
+
+@pytest.fixture
+def last_day(reviewed, monkeypatch):
+    """The last evening of an adventure nobody ships; Saltmere is only a rumour. `game.told`: the corrections sent back."""
+    import json
+    from core.generators.module_stitcher import ModuleStitcher
+    game = reviewed
+    game.books = Path("modules/world_registry.json")
+    game.books.parent.mkdir(parents=True, exist_ok=True)
+    game.books.write_text(json.dumps(dict(modules={"The_Three_Cold_Forges": {}, "The_Glass_Orchard": {}, "The_Shut_Door": {}})))
+    monkeypatch.setattr(ModuleStitcher, "is_joined_registry_module",
+                        staticmethod(lambda registry, key: key != "The_Shut_Door"))
+    game.told, game.rejected = [], []
+    # The Orchard was never played: its places stand only in the creator's own files.
+    game.orchard = Path("modules/The_Glass_Orchard/areas/GO001_BU.json")
+    game.orchard.parent.mkdir(parents=True)
+    game.orchard.write_text(json.dumps(dict(areaId="GO001", areaName="The Orchard", locations=[
+        dict(locationId="GO07", name="Cider Press")])))
+    game.party["module"] = "The_Three_Cold_Forges"
+
+    def reads(history, rejected, feedback, *args, **kw):
+        if feedback:
+            game.told.append(feedback[-1]["reason"])
+            game.rejected.append(json.loads(rejected)["actions"])
+        return list(history)
+
+    game.reads = reads
+    game.switch = lambda module: dict(action="updatePartyTracker", parameters=dict(module=module))
+    game.making = [dict(action="createNewModule", parameters=dict(narrative="Saltmere, and the lamps under its water."))]
+    absent = game.handler.TransitionPrevalidationOutcome(
+        False, "destination_absent", facts=dict(requested_destination_id="Saltmere"))
+    game.absent = lambda place="Saltmere", code="destination_absent": monkeypatch.setattr(
+        game.handler, "pre_validate_transition", lambda *a, **kw: type(absent)(
+            False, code, facts=dict(requested_destination_id=place) if place else {}))
+
+    def play(*drafts, seen=(True,), over=True):
+        from utils.capture.live_provider_call import LiveTurnScope
+        game.told.clear(), game.rejected.clear()
+        return game.run(LiveTurnScope(), list(drafts), list(seen), campaign_end=over)
+
+    game.play = play
+    return game
+
+
+def test_the_next_job_after_the_end_leads_to_its_making(last_day):
+    """replay193: told only that the place cannot be reached, the storyteller refused a job the player had just taken on."""
+    game = last_day
+    travel, note = [game.switch("Saltmere"), game.clock], dict(action="updatePlot", parameters=dict(plotPointId="SQ001"))
+    # Whatever stands beside the switch: a right shape would not help this draft.
+    for wrong in (travel, travel[:1], [note, *travel], [*travel, note]):
+        _, accepted, seen = game.play(wrong, game.making)
+        assert accepted == game.making and seen == [game.making]
+        assert game.told == [_NO_MODULE + "If the player means one of these, use its id. " + _IF_NOT]
+    # The adventure is not over: today's words, and the shape is spoken of first.
+    game.play(travel, [game.clock], over=False)
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.play([note, *travel], [game.clock], over=False)
+    assert game.told == ["Cross-module movement must appear once and first, followed only by its updateTime. Return corrected JSON."]
+    # Installed and not joined to this world: it can be neither reached nor made.
+    game.play([game.switch("The_Shut_Door"), game.clock], [game.clock])
+    assert game.told[0].endswith(_NOT_REACHED) and "createNewModule" not in game.told[0]
+
+
+def test_a_move_to_the_next_job_gets_one_second_try(last_day):
+    game = last_day
+    astray = [game.move("Saltmere"), game.clock]
+    words = ("The previous structured response was rejected before anything was shown: 'Saltmere' is no place of this adventure. "
+             "If the player means a place of this adventure, use its id. " + _IF_NOT)
+    game.absent()
+    assert game.play(astray, game.making)[1] == game.making
+    assert game.told == [words] and game.rejected[0][0] == game.move("Saltmere")
+    # Once: then the engine asks the player, as it does while an adventure runs.
+    asked = game.play(astray, astray, seen=())
+    assert game.told == [words] and asked[1] == [] and "Where exactly do you want to go?" in asked[0]["candidate"]
+    same = lambda **how: game.play(astray, seen=(), **how)[0]["candidate"] == asked[0]["candidate"] and not game.told  # noqa: E731
+    assert same(over=False)
+    # Another adventure of this game, joined or not, a broken place and no place at all: the engine's question.
+    for place, code in [("The Glass Orchard", "destination_absent"), ("the glass orchard", "destination_absent"),
+                        ("The_Shut_Door", "destination_absent"), ("GO07", "destination_absent"),
+                        ("Cider Press", "destination_absent"),
+                        ("Saltmere", "destination_invalid"), (None, "destination_absent")]:
+        game.absent(place, code)
+        assert same()
+    game.absent()
+    # Once the Orchard is played, its places stand in the live files.
+    game.orchard.rename(game.orchard.with_name("GO001.json"))
+    game.absent("GO07")
+    assert same()
+    game.absent()
+    assert game.play(astray, game.making)[1] == game.making and game.told == [words]
+    # A file of it is broken, or all are gone: nobody can say that Saltmere is not there.
+    game.orchard.with_name("GO002.json").write_text("{")
+    assert same()
+    game.orchard.with_name("GO002.json").unlink()
+    game.orchard.with_name("GO001.json").unlink()
+    assert same()
+    for unread in ("{", "[]"):
+        game.books.write_text(unread)
+        assert same()
+
+
+def test_the_second_try_never_costs_the_player_the_turn(last_day):
+    game = last_day
+    astray = [game.move("Saltmere"), game.clock]
+    game.absent()
+    last = game.main._DM_REVIEW_REJECTION_LIMIT - 1
+    asked = game.play(*[[game.clock]] * last, astray, seen=[False] * last)[0]
+    assert asked["status"] == "accepted" and "Where exactly do you want to go?" in asked["candidate"]
+    assert game.play(*[[game.clock]] * (last - 1), astray, game.making, seen=[False] * (last - 1) + [True])[1] == game.making
+
+
+def test_while_the_next_adventure_is_being_made_no_other_is_asked_for(last_day, monkeypatch):
+    from utils import build_job
+    game = last_day
+    monkeypatch.setattr(build_job, "open_build_id", lambda: "b1")
+    game.play([game.switch("Saltmere"), game.clock], [game.clock])
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.absent()
+    assert game.play([game.move("Saltmere"), game.clock], seen=())[1] == [] and not game.told
+
+
+def test_a_world_that_builds_nothing_in_play_keeps_the_words(last_day, monkeypatch):
+    from utils import provider_gateway
+    game = last_day
+    monkeypatch.setattr(provider_gateway, "in_play_builds_allowed", lambda: False)
+    game.play([game.switch("Saltmere"), game.clock], [game.clock])
+    assert game.told == [_NO_MODULE + _NOT_REACHED]
+    game.absent()
+    assert game.play([game.move("Saltmere"), game.clock], seen=())[1] == [] and not game.told
 
 
 @pytest.fixture
@@ -6738,6 +6947,59 @@ def test_only_the_partys_own_won_checks_are_told(won_world):
     won_world.roll(who="Bandit Rusk", typed=False)  # not in the party
     won_world.roll(reason="")
     assert won_world.line(1) == "" and won_world.line(2) == ""
+
+
+@pytest.mark.parametrize("waits, again, rolled", [
+    (None, "advantage", "advantage"), ("advantage", None, "advantage"), ("advantage", "advantage", "advantage"),
+    ("advantage", "disadvantage", "disadvantage"), (None, None, None)])
+@pytest.mark.parametrize("moves", [True, False])
+def test_a_hazards_roll_asked_again_elsewhere_is_scored(won_world, monkeypatch, moves, waits, again, rolled):
+    """A hazard's damage is bound to its place, and there nobody is any more: the roll itself must not be lost (#2577)."""
+    from core.managers import check_damage
+
+    ask = dict(characterName="Pip", stat="check:strength", dc=13, reason="lifting the beam")
+    entry = dict(ask, mode=waits, netMode="normal", faces=1, sources=[], damageCheckId="d1")
+    assert checks_state.arm_damage("d1", dict(
+        stage="armed", waits=True, actor=check_damage.target("Pip")[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="spikes"))
+    if moves:
+        won_world.go("R02")
+    checks_runtime.stage_roll_check(dict(ask, **({"mode": again} if again else {})))
+    checks_state.consume_results(1)
+    waiting, = checks_state.pending_checks()
+    assert waiting["mode"] == rolled and ("damageCheckId" in waiting) is not moves
+    assert checks_state.load_checks_state()["damageChecks"]["d1"]["stage"] == ("closed" if moves else "armed")
+    checks = checks_runtime.checks
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, "Pip", faces=[9], kept=9, bonus=5, margin=1, total=14, dc=13, success=True))
+    assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+    assert checks_state.pending_checks() == [] and len(checks_state.consume_results(2)) == 1
+
+
+@pytest.mark.parametrize("mode, again", [(None, None), (None, "advantage"), ("advantage", None), ("advantage", "advantage")])
+@pytest.mark.parametrize("hazard", ["spikes", "thorns"])
+def test_a_hazards_roll_left_behind_does_not_swallow_the_next_hazards(won_world, monkeypatch, hazard, mode, again):
+    """The party goes on without rolling, and a hazard there asks for the same check: that one is scored, once (#2577)."""
+    from core.managers import check_damage
+
+    def arm(check_id, place, hazard_id, mode):
+        entry = dict(characterName="Pip", stat="save:dexterity", dc=13, mode=mode, netMode="normal", faces=1, sources=[],
+                     reason="crossing", damageCheckId=check_id)
+        return checks_state.arm_damage(check_id, dict(
+            stage="armed", waits=True, actor=check_damage.target("Pip")[0], place=["Old_World", place], entry=entry,
+            stakes=dict(count=1, sides=4, damageType="piercing"), hazardId=hazard_id))
+    assert arm("d1", "R01", "spikes", mode)
+    won_world.go("R02")
+    assert arm("d2", "R02", hazard, again)
+    waiting, = checks_state.pending_checks()
+    old, new = (checks_state.load_checks_state()["damageChecks"][k] for k in ("d1", "d2"))
+    assert (waiting["damageCheckId"], waiting["mode"]) == ("d2", again)
+    assert (old["stage"], old["dropReason"], new["stage"]) == ("closed", "left", "armed")
+    checks = checks_runtime.checks
+    monkeypatch.setattr(checks, "resolve", lambda sheet, stat, **kw: checks.CheckResult(
+        True, stat, "Pip", faces=[9], kept=9, bonus=5, margin=1, total=14, dc=13, success=True))
+    assert checks_runtime.settle_pending_rolls("9", [])["settled"]
+    assert checks_state.pending_checks() == [] and len(checks_state.consume_results(1)) == 1
 
 
 def test_two_won_checks_are_two_sentences(won_world):
@@ -8108,6 +8370,155 @@ def test_quests_find_their_things_before_the_texts_get_the_new_ids(forge_writer,
     assert room["locationId"] == ids[2] and [row["itemKey"] for row in room["lootItems"]]
     assert "a valve for the forge in" not in str(room["lootTable"])  # the thing took the place of its line
     assert "B01" not in json.dumps(_forge_read(same_ids.modules / "Three_Cold_Forges", "module_plot.json"))
+
+
+def _levelled_forges(root, *, levels=(1, 3), puzzles=("standard",), quests=("R001",), hounds=(), person=None):
+    """(the folder, its name): the three smithies as they are published. ``hounds``: rooms with one more hound; a hound pays 50 XP."""
+    import json
+
+    name = "Three_Cold_Forges"
+    folder = _forge_files(root / "modules" / name)
+    (root / "party_tracker.json").write_text("{}")
+    (folder / "monsters").mkdir()
+    (folder / "monsters/slag_hound.json").write_text(json.dumps(dict(name="Slag Hound", challengeRating=0.25)))
+    for ident, level in zip(("R001", "K001"), levels):
+        for path in (folder / "areas").glob(ident + "*.json"):
+            area = json.loads(path.read_text())
+            for room in area["locations"]:
+                if room["locationId"] in hounds:
+                    room["monsters"] = [dict(name="Slag Hound", quantity=dict(min=1, max=1))]
+                if room["locationId"] == "B01" and person:
+                    room["npcs"] = [dict(name="Ilse Coal", disposition=person)]
+            path.write_text(json.dumps(dict(area, recommendedLevel=level)))
+    for path in folder.glob("module_plot*.json"):
+        plot = json.loads(path.read_text())
+        for number, point in enumerate(plot["plotPoints"]):
+            point["sideQuests"] = [dict(id="SQ%d%02d" % (number, n), title="A hammer", description="It is lost.", involvedLocations=[], status="not started", plotImpact="")
+                                   for n in range(quests.count(point["location"]))]
+        path.write_text(json.dumps(plot))
+    rows = [dict(id="PZ%d" % n, locationId="A02", label="The flue %d" % n, xpTier=tier) if tier != "hound" else
+            dict(id="PZ%d" % n, locationId="B01", label="The hound", rewardOccupant=dict(id="slag_hound", resolution="standDown")) for n, tier in enumerate(puzzles)]
+    (folder / "module_declaration.json").write_text(json.dumps(dict(
+        format="neq-module-declaration", version=1, module=name, beings=[], gateways=[], start=dict(areaId="R001", locationId="A01", source="entry"), puzzles=rows)))
+    return folder, name
+
+
+def _forge_pay(root, name):
+    """What each foe pays to one, two and three heroes, and each side quest."""
+    from core.nql import event_xp, quest_xp
+    from utils import quest_record
+
+    root = str(root)
+    foes = {ident: [event_xp._price(seed, root, heads) for heads in (1, 2, 3)] for ident, seed in event_xp._subjects(root, name).items()}
+    return foes, quest_xp._prices(root, name, {ident for ident, parent, _ in quest_record.entries(quest_record.authored_plot(root, name)) if parent})
+
+
+@pytest.mark.parametrize("level, more", [
+    (2, {}),  # 100 for the side quest and 200 for the puzzle: level 2 to the point
+    (1, dict(puzzles=("minor",))),
+    (2, dict(puzzles=("minor",), hounds=("A02", "A03"))),
+    (1, dict(puzzles=("minor",), hounds=("A02",))),
+    (1, dict(puzzles=("minor", "hound"), quests=("R001", "K001", "K001", "K001"))),  # what the second area pays comes too late
+    (1, dict(puzzles=(), quests=("R001",) * 2)),
+    (2, dict(puzzles=(), quests=("R001",) * 3)),
+    (3, dict(puzzles=("milestone",))),  # 1200 XP: as it was written
+    (2, dict(puzzles=("milestone",), levels=(1, 2))),  # never above what the adventure is made for
+    (3, dict(levels=(3, 4))),  # 900 + 400, and level 4 is at 2700
+    (4, dict(levels=(3, 4), quests=("R001",) * 8)),  # a side quest pays 200 there
+])
+def test_the_level_of_an_area_is_what_a_hero_can_have_there(tmp_path, monkeypatch, level, more):
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, person="hostile", **more)
+    read = lambda: {path.relative_to(folder).as_posix(): json.loads(path.read_text()) for path in folder.rglob("*.json")}
+    before, pay = read(), _forge_pay(tmp_path, name)
+    first, second = more.get("levels", (1, 3))
+    assert write_area_levels(folder, name) == ({} if level == second else dict(R001=first, K001=level))
+    after = read()
+    if level == second:
+        assert after == before
+        return
+    assert after["areas/K001.json"]["recommendedLevel"] == after["areas/K001_BU.json"]["recommendedLevel"] == level
+    assert after["module_declaration.json"].pop("payLevels") == dict(R001=first, K001=second)
+    for path in ("areas/K001.json", "areas/K001_BU.json"):
+        after[path]["recommendedLevel"] = second
+    assert after == before  # not a foe, a check, a thing or a word is another
+    assert _forge_pay(tmp_path, name) == pay  # and what they pay is the same
+    assert write_area_levels(folder, name) == {}
+
+
+def test_a_lower_level_on_an_area_takes_no_pay_away(tmp_path, monkeypatch):
+    """Without the kept numbers the side quest would pay 100, and who has no rating 50."""
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("minor",), quests=("R001", "K001"), person="hostile", levels=(1, 3))
+    assert write_area_levels(folder, name) == dict(R001=1, K001=1)
+    foes, quests = _forge_pay(tmp_path, name)
+    assert dict(quests)["SQ100"] == 200 and foes["occ:%s/B01/ilse_coal" % name][0] == 100
+    declaration = json.loads((folder / "module_declaration.json").read_text())
+    declaration.pop("payLevels")
+    (folder / "module_declaration.json").write_text(json.dumps(declaration))
+    foes, quests = _forge_pay(tmp_path, name)
+    assert dict(quests)["SQ100"] == 100 and foes["occ:%s/B01/ilse_coal" % name][0] == 50
+
+
+@pytest.mark.parametrize("person, level", [("hostile", 2), ("friendly", 1)])
+def test_only_who_is_against_the_party_counts_for_the_level(tmp_path, monkeypatch, person, level):
+    import json
+
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("minor",))
+    declaration = json.loads((folder / "module_declaration.json").read_text())
+    (folder / "module_declaration.json").write_text(json.dumps(dict(declaration, dispositions=[dict(location="A02", name="Tolm Ash", disposition=person, challengeRating=0.5)])))
+    for path in (folder / "areas").glob("R001*.json"):
+        path.write_text(path.read_text().replace('"name": "Tolm Ash", "disposition": "friendly"', '"name": "Tolm Ash", "disposition": "%s"' % person))
+    assert write_area_levels(folder, name) == dict(R001=1, K001=level)
+
+
+def test_a_fault_leaves_the_levels_as_they_were_written(tmp_path, monkeypatch):
+    from core.generators import area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, puzzles=("huge",))
+    told = []
+    monkeypatch.setattr(area_levels, "warning", lambda text, **_: told.append(text))
+    before = {path: path.read_bytes() for path in folder.rglob("*.json")}
+    assert area_levels.write_area_levels(folder, name) == {} and len(told) == 1
+    assert {path: path.read_bytes() for path in folder.rglob("*.json")} == before
+
+
+def test_the_levels_are_written_when_an_adventure_is_published_and_follow_its_ids(same_ids, forge_writer):
+    import json
+    import shutil
+    import types
+
+    from core.generators import module_builder
+    from utils.module_refresh_lock import module_refresh_lock
+
+    source, name = _levelled_forges(forge_writer.root / "levelled", puzzles=("minor",))
+    builder = types.SimpleNamespace(creator_casting=object(), emit_module_declaration=lambda: False, report_undeclared_repeats=lambda *_: None)
+    with module_refresh_lock():
+        same_ids.publishing.publish_module_atomic(
+            name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=same_ids.modules,
+            prepare_registry_fn=module_builder._publication_step(same_ids.stitcher.ModuleStitcher().build_publication_registry_bytes, dict(builder=builder)))
+    levels = lambda folder: [_forge_read(folder, "areas/%s.json" % same_ids.rooms(folder.name)[n])["recommendedLevel"] for n in (0, 4)]
+    assert levels(same_ids.modules / name) == [1, 1]
+    kept = _forge_read(same_ids.modules / name, "module_declaration.json")["payLevels"]
+    assert kept == dict(zip((same_ids.rooms(name)[0], same_ids.rooms(name)[4]), (1, 3)))
+    # Another start of the game, with one that has the same ids: it gets new ones, and its numbers go with them.
+    shutil.copytree(same_ids.modules / name, same_ids.modules / "Late")
+    assert same_ids.start() == ["Late"]
+    late = same_ids.rooms("Late")
+    assert late[0] != same_ids.rooms(name)[0]
+    assert _forge_read(same_ids.modules / "Late", "module_declaration.json")["payLevels"] == {late[0]: 1, late[4]: 3}
 
 
 def test_a_name_with_an_id_in_it_stays_the_name(same_ids):
@@ -9604,6 +10015,177 @@ def test_a_map_that_no_grid_can_draw_is_not_asked_for_again(tmp_path, monkeypatc
     assert len(sent["T099"]) == 1 and len(told) == 2 and all("['L01-L03']" in text for text in told)
     for area in done.areas:
         assert [len(room["connectivity"]) for room in area["locations"]] == [1, 2, 1]
+
+
+def _asked_at(*ways, home="Tolm Ash asks for his hammer here.", scale="site", hook="Tolm Ash has lost his hammer and asks for it.", name="Lean-to", beats=("L01", "L02"), rooms=6, beat=1):
+    """(a map of one area, its outline): the main steps are at ``beats``, and L05 is the place where the smith asks."""
+    outline = _forge_outline(1)
+    outline["sideThreads"][0].update(hook=hook, anchorBeatId="B%03d" % beat)
+    outline["beats"] = outline["beats"][:len(beats)]
+    binding = _drawn_map(_ways(rooms, *ways, row=False))
+    for role in binding["areas"][0]["locationRoles"]:
+        role.update(name="Smithy " + role["roleKey"], storyPurpose="A cold smithy.", sceneScale="site")
+    binding["areas"][0].update(areaName="Upper Town")
+    binding["areas"][0]["locationRoles"][4].update(name=name, storyPurpose=home, sceneScale=scale)
+    binding.update(crossAreaLinks=[], beatAnchors=[dict(beatId="B%03d" % n, areaRoleId="AR001", roleKey=key) for n, key in enumerate(beats, 1)])
+    return binding, outline
+
+
+# L01 - L02 is the way of the main steps; L05 lies beside L01, and L02 has the fork.
+_BESIDE = ((1, 2), (1, 5), (2, 3), (2, 4), (4, 6))
+
+
+@pytest.mark.parametrize("more, moved", [
+    ({}, "L05 between L01 and L02"),
+    (dict(home="A cold smithy.", name="Tolm Ash's Lean-to"), "L05 between L01 and L02"),  # a home that is called after them
+    (dict(beats=("L02", "L01"), beat=2), "L05 between L01 and L02"),
+    (dict(scale="confined"), None),  # nobody walks through a closet
+    (dict(home="A cold smithy."), None),  # nobody says where the smith is
+    (dict(hook="The old forge has lost its hammer."), None),  # nobody asks
+    (dict(hook="The Slag Hound lies on it.", home="The Slag Hound sleeps here."), None),  # the villain asks for nothing
+    (dict(hook="Upper Town waits.", home="All of Upper Town meets here."), None),
+    (dict(hook="The Smithies wait.", home="The Smithies are seen from here."), None),
+    (dict(hook="Somebody has lost it.", home="Nobody has lost it."), None),
+    (dict(beats=("L01", "L05")), None),  # the road ends there already
+])
+def test_the_road_goes_by_the_place_of_the_one_who_asks(more, moved):
+    import copy
+
+    from core.generators.story_first import compilers
+
+    binding, outline = _asked_at(*_BESIDE, **more)
+    before = copy.deepcopy(binding)
+    after, places = compilers.askers_on_the_road(binding, outline)
+    assert binding == before and places == (dict(S001=moved) if moved else {})
+    if not moved:
+        assert after == before
+        return
+    ways = {role["roleKey"]: set(role["connections"]) for role in after["areas"][0]["locationRoles"]}
+    assert ways == dict(L01={"L05"}, L05={"L01", "L02"}, L02={"L05", "L03", "L04"}, L03={"L02"}, L04={"L02", "L06"}, L06={"L04"})
+    assert compilers.askers_on_the_road(after, outline) == (after, {})  # a build that is taken up again changes nothing
+
+
+@pytest.mark.parametrize("ways, beats", [
+    (((1, 2), (1, 5), (1, 3), (2, 4), (4, 6)), ("L01", "L02")),  # L01 is the only fork of the area
+    (((1, 2), (1, 5), (2, 3), (2, 4), (1, 6), (6, 3)), ("L01", "L02")),  # a ring of four would become one of five, which no grid can draw
+    (((1, 2), (1, 3), (1, 4), (4, 6), (4, 5)), ("L01", "L02")),  # too far from the road
+])
+def test_the_road_stays_where_the_area_would_lose_more(ways, beats):
+    from core.generators.story_first import compilers
+
+    binding, outline = _asked_at(*ways, beats=beats)
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_two_who_ask_are_both_on_the_road():
+    """At one place both are met; at two places the second change must not take the road away from the first."""
+    from core.generators.story_first import compilers
+
+    def ask(ways, **homes):
+        binding, outline = _asked_at(*ways)
+        outline["sideThreads"].append(dict(outline["sideThreads"][0], id="S002", hook="Wena Holt asks for a cart."))
+        for role in binding["areas"][0]["locationRoles"]:
+            role["storyPurpose"] = homes.get(role["roleKey"], "A cold smithy.")
+        after, places = compilers.askers_on_the_road(binding, outline)
+        roles = [(row["areaRoleId"], row["roleKey"]) for row in after["beatAnchors"]]
+        ways = {("AR001", role["roleKey"]): {("AR001", key) for key in role["connections"]} for role in after["areas"][0]["locationRoles"]}
+        return places, [key for _, key in compilers._the_road(ways, roles)]
+
+    assert ask(_BESIDE, L05="Tolm Ash and Wena Holt ask here.") == (dict(S001="L05 between L01 and L02"), ["L01", "L05", "L02"])
+    places, road = ask(((1, 2), (1, 5), (2, 3), (2, 4), (2, 6)), L05="Tolm Ash asks here.", L03="Wena Holt asks here.")
+    assert places == dict(S001="L05 between L01 and L02", S002="L03 between L02 and L05") and road == ["L01", "L05", "L03", "L02"]
+
+
+def test_the_road_turns_off_after_the_step_that_the_quest_hangs_on():
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (2, 3), (2, 5), (3, 4), (3, 6)), ("L01", "L02", "L03")
+    for beat, between in ((1, "L05 between L02 and L01"), (2, "L05 between L02 and L03"), (3, "L05 between L02 and L03")):
+        assert compilers.askers_on_the_road(*_asked_at(*ways, beats=beats, beat=beat))[1] == dict(S001=between)
+    binding, outline = _asked_at(*ways, beats=beats)
+    binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash comes by."  # they are met there already
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    binding, outline = _asked_at(*_BESIDE)
+    outline["beats"][1].update(optionalTerminal=True, isCrescendo=False)  # no step of the main story leads to L02
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def _more_areas(binding, *links, home=None):
+    """Two more areas of two places each, and the ways between areas: (area, place, area, place)."""
+    for number in (2, 3):
+        area = _drawn_map(_ways(2))["areas"][0]
+        for role in area["locationRoles"]:
+            role.update(name="Barn " + role["roleKey"], storyPurpose="Tolm Ash sleeps here." if home == (number, role["roleKey"]) else "A barn.", sceneScale="site")
+        binding["areas"].append(dict(area, areaRoleId="AR%03d" % number, areaName="Low Road %d" % number))
+    binding["crossAreaLinks"] = [dict(fromAreaRoleId="AR%03d" % a, fromRoleKey="L%02d" % b, toAreaRoleId="AR%03d" % c, toRoleKey="L%02d" % d) for a, b, c, d in links]
+
+
+def test_only_the_ways_inside_the_area_of_the_quest_change():
+    from core.generators.story_first import compilers
+
+    # The next step lies in the next area, beyond the way out at L01.
+    binding, outline = _asked_at((1, 5), (1, 3), (3, 4), (3, 2), (4, 6))
+    _more_areas(binding, (1, 1, 2, 1), (2, 2, 3, 1))
+    binding["beatAnchors"][1].update(areaRoleId="AR002", roleKey="L01")
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    # They sleep in another area, beside its road; the quest is of this one.
+    binding, outline = _asked_at((1, 2), (2, 3), (2, 4), (4, 6), (3, 5), home="A cold smithy.")
+    _more_areas(binding, (1, 2, 2, 1), (2, 1, 3, 1), home=(3, "L02"))
+    barns = binding["areas"][2]["locationRoles"]
+    barns[0]["connections"].append("L03")
+    for key, ways in (("L03", ["L01", "L04", "L05"]), ("L04", ["L03"]), ("L05", ["L03"])):
+        barns.append(dict(barns[1], roleKey=key, storyPurpose="A barn.", connections=ways))
+    outline["beats"].append(dict(outline["beats"][1], id="B003"))
+    binding["beatAnchors"].append(dict(beatId="B003", areaRoleId="AR003", roleKey="L03"))
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_the_new_road_leads_round_no_step_of_the_story():
+    """The home has a second way out, to L04. By it L03 would be reached without L02."""
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (1, 4), (2, 3), (2, 5), (4, 5)), ("L04", "L02", "L03")
+    binding, outline = _asked_at(*ways, beats=beats, rooms=5)
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    # A step that the story comes back to holds back only what comes after it.
+    places = lambda *keys: [("AR001", key) for key in keys]
+    row = {("AR001", key): {("AR001", other) for other in own} for key, own in _ways(4).items()}
+    assert compilers._held_back(row, places("L01", "L02", "L04", "L02")) == {tuple(places("L02", "L04"))}
+    assert compilers._held_back(row, places("L01", "L04", "L02")) == set()
+
+
+def test_the_road_does_not_leave_a_place_that_it_passed():
+    """L01 - L02 - L03 - L04 is as long as the way through the two other areas; a place more, and the road goes there."""
+    from core.generators.story_first import compilers
+
+    ways, beats = ((1, 2), (2, 3), (3, 4), (4, 5), (3, 6)), ("L01", "L04", "L06")
+    binding, outline = _asked_at(*ways, beats=beats, beat=2)
+    assert compilers.askers_on_the_road(binding, outline)[1] == dict(S001="L05 between L04 and L03")
+    _more_areas(binding, (1, 1, 2, 1), (2, 1, 3, 1), (3, 1, 1, 4))
+    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+
+
+def test_an_adventure_is_made_with_the_one_who_asks_on_the_road(tmp_path, monkeypatch):
+    """The plot and the rooms are written for the new map, and a build that is taken up again has the same one."""
+    outline = _forge_outline(1, isCrescendo=True)
+    outline["sideThreads"][0].update(hook="Tolm Ash asks: who has seen the hammer of the South Smithy?")
+    from core.generators.story_first.compilers import askers_on_the_road
+
+    asked = []
+    monkeypatch.setattr("core.generators.story_first.stages.area_binding.askers_on_the_road",
+                        lambda binding, story: asked.append(1) or askers_on_the_road(_named(binding), story))
+
+    def _named(binding):
+        binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash asks for his hammer here."
+        binding["crossAreaLinks"][0]["fromRoleKey"] = "L02"  # else the way to the next area leads by L03
+        return binding
+
+    # L02 - L01 - L03: no fork is lost, for there is none.
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=outline)
+    rooms = {room["locationId"]: room["connectivity"] for room in done.areas[0]["locations"]}
+    assert asked == [1] and {key: sorted(own) for key, own in rooms.items()} == dict(A01=["A03"], A02=["A03"], A03=["A01", "A02"])
+    again, sent = _forge_pipeline(tmp_path, monkeypatch, outline=outline)
+    assert not sent and again.areas == done.areas
 
 
 def test_a_person_in_two_places_stays_in_one_and_no_adventure_is_lost(tmp_path, monkeypatch):

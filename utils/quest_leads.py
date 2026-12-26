@@ -127,6 +127,18 @@ _WHO_REVIEWER = (
     "whatever was said before. Do not reject a draft for that. An answer opens no gate, wins no agreement and proves "
     "nothing else.")
 _ABSENT = " %s is not at this place."
+# For the reviewer alone: the foes here whom no action of the draft names, each with its id.
+_STILL_HERE = (
+    "Engine note for this review. The game's record still has these foes standing here: %s. An order or an agreement to "
+    "leave in an earlier reply recorded nothing. If this draft tells that any of them have left this place, its actions need "
+    "resolveOccupant for them: reject it when that is missing. If they are still here in this draft, even getting ready to "
+    "go, it needs none: do not reject it for that.")
+# For the reviewer alone, one for each quest here that only the storyteller can end and this draft does not. Title, id, id.
+_LEFT_OPEN = (
+    'Engine note for this review. The quest "%s" (%s) is in progress on the game\'s record, and the game cannot see its end '
+    'by itself: only updatePlot with "completed" for %s closes it, and this draft sends none. If this draft tells, or the '
+    "story before it shows, that its aim is reached, the draft needs that action: reject it when it is missing. If its aim "
+    "is not reached yet, the draft needs none: do not reject it for that.")
 _WAY_BACK = ", the way the party came"
 _WAY_HARD = "; it may be too hard for the hero yet, say so"
 # In module_declaration.json: [{"from": place id, "to": place id, "quiet": true or left out}]
@@ -217,6 +229,35 @@ def who(module: str, *, root: str = ".") -> Optional[Tuple[str, str]]:
 def with_who(notes, told):
     """The same two notes with who is here as the last words."""
     return _joined(notes, told)
+
+
+def still_here(foes, actions, named) -> Optional[str]:
+    """The reviewer's note on the foes on record here ((occupant id, row) each) whom no action of this draft names, or
+    None: nobody is left to name, or the draft opens a fight. What a story tells of them is then not taken for a record."""
+    if any(isinstance(action, dict) and action.get("action") == "createEncounter" for action in actions):
+        return None
+    told = ["%s [%s]" % (_crowd(row), oid) for oid, row in foes if oid not in named]
+    return _STILL_HERE % _sentence(told) if told else None
+
+
+def quest_to_ask(module, *, root=".") -> Optional[str]:
+    """The one quest that this player turn's reviews ask about, or None: those here that only the storyteller can end
+    (quest_record.left_to_the_story) take turns, as two such notes in one review misled it (checks_state.next_to_ask)."""
+    from core.managers import checks_state
+
+    told = {quests.quest_id(module, ident): ident for ident, _ in quests.left_to_the_story(module, root=root)}
+    return told.get(checks_state.next_to_ask(list(told))) if told else None
+
+
+def left_open(module, ident, actions, *, root=".") -> Optional[str]:
+    """The reviewer's note on this quest (quest_to_ask), or None where it is over or this draft ends it."""
+    title = dict(quests.left_to_the_story(module, root=root)).get(ident)
+    if title is None or any(
+            isinstance(action, dict) and action.get("action") == "updatePlot" and isinstance(action.get("parameters"), dict)
+            and quests.ends_quest(action["parameters"])
+            and quests._named_quest(action["parameters"], module, {ident: title}) == ident for action in actions):
+        return None
+    return _LEFT_OPEN % (title, ident, ident)
 
 
 def with_parts(notes, told):

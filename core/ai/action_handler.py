@@ -658,6 +658,7 @@ class ModuleNotJoinedError(ValueError):
 
     def __init__(self, module_name, joined_ids=None):
         self.module_name = module_name
+        self.joined_ids = joined_ids
         if joined_ids is not None:
             super().__init__(
                 "module %r is not a module id; the joined module ids are: %s"
@@ -668,6 +669,62 @@ class ModuleNotJoinedError(ValueError):
             "module %s is installed but not joined to this world, so it is "
             "not a travel destination" % module_name
         )
+
+
+def joined_module_registry(target_module):
+    """The world registry, when ``target_module`` is one of its joined modules;
+    ModuleNotJoinedError when it is not, OSError when the registry is unread."""
+    from core.generators.module_stitcher import ModuleStitcher
+    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
+    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
+        import errno
+        raise OSError(errno.EIO, "World registry could not be verified")
+    # #1287: the exact folder id only; a display form is refused, never stored.
+    if target_module not in registry["modules"]:
+        raise ModuleNotJoinedError(target_module, joined_ids=[
+            key for key in registry["modules"]
+            if ModuleStitcher.is_joined_registry_module(registry, key)
+        ])
+    if not ModuleStitcher.is_joined_registry_module(registry, target_module):
+        raise ModuleNotJoinedError(target_module)
+    return registry
+
+
+def names_another_adventure(place, current_module):
+    """Whether ``place`` is the name of an adventure in the world registry, or
+    the code or name of a place in a joined one other than ``current_module``.
+    OSError or ValueError when a record that could tell cannot be read."""
+    from core.generators.module_stitcher import ModuleStitcher
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    def plain(value):
+        return str(value or "").replace(" ", "_").casefold()
+
+    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
+    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
+        raise ValueError("World registry could not be verified")
+    wanted = plain(place)
+    if any(plain(module) == wanted for module in registry["modules"]):
+        return True
+    unread = None
+    for module in sorted(registry["modules"]):
+        if (plain(module) == plain(current_module)
+                or not ModuleStitcher.is_joined_registry_module(registry, module)):
+            continue
+        snapshot = build_active_module_snapshot(module, roster=False)
+        # An adventure not played yet has its places only in reference_records.
+        areas = [source["area"] for source in snapshot["source_records"] + snapshot["reference_records"]
+                 if isinstance(source.get("area"), dict)]
+        for area in areas:
+            for location in area.get("locations") or []:
+                if isinstance(location, dict) and wanted in (
+                        plain(location.get("locationId")), plain(location.get("name"))):
+                    return True
+        if not areas or any(item["kind"] != "absent" for item in snapshot["read_errors"]):
+            unread = module
+    if unread is not None:
+        raise ValueError("The places of %s could not be read" % unread)
+    return False
 
 
 def resolve_cross_module_target_projection(target_module, parameters):
@@ -684,20 +741,8 @@ def resolve_cross_module_target_projection(target_module, parameters):
     its files on disk are not part of the world.
     """
     parameters = parameters if isinstance(parameters, dict) else {}
-    from core.generators.module_stitcher import ModuleStitcher
-    registry = safe_json_load(os.path.join("modules", "world_registry.json"))
-    if not isinstance(registry, dict) or not isinstance(registry.get("modules"), dict):
-        import errno
-        raise OSError(errno.EIO, "World registry could not be verified")
-    # #1287: the exact folder id only; a display form is refused, never stored.
     target_module = str(target_module or "")
-    if target_module not in registry["modules"]:
-        raise ModuleNotJoinedError(target_module, joined_ids=[
-            key for key in registry["modules"]
-            if ModuleStitcher.is_joined_registry_module(registry, key)
-        ])
-    if not ModuleStitcher.is_joined_registry_module(registry, target_module):
-        raise ModuleNotJoinedError(target_module)
+    joined_module_registry(target_module)
     from utils.path_encounter_analyzer import build_active_module_snapshot
     snapshot = build_active_module_snapshot(target_module)
     supplied = {
@@ -3547,6 +3592,27 @@ def plan_after_settlement(approved_plan):
     except OSError:
         return approved_plan  # the move is then found stale and reviewed again
     return replace(approved_plan, evidence_identity=evidence)
+
+
+def won_over_before_leaving(approved_plan, actions, party_tracker_data):
+    """#2577: whoever this trip's reply makes a friend or takes along is settled where they stand, before the party
+    leaves: afterwards they are not here. Returns the plan, renewed when a foe was won over."""
+    from core.nql import event_xp
+
+    ids = [str(action["parameters"].get("occupantId") or "").strip() for action in actions
+           if event_xp.befriends(action) and not event_xp.undecided(actions)]
+    ids += event_xp.joiners(actions)
+    if not ids:
+        return approved_plan
+    try:
+        valid, _ = verify_approved_transition_plan(
+            approved_plan, party_tracker_data=safe_json_load("party_tracker.json") or party_tracker_data,
+            destination_location_id=(actions[0].get("parameters") or {}).get("newLocation"), location_graph=None)
+    except OSError:
+        valid = False
+    if not valid:
+        return approved_plan  # the move is found stale before anybody is settled
+    return plan_after_settlement(approved_plan) if any([event_xp.win_over(oid) for oid in ids]) else approved_plan
 
 
 def carry_on_past_known_stop(plan, actions, party_tracker_data):
@@ -7140,6 +7206,8 @@ def process_action(
                     spend_standing_checks()
                 except (OSError, ValueError) as exc:
                     warning(f"SURPRISE: standing Stealth record not spent ({exc})", category="combat_processing")
+                from core.managers.checks_runtime import return_levelup_offer
+                return_levelup_offer()
 
                 # The builder persists an inactive typed candidate. Combat
                 # setup writes the complete history marker and conditionally
@@ -7998,7 +8066,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
         # C2a: the DM names the check; the engine scores it. The player's own
         # dice come from their answer on a later turn (#1118 item 4); companions
         # and engine-rolled checks resolve now. Results reach the next DM Note.
-        from core.managers.checks_runtime import stage_roll_check
+        from core.managers.checks_runtime import return_levelup_offer, stage_roll_check
 
         try:
             index = action_context.get("current_index") if isinstance(action_context, dict) else None
@@ -8019,6 +8087,8 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             return create_return(status="error", response_data={"error_message": "The check could not be staged safely."})
         if outcome.get("error"):
             return create_return(status="error", response_data={"error_message": outcome["error"]})
+        if outcome.get("pending"):
+            return_levelup_offer()
         return create_return()
 
     elif action_type == "resolvePuzzle":
@@ -8156,8 +8226,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                 )
         # The companion's occupant follows the roster (P4-e) by the planned
         # lines, for every outcome. Best effort; never undoes the roster.
+        from core.nql import event_xp
         from core.nql import occupants as _occupants
 
+        if _party_outcome["kind"] == "join" and _party_outcome["engine_lines"]:
+            # #2577: a foe who joins has stood down, and that is paid while they still stand here.
+            event_xp.win_over(_party_outcome["occupant_id"], joined=True)
         _occupants.party_change(
             _party_outcome["engine_lines"],
             _request_id,
@@ -9525,6 +9599,12 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             # A companion's person is not moved or returned here: they part
             # ways through updatePartyNPCs. An unreadable roster refuses nothing.
             _roster = party_tracker_data.get("partyNPCs")
+            from core.nql import event_xp
+
+            if (event_xp.befriends({"action": _occupant_action, "parameters": _occupant_parameters})
+                    and not event_xp.undecided((action_context or {}).get("actions") or [])):
+                # #2577: a foe who becomes a friend where the reply had no room for a settlement.
+                event_xp.win_over(str(_occupant_parameters.get("occupantId") or "").strip())
             _outcome = _occupants.apply_dm_action(
                 _occupant_action,
                 _occupant_parameters,

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.57] - 2026-12-25
+
+### Changed
+- New adventures: the level written on an area is now one that a single hero can have there, by what the areas before it pay. Until now the areas were numbered 1, 2, 3, and "This may be too hard for you yet" came too early. Foes, checks and rewards stay as they are (#2577).
+- New adventures: the way between two steps of the main story now goes by the place where somebody asks you for help, where the map allows it. Until now many of them lived at the end of a side way, and you could finish the adventure without hearing of their side quest (#2577).
+
+### Fixed
+- An enemy who becomes your friend or joins you now pays XP, the same as one you beat, once. Until now it did so only when the storyteller also wrote down that the enemy gave up (#2577).
+- When a step of a quest is about a foe and you win its Animal Handling, Persuasion or Intimidation check, the game now notes that the foe has calmed down or given in, and you get the XP for it, once. It does so only when nobody else there could be meant (#2577).
+- When enemies leave after a talk, it is now written down, and you get the experience for it. Until now they were sometimes gone in the story, still there for the game, and paid nothing (#2577).
+- When you have done what a side quest asks and only the storyteller can say so, the game now checks for it, one open quest each turn, so that the quest closes in your journal and pays its XP, once. Until now it could stay open for good (#2577).
+- The journal tells the truth about how a step ended: what you did is told as done even when an earlier step was still open, and it says what became of the enemy. Until now it could say that you went another way, or that you got past an enemy whom you had killed (#2577).
+- When the storyteller writes the name of a check in other letters, such as "Animal Handling", the game now knows which check it is, and your dice count. Until now you could be asked for a roll that nobody then counted (#2577).
+- When the game asks you for dice in a fight and you ask a question first, it now answers you and still waits for your dice. Until now the turn could be lost, or the roll was made up for you (#2577).
+- When a roll still waits for you and the storyteller gives it advantage or disadvantage, that roll changes. Until now a second roll for the same attempt was opened beside it (#2577).
+- When you have earned a new level, the storyteller's offer to advance now comes again if you could not see it, because you were travelling, a fight began or you were asked for dice. Until now it was counted all the same, and after three of them no more came (#2577).
+- When an adventure is over and you take on the next job that somebody told you about, the game now makes that adventure. Until now the storyteller sometimes tried to travel to it, and you were told that the place cannot be reached yet (#2577).
+
 ## [1.2.56] - 2026-12-25
 
 ### Added

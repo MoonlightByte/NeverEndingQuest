@@ -1421,6 +1421,7 @@ def record_pending_player_request(
     verified_faces=None,
     weapon_row_required_for=None,
     requested_check=None,
+    dice_refused=False,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
@@ -1472,6 +1473,12 @@ def record_pending_player_request(
             exchanges[-1]["weaponRowRequiredFor"] = weapon_row_required_for
         if verified_faces and len(exchanges) > 1 and (exchanges[-2].get("weaponRoll") or weapon_row_required_for):
             exchanges[-1]["verifiedWeaponFaces"] = deepcopy(verified_faces)
+        if verified_faces:
+            # The line before this ask answered the last one with dice.
+            exchanges[-1]["diceRead"] = True
+        if dice_refused:
+            # The dice of that line did not fit the request, which stays open.
+            exchanges[-1]["diceRefused"] = True
         if rider_offer:
             exchanges[-1]["riderOffer"] = deepcopy(rider_offer)
         if attack_binding is not None:

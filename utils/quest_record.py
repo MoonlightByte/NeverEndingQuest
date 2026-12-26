@@ -1349,6 +1349,22 @@ def typed_open_ids(module, *, root=".") -> List[str]:
     return [ident for ident, _ in blocks if not is_closed(records.get(ident))]
 
 
+def left_to_the_story(module, *, root=".") -> List[Tuple[str, str]]:
+    """[(id, title)] of the side quests in progress, with the party at a place that they name, whose end the game cannot
+    see: no parts, and no typed end that it closes them by. Only the storyteller's "completed" ends them. A main step is
+    none of them: the party's own ways end it (_go_on, _visit_pass)."""
+    module = (module or "").replace(" ", "_")
+    view = quest_view(module, root=root)
+    if not view:
+        return []
+    plot, titles, here = played_plot(root, module), _titles(module, root), _party_at(module, root)
+    seen = {ident for ident, _ in _played_blocks(plot, module, root)} | set(played_parts(root, module))
+    return [(ident, titles[ident]) for ident, parent, entry in entries(plot)
+            if parent is not None and ident in titles and ident not in seen
+            and str((view.get(ident) or {}).get("status")) == "started"
+            and (not entry.get("involvedLocations") or here.intersection(entry["involvedLocations"]))]
+
+
 def parts_marked(module, *, root=".") -> set:
     """The parts that the game has closed by itself, open again or not: it does so once for each (_close_parts)."""
     from core.nql import occupants
@@ -1359,17 +1375,76 @@ def parts_marked(module, *, root=".") -> set:
     return {ident[len(prefix):] for ident in asked if ident.startswith(prefix)}
 
 
+_BECAME = dict(defeated="was defeated", fled="fled", surrendered="surrendered", departed="left", joined="joined the party", died="died")
+
+
+ENDED = " How it ended: %s."
+
+
+def _became(module, row, root) -> str:
+    """What the engine has on record of the end of those whom this part names, as a sentence behind its
+    label; "" where nobody of them has ended. "Get past the hound" does not say that it was killed."""
+    from core.nql import occupants
+
+    rows = quest_parts.ways(row).get("resolved") or []
+    if not rows:
+        return ""
+    known = {o.get("id"): o for o in (occupants._load(root) or {}).get("occupants") or []}
+    people, out = declared_people(module, root=root), []
+    for who in filter(None, (on_record(foe, module, known, people) for foe in rows)):
+        ends = [(e["outcome"], e["count"]) for e in who.get("tally") or [] if e.get("outcome") in _BECAME and e.get("count")]
+        if who.get("count") == 0 and ends and who.get("name"):
+            alone = sum(count for _, count in ends) == 1
+            out.append("%s %s" % (who["name"], _BECAME[ends[0][0]]) if alone else "%s (%s)" % (
+                who["name"], ", ".join("%d %s" % (count, outcome) for outcome, count in ends)))
+    return ENDED % "; ".join(dict.fromkeys(out)) if out else ""
+
+
+def _stopped(label) -> str:
+    """This label as a sentence with one end: its own ! or ?, else a full stop."""
+    text = " ".join(label.split()).rstrip(".")
+    return text if text[-1:] in ("!", "?") else text + "."
+
+
 def _part_done(module, key, row, root) -> bool:
     from core.nql import occupants
 
-    request_id = "part:%s:%s" % (module, key)
-    line = "complete quest %s impact %s;" % (q(quest_id(module, key)), q(clean(row["label"])[0]))
+    request_id, became = "part:%s:%s" % (module, key), _became(module, row, root)
+    text = _stopped(row["label"]) + became if became else row["label"]
+    line = "complete quest %s impact %s;" % (q(quest_id(module, key)), q(clean(text)[0]))
     answer = occupants.request(line, request_id, root=root, bounded=True)
     if answer and answer.get("ok"):
         info("QUESTS: part done %s: %s" % (request_id, line), category="plot_updates")
         return True
     warning("QUESTS: part %s not recorded (%s)" % (key, (answer or {}).get("fault")), category="plot_updates")
     return False
+
+
+def _brought(own, view) -> Optional[str]:
+    """What the last of these parts brought is what the quest brought: its newest words, or None."""
+    ahead = [quest_parts.before(own, key) for key in own]
+    last = [key for key in own if not any(key in keys for keys in ahead)] or own
+    texts = [(e.get("tick") or 0, n, e["text"]) for n, key in enumerate(last)
+             for e in (view.get(key) or {}).get("log") or [] if e.get("text")]
+    return max(texts)[2] if texts else None
+
+
+def as_it_ended(module, quests, *, root=".") -> Dict[str, Any]:
+    """The ended ``quests`` ({id: entry}) with parts as the writer of the player's journal reads them: one whose own parts
+    are all done was done, and passed over nothing, though the engine closed it before an earlier one. Where the
+    storyteller said why the story went ahead, that stays as it stands. Never the storyteller's or the reviewer's text."""
+    module = (module or "").replace(" ", "_")
+    parts = {key: own for key, own in played_parts(root, module).items() if (quests.get(key) or {}).get("status") == COMPLETED}
+    parts = {key: own for key, own in parts.items() if any(e.get("ahead") for e in quests[key].get("log") or [])}
+    view, out = quest_view(module, root=root) or {} if parts else {}, dict(quests)
+    titles = _titles(module, root) if parts else {}
+    engines = {clean(WENT_ON % name)[0] for name in (*titles, *titles.values())}  # its own reasons, as _ahead writes them
+    for ident, own in parts.items():
+        if all((view.get(key) or {}).get("status") == "completed" for key in own):
+            out[ident] = dict(quests[ident], log=[
+                dict(entry, ahead=[], reason="", text=entry.get("text") or _brought(own, view) or "")
+                if entry.get("ahead") and (entry.get("reason") or "") in engines else entry for entry in quests[ident]["log"]])
+    return out
 
 
 def _close_with_parts(module, root) -> List[str]:
@@ -1396,11 +1471,8 @@ def _close_with_parts(module, root) -> List[str]:
         ended = _begun_before(ident, set().union(*map(quest_parts.rooms, own.values())), view, module, root)
         if ended is None:
             continue
-        # What the last part brought is what the quest brought.
-        last = [key for key in own if not any(key in keys for keys in ahead.values())] or own
-        texts = [(e.get("tick") or 0, n, e["text"]) for n, key in enumerate(last)
-                 for e in view[key].get("log") or [] if e.get("text")]
-        line = _done_line(module, ident, view, ended, max(texts)[2] if texts else None, root)
+        text = _brought(own, view)
+        line = _done_line(module, ident, view, ended, text, root)
         request_id = "parts:%s:%s" % (module, ident)
         answer = occupants.request(line, request_id, root=root, bounded=True)
         if not answer or not answer.get("ok") or answer.get("historical"):
@@ -1409,7 +1481,7 @@ def _close_with_parts(module, root) -> List[str]:
                         category="plot_updates")
             continue
         closed += [*ended, ident]
-        checks_state.add_quest_note(request_id, _closed_note(ident, max(texts)[2] if texts else ""), kind="typed_close")
+        checks_state.add_quest_note(request_id, _closed_note(ident, text or ""), kind="typed_close")
         info("QUESTS: %s/%s closed with its last part" % (module, ident), category="plot_updates")
     return closed
 
@@ -1700,7 +1772,7 @@ def _go_on(module, root, deeds) -> List[str]:
 
     view = quest_view(module, root=root) or {}
     plot = played_plot(root, module)
-    places, titles = _step_places(plot), _titles(module, root)
+    places, titles, parts = _step_places(plot), _titles(module, root), played_parts(root, module)
     begun = [ident for ident in places if str((view.get(ident) or {}).get("status")) == "started"]
     if not begun:
         return []
@@ -1736,10 +1808,14 @@ def _go_on(module, root, deeds) -> List[str]:
         ident, later = next((row for row in left if not any(row2[0] in before[row[0]] for row2 in left)), left[0])
         left.remove((ident, later))
         waits = [r for r in view[ident].get("open") or [] if _short(r) not in over]
-        if not waits and _last(view[ident], "reopened") is None and _deed(ident, deeds, view, module, root) == "done":
+        done = _last(view[ident], "reopened") is None and _deed(ident, deeds, view, module, root) == "done"
+        if not waits and done:
             continue  # the typed closing that follows has the author's words
         request_id = "went-on:%s:%s:%d" % (module, ident, len(view[ident].get("log") or []))
         line = _end_line(module, ident, view, over, later, titles)
+        brought = _brought(parts[ident], view) if done and ident in parts else None
+        if brought:  # done before its turn: with what its parts brought, as if nothing had stood open before it
+            line = line[:-1] + " impact %s;" % q(brought)
         answer = occupants.request(line, request_id, root=root, bounded=True)
         if not answer or not answer.get("ok"):
             warning("QUESTS: %s not ended (%s)" % (ident, (answer or {}).get("fault")), category="plot_updates")

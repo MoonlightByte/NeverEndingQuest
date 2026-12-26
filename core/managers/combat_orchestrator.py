@@ -753,6 +753,11 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
         )
         numbers = (sum(len(group) for group in faces)
                    if isinstance(faces, list) and all(isinstance(group, list) for group in faces) else 0)
+        if (isinstance(faces, list) and all(group == [] for group in faces)
+                and intent.get("requiresPlayerInput")):
+            # No dice came with the line, and the reply asks for them (or something else) again.
+            intent.pop("playerRoll")
+            continue
         # The planner may have miscopied a good answer: it is corrected once before the player is asked.
         told = isinstance(correction, dict) and isinstance((correction.get("details") or {}).get("playerRoll"), dict)
         miscounted = told and numbers > 0 and numbers != sum(count for count, _sides in terms)
@@ -803,6 +808,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
                 requested_dc=previous.get("requestedDc"),
                 attack_binding=previous.get("attackBinding"),
                 weapon_roll=previous.get("weaponRoll"),
+                dice_refused=True,
                 timeout_seconds=None,
             )
             message = (_each_die_ask(previous, terms) if miscounted
@@ -849,9 +855,13 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
 def _answered_rolls(pending, kept=None):
     """#1111: this turn's answered model roll requests, oldest first. A request
     exchange carries the typed requestedRoll (a code phase's ask carries only
-    requestedDie and is never counted); the next exchange answers it. Faces
-    are the game's stored rolledFaces, else the player's faces 3b accepted on
-    an earlier attempt of this window (``kept``, by answer index), else None."""
+    requestedDie and is never counted); the next exchange answers it when dice
+    came in with it. Faces are the game's stored rolledFaces, else the player's
+    faces 3b accepted on an earlier attempt of this window (``kept``, by answer
+    index), else None: bare numbers or the dice tray's line, or an answer read
+    in an earlier window (``diceRead``).
+    Any other line, a question say, leaves the request open, and so do dice
+    that did not fit it (``diceRefused``): T096 may ask for the same dice again."""
     exchanges = pending.get("playerExchanges") if isinstance(pending, dict) else None
     exchanges = exchanges if isinstance(exchanges, list) else []
     answered = []
@@ -868,6 +878,12 @@ def _answered_rolls(pending, kept=None):
             faces, source = deepcopy(answer["rolledFaces"]), "game"
         else:
             faces, source = deepcopy(answer.get("verifiedWeaponFaces") or (kept or {}).get(index)), "player"
+            said = str(answer.get("playerInput") or "")
+            if (faces is None and answer.get("diceRead") is not True
+                    and not (_FACE_LIST.match(said) or _TRAY_SENTENCE.match(said))):
+                continue
+            if answer.get("diceRefused") is True:
+                continue
         phase = str(request.get("requestedPhase") or "").strip().casefold()
         answered.append({"phase": phase, "requestedRoll": request.get("requestedRoll"),
                          "terms": [list(term) for term in terms], "faces": faces, "source": source})
@@ -3560,7 +3576,7 @@ def _bound_attack_entry(encounter, characters, record, intent):
     return entry
 
 
-def _player_weapon_takeover(encounter, characters, pending, batch):
+def _player_weapon_takeover(encounter, characters, pending, batch, kept=None):
     """(record, entry) when the window opens with the human player's plain
     melee weapon swing or ammunition shot (D-HC-1), a cast of a recorded spell attack (#672), of a
     recorded save spell, save first (#723), or of an auto-hit spell (#652); None keeps today's path. The other
@@ -3576,7 +3592,7 @@ def _player_weapon_takeover(encounter, characters, pending, batch):
     if intent is None or intent.get("actorId") != actor_ids[0] or intent.get("mode") != "adjudicated":
         return None
     other_save = _other_spell_saver(intent, encounter)
-    if other_save and _answered_rolls(pending):
+    if other_save and _answered_rolls(pending, kept):
         # A previous answer could be this spell's damage. Do not reopen its dice.
         return None
     if not other_save and not _request_is_the_swings(intent.get("requiresPlayerInput")):
@@ -5439,7 +5455,7 @@ def execute_agentic_turn(
                     "bound_proof": (record, bound_intent),
                 }
             else:
-                takeover = _player_weapon_takeover(encounter, characters, pending, batch)
+                takeover = _player_weapon_takeover(encounter, characters, pending, batch, accepted_faces)
             if takeover is not None:
                 # Item 3: the player's plain melee swing. Code asks for the
                 # d20 now; the dice, not another model pass, finish the window.

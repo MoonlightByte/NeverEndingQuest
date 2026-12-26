@@ -8,9 +8,14 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Tuple
 
-from utils.enhanced_logger import warning
+from utils.enhanced_logger import info, warning
 
-from ..compilers import compile_area_binding, compile_redundant_binding_mechanics, leave_out_undrawable_ways
+from ..compilers import (
+    askers_on_the_road,
+    compile_area_binding,
+    compile_redundant_binding_mechanics,
+    leave_out_undrawable_ways,
+)
 from ..contracts import (
     AcceptedAreaBinding,
     AcceptedOutline,
@@ -93,6 +98,10 @@ def run(
         for area, ways in left_out.items():
             warning(f"T099: {area} goes on without these ways, which no grid can draw: {ways}", category="module_generation")
         compile_metrics["deterministicUndrawableWaysLeftOut"] = sum(map(len, left_out.values()))
+        candidate, on_the_road = askers_on_the_road(candidate, outline_value)
+        for thread, where in on_the_road.items():
+            info(f"T099: the road goes by the place of the one who asks in {thread}: {where}", category="module_generation")
+        compile_metrics["deterministicAskersPutOnTheRoad"] = len(on_the_road)
         accepted_binding = candidate
         return {**metrics, **compile_metrics}
 

@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from types import SimpleNamespace
 
-from core.nql import experience, genesis, occupants
-from utils.enhanced_logger import warning
+from core.nql import checks, experience, genesis, occupants
+from utils.enhanced_logger import info, warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
 from utils.roster_conversion import DECLARATION, Game, load, seeds
 from utils.state_transaction import (
@@ -33,6 +33,7 @@ STALE = "The event changed. Use its current state."
 REFUSE_AWARD = "Remove awardExperience. The engine awards XP."
 PUZZLE_ID = "Use a listed local puzzle ID."
 PUZZLE_LINK = "Settle the linked occupant before recording the solve."
+PAY_LEVELS = "payLevels"  # in a declaration: {areaId: level}, where an area pays by another level than is written on it
 PUZZLE_CR = {"minor": 0.5, "standard": 1, "major": 2, "milestone": 4}
 _EPOCH_UNAVAILABLE = object()
 # A creature that can be paid for but has no stat block yet, so no amount either.
@@ -64,6 +65,8 @@ PASSED = frozenset(("updatePlot", "updateTime", "moveOccupant"))
 # very one the settlement hangs on.
 SEARCHES = frozenset(("skill:investigation", "skill:perception"))
 STAND_DOWN = "standDown"
+# The checks that deal with a foe. Any other may only have got the party past them.
+DEALS = frozenset(("skill:animal-handling", "skill:persuasion", "skill:intimidation"))
 
 
 class SettlementChanged(RuntimeError):
@@ -221,6 +224,8 @@ class Origin:
     foes: tuple = field(default=(), compare=False, repr=False)
     # Who of the foes, still hostile on the record, has never noticed the party: it hides here.
     unaware: tuple = field(default=(), compare=False, repr=False)
+    # (occupant id, the engine's row) of each foe who is hostile on the record.
+    hostile: tuple = field(default=(), compare=False, repr=False)
     # Who is here, not hostile on the record, and nobody the module lists as a threat.
     bystanders: tuple = field(default=(), compare=False, repr=False)
     # Whose fate at this place is on the record: (occupant id, name, outcome, kind).
@@ -579,13 +584,16 @@ def _place_rating(seed, root, heads):
 
 
 def _area_level(root, module, place):
-    """The recommended level of an area, by its own id or by one of its locations, or None."""
+    """The level by which an area pays, by its own id or by one of its locations, or None: what the declaration keeps
+    for it, else its recommended level."""
     for path in sorted(glob.glob(os.path.join(root, "modules", glob.escape(module), "areas", "*.json"))):
         with open(path, encoding="utf-8") as stream:
             area = json.load(stream)
         if place and (area.get("areaId") == place
                       or any(row.get("locationId") == place for row in area.get("locations") or [])):
-            level = area.get("recommendedLevel")
+            path = os.path.join(root, "modules", module, DECLARATION)
+            kept = load(path).get(PAY_LEVELS) if os.path.exists(path) else None
+            level = (kept or {}).get(area.get("areaId"), area.get("recommendedLevel"))
             if type(level) is int:
                 return level
     return None
@@ -967,7 +975,9 @@ def _origin(root, tracker, live, paid, owed=()):
     return Origin(module, place, members, tuple(sorted(eligible.items())) if members else (), puzzles,
                   _puzzle_members(tracker, members) if puzzles else (),
                   groups=tuple(sorted(groups.items())), standing=standing, stood_down=stood_down,
-                  foes=foes, unaware=unaware, bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
+                  foes=foes, unaware=unaware,
+                  hostile=tuple((oid, rows[oid]) for oid in foes if rows[oid].get("attitude") == "hostile"),
+                  bystanders=bystanders, settled=_settled(rows, place), beaten=_beaten(rows, place),
                   cleared=_cleared(rows, place))
 
 
@@ -1040,6 +1050,60 @@ def is_stand_down(action):
     params = action.get("parameters")
     return (isinstance(params, dict) and params.get("resolutionMethod") == STAND_DOWN
             and str(params.get("attitude") or "").strip().lower() in ("friendly", "indifferent"))
+
+
+def befriends(action):
+    """Someone becomes friendly, and the reply names no stand-down."""
+    params = action.get("parameters") if isinstance(action, dict) else None
+    return (isinstance(params, dict) and action.get("action") == "setOccupantAttitude" and not is_stand_down(action)
+            and str(params.get("attitude") or "").strip().lower() == "friendly")
+
+
+def undecided(actions):
+    """The reply makes a friend beside a check that may decide it, or a fight that it opens: nobody is won over yet."""
+    return any(map(befriends, actions)) and any(
+        isinstance(action, dict) and (action.get("action") == "createEncounter"
+                                      or action.get("action") == "rollCheck" and not is_search(action)) for action in actions)
+
+
+def before_the_die(actions, tracker):
+    """What a named stand-down of the same foe would hear in such a reply (`problem`), or None: the die comes first."""
+    if not undecided(actions):
+        return None
+    origin = freeze(tracker)
+    rows = _friends_named(actions, origin)
+    return problem(rows, origin) if rows is not actions else None
+
+
+def _friends_named(actions, origin):
+    """The rows, where a foe who becomes friendly stands down by name; the very same list when there is none."""
+    won = [befriends(action) and isinstance(action["parameters"].get("occupantId"), str)
+           and action["parameters"]["occupantId"].strip() in origin.foes for action in actions]
+    return [dict(action, parameters=dict(action["parameters"], resolutionMethod=STAND_DOWN)) if friend else action
+            for action, friend in zip(actions, won)] if any(won) else actions
+
+
+def joiners(actions):
+    """The ids of those whom a reply takes into the party."""
+    rows = [action["parameters"] for action in actions if isinstance(action, dict)
+            and action.get("action") == "updatePartyNPCs" and isinstance(action.get("parameters"), dict)]
+    return [row["occupantId"].strip() for row in rows
+            if row.get("operation") == "add" and isinstance(row.get("occupantId"), str)]
+
+
+def with_friends_made(actions, origin):
+    """An approved reply's rows, where a foe who becomes friendly stands down: they are befriended, so they are paid as
+    any other threat that gives up (#2577). Settlements come first, as ever. The rows stay as they are where the reply
+    has no use for that; `win_over` then settles it when the row is applied, or before the party leaves."""
+    kinds = [action.get("action") if isinstance(action, dict) else None for action in actions]
+    if "transitionLocation" in kinds and not settled_before_travel(actions, origin):
+        return actions
+    rows = _friends_named(actions, origin)
+    if rows is actions or any(map(is_puzzle, actions)):
+        return actions
+    settled = [is_settlement(action, origin) for action in rows]
+    rows = [row for first in (True, False) for row, own in zip(rows, settled) if own is first]
+    return actions if problem(rows, origin) is not None else rows
 
 
 def needs_origin(action):
@@ -1279,8 +1343,7 @@ def is_search(action):
     if not isinstance(action, dict) or action.get("action") != "rollCheck":
         return False
     params = action.get("parameters")
-    return (isinstance(params, dict) and "hazardId" not in params
-            and isinstance(params.get("stat"), str) and params["stat"] in SEARCHES)
+    return isinstance(params, dict) and "hazardId" not in params and checks.stat_id(params.get("stat")) in SEARCHES
 
 
 def _taken_along(changes, settlements):
@@ -1626,10 +1689,69 @@ def _stage(root, live, origin, action, request, group=None):
     return stage(root, live, origin, action["parameters"], request, group)
 
 
-def commit(candidate, action, approval, *, current, root=".", changes=()):
+def dealt_with(won, root="."):
+    """A won check deals with the foe at whom it was aimed (#2577): one of the kinds in DEALS, that an open part of a quest
+    names beside a foe of the same place. It hangs on the check alone, whatever becomes of the part. ``won``: the check's
+    typed record (checks_runtime._won_record), or None."""
+    if not isinstance(won, dict) or won.get("missed") or won["stat"] not in DEALS:
+        return
+    from core.combat.invocation import InvocationSupersededError
+    from utils import quest_parts
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    try:
+        foes = quest_parts.aimed_at(won, root=root)
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # these end the turn by design (#1108)
+    except Exception as exc:  # fail forward: the check stands
+        warning("EVENT XP: the foe of a won check was not read (%s: %s)" % (type(exc).__name__, exc), category="xp_tracking")
+        return
+    for oid in foes:
+        win_over(oid, "indifferent", hostile=True, root=root)
+
+
+def win_over(oid, attitude="friendly", *, joined=False, hostile=False, root="."):
+    """A listed foe at the party's place becomes a friend, joins, or was dealt with by a won check: their stand-down is
+    recorded and paid here, once, as if a reply had named it (#2577). True when it was. Nobody else is touched, and a
+    fault costs only the pay. ``joined``: they are on the roster already and share nothing. ``hostile``: only one who is
+    hostile on the record."""
+    from core.combat.invocation import InvocationSupersededError
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+    from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
+
+    try:
+        without = oid if joined else None
+        tracker = _without(load_json_file(os.path.join(root, "party_tracker.json")) or {}, without)
+        origin = freeze(tracker, root)
+        if oid not in origin.foes or hostile and oid not in dict(origin.hostile):
+            return False
+        action = {"action": "setOccupantAttitude", "parameters": {
+            "occupantId": oid, "attitude": attitude, "resolutionMethod": STAND_DOWN}}
+        rate([action], origin)
+        candidate = json.dumps({"actions": [action]})
+        commit(candidate, action, Approval(candidate, origin), current=raise_if_save_stopped, root=root, without=without)
+        info("EVENT XP: %s was won over" % oid, category="xp_tracking")
+        return True
+    except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+        raise  # these end the turn by design (#1108)
+    except Exception as exc:
+        warning("EVENT XP: %s was won over and not paid (%s: %s)" % (oid, type(exc).__name__, exc), category="xp_tracking")
+        return False
+
+
+def _without(tracker, oid):
+    """The tracker without the companion who has this occupant id."""
+    if oid is None:
+        return tracker
+    return dict(tracker, partyNPCs=[row for row in tracker.get("partyNPCs") or []
+                                    if not (isinstance(row, dict) and row.get("occupantId") == oid)])
+
+
+def commit(candidate, action, approval, *, current, root=".", changes=(), without=None):
     """Apply one settlement at its reviewed action position before publication.
     The first one of a reply takes what it carries into the same write; the
-    caller has prepared the sheet changes."""
+    caller has prepared the sheet changes. ``without``: a companion who has no part in it."""
     from core.managers.campaign_manager import _visible_transition_lock
 
     if approval is None or approval.candidate != candidate:
@@ -1645,7 +1767,7 @@ def commit(candidate, action, approval, *, current, root=".", changes=()):
         recover_locked(root)
         coordinator = _coordinator(root)
         ledger_before, ledger = _ledger(coordinator, root)
-        tracker = coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value
+        tracker = _without(coordinator.read_snapshot(os.path.join(root, "party_tracker.json")).value, without)
         live_path = occupants.document_path(root)
         before = coordinator.read_snapshot(live_path)
         live = before.value
