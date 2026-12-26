@@ -688,6 +688,11 @@ def _who(module, _, party, live, folder, authored, root):
     return _WHO_STORYTELLER % (_sentence(here), absent), _WHO_REVIEWER % (_sentence(here), absent)
 
 
+def _writable(text):
+    """The text without what UTF-8 cannot hold: JSON may carry half an emoji, and no request can be sent with one."""
+    return text.encode("utf-8", "ignore").decode("utf-8") if isinstance(text, str) else text
+
+
 def _left_behind(read, named, words):
     module, _, party, live, *_ = read
     place = "loc:%s/%s" % (module, party["worldConditions"]["currentLocationId"])
@@ -696,16 +701,16 @@ def _left_behind(read, named, words):
     companions = [row for row in party.get("partyNPCs") or () if isinstance(row, dict)]
     ids = {row.get("occupantId") for row in companions} | set(named)
     # A companion can have a second record of their own at a place, "Name, what they do": they go along as it is.
-    names = [name.casefold() for name in (_label(row.get("name")) for row in companions) if name]
+    names = [name.casefold() for name in (_label(_writable(row.get("name"))) for row in companions) if name]
     left = []
     for row in live["occupants"]:
-        name = _label(row.get("name"))
+        name = _label(_writable(row.get("name")))
         if (not name or row.get("location") != place or row.get("kind") != "person" or row.get("attitude") == "hostile"
                 or row.get("count", 1) == 0 or row["id"] in ids
                 or any(name.casefold() == known or name.casefold().startswith(known + ",") for known in names)):
             continue
         left.append(name)
-    return _LEFT_BEHIND % ("; ".join(left), words) if left else None
+    return _LEFT_BEHIND % ("; ".join(left), _writable(words)) if left else None
 
 
 def _crowd(row):

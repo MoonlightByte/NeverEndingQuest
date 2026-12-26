@@ -6582,6 +6582,37 @@ def test_the_reviewer_hears_whom_a_move_leaves_behind(three_forges):
     assert quest_leads.left_behind("Three Cold Forges", set(), words) is None
 
 
+def test_half_an_emoji_in_that_note_does_not_stop_the_request(three_forges):
+    """JSON may carry half an emoji, and the client cannot write it: only that half goes, from the words and from a name."""
+    import json
+    import httpx
+    import openai
+    from utils import quest_leads
+    game = three_forges
+    game.stand("V02", [("V01", "V02")])
+    party = json.loads(Path("party_tracker.json").read_text())
+    Path("party_tracker.json").write_text(json.dumps(dict(party, partyNPCs=[dict(name="Tarn \ud83dHollis")])))
+    people = [dict(id="occ:Three_Cold_Forges/V02/" + key, name=name, kind="person", attitude="friendly",
+                   location="loc:Three_Cold_Forges/V02", count=1)
+              for key, name in (("oda", "Reeve \ude00Oda Br\u00e4ck"), ("tarn", "Tarn Hollis, a charcoal burner"))]
+    Path("live_state.json").write_text(json.dumps(dict(game.live, occupants=people)))
+    words = json.loads('"Oda \\ud83d\u201cwaits\u201d, 100% \\ud83d\\udd25\\ud83d"')
+    note = quest_leads.left_behind(game.module, set(), words)
+    assert note == _LEFT % ("Reeve Oda Br\u00e4ck", "Oda \u201cwaits\u201d, 100% \U0001f525")
+    written = []
+
+    def serve(request):
+        written.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(200, json=dict(id="1", object="chat.completion", created=0, model="m", choices=[]))
+
+    with openai.OpenAI(api_key="x", max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(serve))) as client:
+        send = lambda text: client.chat.completions.create(model="m", messages=[dict(role="system", content=text)])  # noqa: E731
+        send(note)
+        with pytest.raises(UnicodeEncodeError):
+            send(words)  # as it stood in the draft
+    assert written == [note]
+
+
 def test_the_note_on_those_left_behind_goes_with_the_unread_words_alone(reviewed, monkeypatch):
     """Seat 47, screen 100: Mara went along in the words, and no action moved her."""
     from utils import quest_leads
