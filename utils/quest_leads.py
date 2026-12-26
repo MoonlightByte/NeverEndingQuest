@@ -139,6 +139,12 @@ _LEFT_OPEN = (
     'by itself: only updatePlot with "completed" for %s closes it, and this draft sends none. If this draft tells, or the '
     "story before it shows, that its aim is reached, the draft needs that action: reject it when it is missing. If its aim "
     "is not reached yet, the draft needs none: do not reject it for that.")
+# For the reviewer alone, on a move whose words nobody will read: the people whom the draft leaves here, and those words.
+_LEFT_BEHIND = (
+    "Engine note for this review. This draft leaves these people where they are: %s. If the storyteller's own words below "
+    "have one of them go along with the party, reject the draft, category travel, and say that this person's moveOccupant "
+    "to the stop is missing. A person who stays, sees the party off, points the way or declines is right as it is. Judge "
+    "nothing else in these words; the player will not see them. The storyteller's words: %s")
 _WAY_BACK = ", the way the party came"
 _WAY_HARD = "; it may be too hard for the hero yet, say so"
 # In module_declaration.json: [{"from": place id, "to": place id, "quiet": true or left out}]
@@ -258,6 +264,12 @@ def left_open(module, ident, actions, *, root=".") -> Optional[str]:
             and quests._named_quest(action["parameters"], module, {ident: title}) == ident for action in actions):
         return None
     return _LEFT_OPEN % (title, ident, ident)
+
+
+def left_behind(module, named, words, *, root=".") -> Optional[str]:
+    """The reviewer's note on a move whose words (``words``) nobody will read, or None: nobody at the party's place is
+    left behind by it. ``named`` are the occupant ids that its actions name."""
+    return _read(module, None, root, lambda *read: _left_behind(read, named, words))
 
 
 def with_parts(notes, told):
@@ -674,6 +686,31 @@ def _who(module, _, party, live, folder, authored, root):
     away = {row["id"]: _label(row["name"]) for row in there if row["location"] != place}
     absent = "".join(_ABSENT % away[key] for key in mark.get("notHere", ()) if away.get(key))
     return _WHO_STORYTELLER % (_sentence(here), absent), _WHO_REVIEWER % (_sentence(here), absent)
+
+
+def _writable(text):
+    """The text without what UTF-8 cannot hold: JSON may carry half an emoji, and no request can be sent with one."""
+    return text.encode("utf-8", "ignore").decode("utf-8") if isinstance(text, str) else text
+
+
+def _left_behind(read, named, words):
+    module, _, party, live, *_ = read
+    place = "loc:%s/%s" % (module, party["worldConditions"]["currentLocationId"])
+    if not _party_stands(party, live, place):
+        return None
+    companions = [row for row in party.get("partyNPCs") or () if isinstance(row, dict)]
+    ids = {row.get("occupantId") for row in companions} | set(named)
+    # A companion can have a second record of their own at a place, "Name, what they do": they go along as it is.
+    names = [name.casefold() for name in (_label(_writable(row.get("name"))) for row in companions) if name]
+    left = []
+    for row in live["occupants"]:
+        name = _label(_writable(row.get("name")))
+        if (not name or row.get("location") != place or row.get("kind") != "person" or row.get("attitude") == "hostile"
+                or row.get("count", 1) == 0 or row["id"] in ids
+                or any(name.casefold() == known or name.casefold().startswith(known + ",") for known in names)):
+            continue
+        left.append(name)
+    return _LEFT_BEHIND % ("; ".join(left), _writable(words)) if left else None
 
 
 def _crowd(row):
