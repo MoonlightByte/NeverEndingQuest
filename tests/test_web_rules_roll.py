@@ -3762,6 +3762,32 @@ def test_a_threat_that_leaves_beside_a_bystander_is_paid_alone(group_game):
 
 
 @POST
+def test_a_guard_away_from_home_goes_along_by_the_id_that_a_reply_gets_wrong(group_game):
+    """Seat 48, screen 065, with the engine itself: Bex of RO03 stands at RO01, and the reply says RO01/caravan_guard_bex."""
+    import json
+    import main
+
+    game, occupants = group_game, group_game.occupants
+    bex, wrong = ("occ:%s/%s/caravan_guard_bex" % (game.module, place) for place in ("RO03", "RO01"))
+    act = lambda oid, to, ident: occupants.apply_dm_action(  # noqa: E731
+        "moveOccupant", {"occupantId": oid, "locationId": to}, ident, game.module, "RO01")
+    assert act(bex, "RO01", "dm:1")["ok"]
+    refusal = act(wrong, "RO03", "dm:2")["correction"]
+    assert "; the ids on record with that last part: %s. " % bex in refusal
+    assert occupants.escort_problem({"occupantId": wrong, "locationId": "RO03"}, game.module, "RO01", "RO03")
+    party = dict(game.party, worldConditions=dict(game.party["worldConditions"], currentLocationId="RO01"))
+    for action, more in (("moveOccupant", {"locationId": "RO03"}), ("setOccupantAttitude", {"attitude": "friendly"}),
+                         ("resolveOccupant", {"outcome": "departed", "reason": "home"})):
+        draft = json.dumps({"narration": "Bex nods.", "actions": [{"action": action, "parameters": {"occupantId": wrong, **more}}]})
+        text, written = main._people_by_record(draft, party)
+        assert written == {bex: wrong} and text == draft.replace(wrong, bex)
+        # A follow-up of the storyteller's own, which nobody reviews, is read alike.
+        assert main._review_fresh_membership_candidate(draft, party, [], player_input="Come.")["candidate"] == text
+    assert occupants.escort_problem({"occupantId": bex, "locationId": "RO03"}, game.module, "RO01", "RO03") is None
+    assert act(bex, "RO03", "dm:3")["ok"]
+
+
+@POST
 def test_the_reviewer_sees_the_plain_departure_and_it_is_what_is_approved(group_game, monkeypatch):
     import json
     import main

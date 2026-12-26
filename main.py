@@ -14854,6 +14854,7 @@ def _review_fresh_membership_candidate(
 
     if turn_roster is None:
         turn_roster = action_handler.TurnRoster.get(action_handler.turn_key(invocation_claim))
+    response, _ = _people_by_record(response, party)
     normalized, record = _normalize_dm_candidate(response, party)
     from utils.provider_gateway import in_play_builds_allowed
     if not in_play_builds_allowed() and _strip_hosted_builds(response)[1]:
@@ -15779,6 +15780,38 @@ def _optional_turn_note(label, read):
         return None
 
 
+def _people_by_record(draft, party):
+    """#2577: (the draft with the engine's own id for each person whom it names by an id that no record has,
+    {that id: what the draft wrote}). The very same draft where there is nothing to mend or no record to read."""
+    from core.nql import occupants as _occupants
+
+    try:
+        data = json.loads(draft, object_pairs_hook=_reject_duplicate_json_keys)
+        actions = data["actions"]
+    except (TypeError, ValueError, KeyError):
+        return draft, {}  # the structure check answers this one
+    ids = _optional_turn_note("People by record", lambda: _occupants.recorded_ids(
+        actions, party.get("module"), str((party.get("worldConditions") or {}).get("currentLocationId") or "")))
+    if not ids:
+        return draft, {}
+    _occupants.with_ids(actions, ids)
+    info("OCCUPANTS: the draft's ids are those on record now: %s" % ids, category="location_transitions")
+    return json.dumps(data), {real: written for written, real in ids.items()}
+
+
+def _as_asked_for(draft, written):
+    """#2577: the draft as its storyteller wrote it, for a reviewer who has sent back a move with somebody's id on
+    record and gets another one: shown the first id again, it would send every draft back. ``written`` is
+    {id on record: the id written}; only the rows that take somebody along are changed."""
+    if not written:
+        return draft
+    from core.nql import occupants as _occupants
+
+    data = json.loads(draft)
+    _occupants.with_ids(data["actions"], written, only="moveOccupant")
+    return json.dumps(data)
+
+
 def _review_dm_candidate(initial_candidate, **kwargs):
     """The shared review (_review_dm_candidate_body). #2065: on a hosted world
     an accepted result whose drafts had a build request removed carries
@@ -15846,6 +15879,7 @@ def _review_dm_candidate_body(
     refused_moves = getattr(scope, "refused_moves", set())
     # What the reviewer has read of a move and sent back in this review: its answer, once.
     refused_reads = {}
+    ids_written = {}  # of the draft at hand (_people_by_record)
 
     def require_current():
         if scope is not None and scope.is_superseded():
@@ -16157,6 +16191,7 @@ def _review_dm_candidate_body(
                         review_retry_status(retry_count)
                         continue
             if normalization is None:
+                ai_response_content, ids_written = _people_by_record(ai_response_content, party)
                 named_people = action_handler.named_occupants(ai_response_content)
                 normalized, normalization = _normalize_dm_candidate(
                     ai_response_content, party,
@@ -17025,9 +17060,11 @@ def _review_dm_candidate_body(
             words_unread = False
             move_steps = move_read = None
             read_before = False
+            shown = _as_asked_for(ai_response_content, {
+                real: written for real, written in ids_written.items() if real in trip_judged})
             if player_turn and approved_transition_plan is not None:
                 review_facts = {**planner_projection, "narrationStage": "after_commit"}
-                move_draft = json.loads(ai_response_content)
+                move_draft = json.loads(shown)
                 words_unread = _move_words_unread(move_draft["actions"], event_origin)
                 if normalization.get("movement"):
                     review_facts["movementOnly"] = normalization["movement"]
@@ -17052,10 +17089,10 @@ def _review_dm_candidate_body(
             draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open)))
             left_note = _left_behind(ai_response_content, party) if words_unread and not read_before else None
             validation_result = refused_reads.get(move_read) or validate_ai_response(
-                ai_response_content, player_input, validation_prompt,
+                shown, player_input, validation_prompt,
                 accepted_history, party,
                 npc_voice_batch=npc_voice_batch, transition_facts=review_facts,
-                invocation_claim=invocation_claim, normalization=reviewed_normalization,
+                invocation_claim=invocation_claim, normalization={**reviewed_normalization, "candidate": shown},
                 review_feedback=review_feedback, detached_context=detached_context,
                 module_snapshot=module_snapshot,
                 installed_module_references=installed_module_references,
@@ -17071,6 +17108,8 @@ def _review_dm_candidate_body(
                 **({"stop_note": stop_note} if stop_note else {}),
                 **({"left_note": left_note} if left_note else {}),
             )
+            if isinstance(validation_result, tuple) and validation_result[:2] == (True, shown):
+                validation_result = (True, ai_response_content, *validation_result[2:])
             require_current()
             if validation_result is _T065_EXHAUSTED:
                 return {

@@ -5621,6 +5621,7 @@ def reviewed(under_way, monkeypatch):
 
         def judge(text, *args, **kw):
             seen.append(json.loads(text)["actions"])
+            assert kw["normalization"]["candidate"] == text  # what the real reviewer reads
             game.unread.append(kw.get("words_unread", False))
             game.read.append(main._MOVE_WORDS_LINE if game.unread[-1] else json.loads(text)["narration"])
             game.stop_notes.append(kw.get("stop_note"))
@@ -6580,6 +6581,144 @@ def test_the_reviewer_hears_whom_a_move_leaves_behind(three_forges):
     assert note(stands="loc:Three_Cold_Forges/V01") is None
     Path("live_state.json").write_text("{}")
     assert quest_leads.left_behind("Three Cold Forges", set(), words) is None
+
+
+def _smiths(monkeypatch, game, *rows, here="V02"):
+    """The records of an adventure with three smithies: (home, last part, where they stand now[, changes])."""
+    import json
+    from core.nql import occupants
+    monkeypatch.setattr(occupants, "request", lambda *a, **kw: None)  # read from the file alone
+    game.stand(here, [("V01", here)])
+    people = [{**dict(id="occ:Three_Cold_Forges/%s/%s" % (home, key), name=key.title(), kind="person", attitude="friendly",
+                      location="loc:Three_Cold_Forges/" + now, count=1), **dict(*more)} for home, key, now, *more in rows]
+    Path("live_state.json").write_text(json.dumps(dict(game.live, occupants=people)))
+
+
+_BORIN = ("V03", "borin", "V02")  # of the third smithy, on the road with the party
+
+
+@pytest.mark.parametrize("rows, written, action, want", [
+    ([_BORIN], "V02/borin", "moveOccupant", "V03/borin"),
+    ([_BORIN], "V02/borin", "resolveOccupant", "V03/borin"),
+    ([_BORIN], "V02/borin", "setOccupantAttitude", "V03/borin"),
+    ([_BORIN], "V02/borin", "returnOccupant", "V03/borin"),
+    ([_BORIN], "V02/borin", "updatePartyNPCs", "V03/borin"),
+    ([_BORIN], " V99/borin", "moveOccupant", "V03/borin"),  # a place that is none
+    # An id on record is always the one meant, wherever they stand.
+    ([_BORIN], "V03/borin", "moveOccupant", None),
+    ([_BORIN, ("V01", "borin", "V01")], "V01/borin", "resolveOccupant", None),
+    # Another smith of that name: at home elsewhere they are no matter, here the engine does not choose.
+    ([_BORIN, ("V01", "borin", "V01")], "V02/borin", "resolveOccupant", "V03/borin"),
+    ([_BORIN, ("V01", "borin", "V02")], "V02/borin", "moveOccupant", None),
+    ([_BORIN, ("M01", "borin", "V02", dict(kind="creatures"))], "V02/borin", "moveOccupant", None),
+    # Nobody here: only a move may mean somebody elsewhere, and only the one there is.
+    ([("V03", "borin", "V01")], "V02/borin", "moveOccupant", "V03/borin"),
+    ([("V03", "borin", "V01")], "V02/borin", "resolveOccupant", None),
+    ([("V03", "borin", "V01"), ("V01", "borin", "V03")], "V02/borin", "moveOccupant", None),
+    # Gone, a creature, another last part, no records.
+    ([("V03", "borin", "V02", dict(count=0))], "V02/borin", "moveOccupant", None),
+    ([("V03", "borin", "V02", dict(kind="creatures"))], "V02/borin", "moveOccupant", None),
+    ([_BORIN], "V02/bori", "moveOccupant", None),
+    ([], "V02/borin", "moveOccupant", None),
+])
+def test_a_person_away_from_home_is_found_by_the_last_part_of_the_id(three_forges, monkeypatch, rows, written, action, want):
+    import json
+    from core.nql import occupants
+    _smiths(monkeypatch, three_forges, *rows)
+    occ = lambda text: "occ:Three_Cold_Forges/" + text.strip()  # noqa: E731
+    acts = [dict(action=action, parameters=dict(occupantId=written.replace("V", "occ:Three_Cold_Forges/V"))), "x", dict(action="updateTime", parameters=None)]
+    found = occupants.recorded_ids(acts, "Three Cold Forges", "V02")
+    assert found == ({occ(written): occ(want)} if want else {})
+    before = json.dumps(acts)
+    occupants.with_ids(acts, found)
+    assert acts[0]["parameters"]["occupantId"].strip() == occ(want or written) and (want or json.dumps(acts) == before)
+
+
+def test_the_author_s_own_second_room_of_somebody_is_not_somebody_else(three_forges, monkeypatch):
+    """The author places the Borin of the third smithy in the second one too. Then V02/borin is that one, and never the
+    other Borin who stands there; resolveOccupant finds them by it already."""
+    from core.nql import occupants
+    from utils import quest_record
+    occ = lambda text: "occ:Three_Cold_Forges/" + text  # noqa: E731
+    acts = [dict(action="moveOccupant", parameters=dict(occupantId=occ("V02/borin"), locationId="V01"))]
+    monkeypatch.setattr(quest_record, "declared_people", lambda *a, **kw: {("V02", "borin"): occ("V03/borin")})
+    for home, want in (("V03", {occ("V02/borin"): occ("V03/borin")}), ("V01", {})):
+        _smiths(monkeypatch, three_forges, (home, "borin", "V02"))
+        assert occupants.recorded_ids(acts, three_forges.module, "V02") == want
+
+
+def test_the_ids_of_a_fight_are_read_alike_and_nothing_else_is(three_forges, monkeypatch):
+    from core.nql import occupants
+    _smiths(monkeypatch, three_forges, _BORIN)
+    right, wrong = "occ:Three_Cold_Forges/V03/borin", "occ:Three_Cold_Forges/V02/borin"
+    acts = [dict(action="createEncounter", parameters=dict(occupantIds={"npc:0": wrong, "monster:0": 3}, npcs=[wrong])),
+            dict(action="moveOccupant", parameters=dict(occupantId="occ:Another_World/V02/borin", locationId=wrong)),
+            dict(action="moveOccupant", parameters=dict(occupantId="borin", locationId="V01"))]
+    ids = occupants.recorded_ids(acts, three_forges.module, "V02")
+    assert ids == {wrong: right}
+    occupants.with_ids(acts, ids)
+    assert acts[0]["parameters"] == dict(occupantIds={"npc:0": right, "monster:0": 3}, npcs=[wrong])
+    assert [act["parameters"]["occupantId"] for act in acts[1:]] == ["occ:Another_World/V02/borin", "borin"]
+    for broken in (None, {}, [None, 3], [dict(action="moveOccupant")], [dict(parameters=dict(occupantIds=[]))]):
+        assert occupants.recorded_ids(broken, three_forges.module, "V02") == {}
+
+
+@pytest.fixture
+def bex_on_the_road(reviewed, monkeypatch):
+    """Seat 48, screen 065: Bex of the Trader's Rest stands with the party somewhere else."""
+    from types import SimpleNamespace
+    from core.nql import occupants
+    game = reviewed
+    del game.record["goal"], game.record["occupantIds"]
+    occ = "occ:The_Thornwood_Watch/%s/caravan_guard_bex"
+    live = dict(occupants=[dict(id=occ % "RO03", name="Caravan Guard Bex", kind="person", attitude="indifferent",
+                                location="loc:The_Thornwood_Watch/TW02", count=1)])
+    monkeypatch.setattr(occupants, "party_world", lambda *a, **kw: live)
+    along = lambda place: dict(action="moveOccupant", parameters=dict(occupantId=occ % place, locationId="TW05"))  # noqa: E731
+    return SimpleNamespace(game=game, live=live, right=along("RO03"), wrong=along("TW02"),
+                           go=[game.move("TW05"), game.clock])
+
+
+def test_a_reviewer_who_asks_for_an_id_that_is_none_gets_it_and_she_comes_along(bex_on_the_road):
+    """The reviewer sent the right id back and asked for one with the place where she stood. It is shown that one; what the
+    game books is the record's. Before, the engine refused it, and Bex stayed behind."""
+    import json
+    import main
+    from utils.capture.live_provider_call import LiveTurnScope
+    bex, turn = bex_on_the_road, LiveTurnScope()
+    drafts = [_saying("Bex comes with you.", *bex.go, row) for row in (bex.right, bex.wrong)]
+    result, accepted, seen = bex.game.run(turn, drafts, [False, True], category="travel")
+    assert result["status"] == "accepted" and accepted == [*bex.go, bex.right]
+    assert seen == [[*bex.go, bex.right], [*bex.go, bex.wrong]]
+    # The words of that second draft were not shown before: it is no repeated move.
+    assert bex.game.unread == [True, True]
+    # Only the row that takes her along is shown so: what else names her keeps the id on record.
+    heart = lambda row: dict(action="setOccupantAttitude", parameters=dict(  # noqa: E731
+        occupantId=row["parameters"]["occupantId"], attitude="friendly"))
+    data = json.dumps(dict(narration="x", actions=[bex.right, heart(bex.right)]))
+    ids = {row["parameters"]["occupantId"]: bex.wrong["parameters"]["occupantId"] for row in [bex.right]}
+    assert json.loads(main._as_asked_for(data, ids))["actions"] == [bex.wrong, heart(bex.right)]
+    assert main._as_asked_for(data, {}) is data
+    # The same turn reviewed once more still knows it; the next turn begins anew.
+    assert bex.game.run(turn, drafts[1:], [True])[2] == [[*bex.go, bex.wrong]]
+    assert bex.game.run(LiveTurnScope(), drafts[1:], [True])[1:] == ([*bex.go, bex.right], [[*bex.go, bex.right]])
+
+
+def test_a_draft_with_a_wrong_id_is_reviewed_with_the_one_on_record(bex_on_the_road, monkeypatch):
+    import main
+    from core.nql import occupants
+    from utils.capture.live_provider_call import LiveTurnScope
+    bex, draft = bex_on_the_road, None
+    draft = bex.game.draft(*bex.go, bex.wrong)
+    assert bex.game.run(LiveTurnScope(), [draft], [True])[1:] == ([*bex.go, bex.right], [[*bex.go, bex.right]])
+    # The right id, no action, no JSON, a key twice: the very same text, and nobody reads the records for nothing.
+    for text in (bex.game.draft(*bex.go, bex.right), bex.game.draft(), "They go.", "[]", "null",
+                 draft.replace('"narration"', '"narration": "x", "narration"')):
+        assert main._people_by_record(text, bex.game.party) == (text, {})
+    # Records that cannot be read leave the draft as it was, and the turn goes on.
+    monkeypatch.setattr(occupants, "party_world", Mock(side_effect=OSError("broken")))
+    assert main._people_by_record(draft, bex.game.party) == (draft, {})
+    assert bex.game.run(LiveTurnScope(), [draft], [True])[1] == [*bex.go, bex.wrong]
 
 
 def test_half_an_emoji_in_that_note_does_not_stop_the_request(three_forges):

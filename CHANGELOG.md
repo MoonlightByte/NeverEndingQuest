@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When somebody who comes along with you is away from their home, the game now finds them also when the storyteller or its reviewer names the wrong home for them. Until now such a person could stay behind, although they had said that they would come (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed

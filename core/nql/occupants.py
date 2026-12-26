@@ -1549,6 +1549,11 @@ def apply_dm_action(action_type: str, parameters: Any, request_id: str, module: 
                  category="location_transitions")
             return {"ok": True, "correction": None}
         problem = str(fault.get("message") or response.get("error") or "the engine refused it")
+        if action_type == "moveOccupant" and world_occupant(current.get("live_state"), oid) is None and _parts(oid):
+            alike = [o["id"] for o in (current.get("live_state") or {}).get("occupants") or []
+                     if o.get("count") != 0 and _parts(o.get("id"))[::2] == _parts(oid)[::2]]
+            if alike:
+                problem += "; the ids on record with that last part: %s" % ", ".join(alike)
         warning("OCCUPANTS: %s refused: %s (%s)" % (request_id, problem, line),
                 category="location_transitions")
         if recorded is not None:
@@ -1584,6 +1589,62 @@ def settle_person(live: Dict[str, Any], module: str, place: str, npc_name: str) 
     if len(present) == 1:
         return present[0]
     return None
+
+
+def recorded_ids(actions: Any, module: str, location_id: str, *, root: str = ".") -> Dict[str, str]:
+    """{id as a reply writes it: id on record} for each person of this reply whose id no record has (#2577). An id
+    keeps the place where somebody was first recorded, so away from home it is easily written with another place.
+    The one person with the same last part who stands at the party's place is meant; for a move, else the only one
+    in this adventure. Ids are compared by their typed parts alone. An id on record is always left as it is, and so
+    is one that could mean two, or a creature: the caller's own check refuses it."""
+    module = (module or "").replace(" ", "_")
+    named = [(oid, action.get("action") == "moveOccupant") for action, _, _, oid in _named_ids(actions)
+             if _parts(oid)[:1] == [module]]
+    if not named:
+        return {}
+    from utils.quest_record import declared_people
+
+    world = [o for o in (party_world(module, location_id, create=False, root=root) or {}).get("occupants") or []
+             if isinstance(o, dict)]
+    known, place = {o.get("id") for o in world}, place_id(module, location_id)
+    standing = [o for o in world if o.get("count") != 0]
+    found: Dict[str, str] = {}
+    for oid, moves in named:
+        if oid in known:
+            continue
+        _, room, tail = _parts(oid)
+        alike = [o for o in standing if _parts(o.get("id"))[::2] == [module, tail]]
+        meant = [o for o in alike if o.get("location") == place] or (alike if moves else [])
+        home = declared_people(module, root=root).get((room, tail))
+        if len(meant) == 1 and meant[0].get("kind") == "person" and home in (None, meant[0]["id"]):
+            found[oid] = meant[0]["id"]
+    return found
+
+
+def with_ids(actions: Any, ids: Dict[str, str], *, only: Optional[str] = None) -> None:
+    """Write these ids into the rows in place; with ``only``, into the rows of that action alone."""
+    for action, holder, key, oid in _named_ids(actions):
+        if oid in ids and only in (None, action.get("action")):
+            holder[key] = ids[oid]
+
+
+def _parts(occupant_id: Any) -> List[str]:
+    """[module, place, last part] of an occupant id, or []."""
+    parts = occupant_id[4:].split("/") if isinstance(occupant_id, str) and occupant_id.startswith("occ:") else []
+    return parts if len(parts) == 3 and all(parts) else []
+
+
+def _named_ids(actions: Any) -> List[Tuple[Dict[str, Any], Dict[str, Any], str, str]]:
+    """(row, where it stands, its key, the id) for each typed occupant id of a reply's rows."""
+    rows = []
+    for action in actions if isinstance(actions, list) else []:
+        parameters = action.get("parameters") if isinstance(action, dict) else None
+        if not isinstance(parameters, dict):
+            continue
+        slots = parameters.get("occupantIds")
+        for holder, keys in ((parameters, ["occupantId"]), (slots, list(slots) if isinstance(slots, dict) else [])):
+            rows += [(action, holder, key, holder[key].strip()) for key in keys if isinstance(holder.get(key), str)]
+    return rows
 
 
 def is_fallback_id(occupant_id: str) -> bool:
