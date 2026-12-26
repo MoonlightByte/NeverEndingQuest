@@ -142,6 +142,7 @@ class Adventure:
         self.area_name = {area["areaId"]: area["areaName"] for area in areas}
         self.items = {item["itemKey"]: item["name"] for item in (self.pack or {}).get("items") or []}
         self.puzzles = {row["id"]: row for row in self.declaration.get("puzzles") or []}
+        self.ties = {}  # {puzzle: "<place>/<occupant id>" of the foe who lets the party pass for it}, see _ties
         self.start = (self.declaration.get("start") or {}).get("locationId")
         # Where the party gets a thing: it lies in a room, or a puzzle there gives it.
         self.lies = {}
@@ -440,7 +441,8 @@ def _by_right(adv, quests, ends=False):
 
 
 def _claims(adv, quests):
-    """{(kind, subject): (quest id, number of the deed) with the first right to it}, of what is there already."""
+    """{(kind, subject): (quest id, number of the deed) with the first right to it}, of what is there already. The
+    puzzle of a foe belongs to the deed that names the foe: for the game the two are one mark."""
     first = {}
     for ends in (False, True):
         for quest in _by_right(adv, quests, ends):
@@ -448,6 +450,10 @@ def _claims(adv, quests):
                 for kind, key in ways(dict(deed, newCheck=None)):
                     if kind != "visit" and ends == (kind == "gone"):
                         first.setdefault((kind, _subject(adv, kind, key)), (quest["id"], n))
+    for puzzle, foe in adv.ties.items():
+        whose = first.get(("gone", _subject(adv, "gone", foe)))
+        if whose:
+            first["puzzle", puzzle] = whose
     return first
 
 
@@ -759,7 +765,12 @@ def _double_faults(adv, quests):
         by_deed = {}
         for row in rows:
             by_deed.setdefault(row[:2], row)
-        first, *others = sorted(by_deed.values(), key=lambda row: ranks[kind == "gone"][row[0]])  # noqa: B023
+        rows = sorted(by_deed.values(), key=lambda row: ranks[kind == "gone"][row[0]])  # noqa: B023
+        ends = users.get(("gone", _subject(adv, "gone", adv.ties[subject]))) if kind == "puzzle" and subject in adv.ties else None
+        if ends:  # the puzzle of a foe is the foe's: a deed that names the foe is judged by that
+            theirs = {row[:2] for row in ends}
+            rows = [min(ends, key=lambda row: ranks[True][row[0]]), *(row for row in rows if row[:2] not in theirs)]
+        first, *others = rows
         for quest, deed, key in others:
             if not adv.shared(kind, subject, first[0], quest):
                 yield quest, 'deed "%s": the %s %s marks already the deed "%s" of %s; give this deed a way of its own' % (
@@ -964,7 +975,40 @@ def _typed_copy(builder, candidate, folder):
     if not publish_location_declarations(folder, builder.config.module_name, declaration,
                                          getattr(builder, "_location_declarations", {}), [], write_declaration=True):
         (folder / "module_declaration.json").write_text(json.dumps(declaration), encoding="utf-8")
-    return Adventure(folder)
+    adv = Adventure(folder)
+    adv.ties = _ties(builder, candidate, folder, adv)
+    return adv
+
+
+def _ties(builder, candidate, folder, adv):
+    """{puzzle: "<place>/<occupant id>"} of the puzzles that a deed may name and by which a foe lets the party pass. The
+    game ties them only where the foe has a sheet with a rating, and the copy that the writer reads has no sheets: so
+    they are read here, for this alone, and the writer is told nothing of it. What cannot be read ties nothing."""
+    import shutil
+
+    from core.generators.module_generator import publish_location_declarations
+
+    try:
+        linked = {area: [{key: value for key, value in packet.items() if key != "rewardItemKey"} for packet in packets if "reward" in packet]
+                  for area, packets in (getattr(builder, "_location_declarations", None) or {}).items()}
+        linked = {area: packets for area, packets in linked.items() if packets}
+        if not linked:
+            return {}
+        (folder / "monsters").mkdir()
+        for path in (candidate / "monsters").glob("*.json"):
+            try:
+                shutil.copyfile(path, folder / "monsters" / path.name)
+            except OSError:
+                continue  # only the puzzles of this creature stay without their tie
+        facts = builder.declared_facts(folder)
+        publish_location_declarations(folder, builder.config.module_name, facts, linked, [])
+        return {row["id"]: "%s/%s" % (row["locationId"], row["rewardOccupant"]["id"]) for row in facts.get("puzzles") or []
+                if row.get("rewardOccupant") and row["id"] in adv.puzzles}
+    except _stops():
+        raise
+    except Exception as exc:
+        debug(f"QUESTS: no puzzle is tied to its foe ({type(exc).__name__}: {exc})", category="module_creation")
+        return {}
 
 
 def _sender(builder, progress):

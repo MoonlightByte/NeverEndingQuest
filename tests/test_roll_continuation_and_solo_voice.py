@@ -9375,6 +9375,71 @@ def _forge_adventure(tmp_path, **changed):
     return Adventure(folder)
 
 
+def _forge_with_the_hounds_song(it, sheet):
+    """The slag hound lets the party pass for a song (PZ1). ``sheet``: what stands in its sheet; None: it has none."""
+    from core.generators.module_generator import capture_location_declarations
+
+    song = dict(id="PZ1", locationId="B01", label="The Smiths' Song", xpTier="minor", rewardSlot=dict(kind="monster", index=0, resolution="standDown"))
+    it.builder._location_declarations = {"K001": capture_location_declarations("K001", _FORGE_ROOMS["K001"][1], dict(puzzles=[song], hazards=[]))}
+    if sheet == "a folder":
+        (it.folder / "monsters/slag_hound.json").mkdir(parents=True)
+    elif sheet is not None:
+        (it.folder / "monsters/ash_rat.json").mkdir(parents=True)  # what is wrong with another sheet costs the hound nothing
+        (it.folder / "monsters/slag_hound.json").write_text(sheet)
+
+
+_HOUND = '{"name": "Slag Hound", "challengeRating": "1/2"}'
+
+
+@pytest.mark.parametrize("sheet", [_HOUND, None, _HOUND[:20], '{"name": "Slag Hound"}', "[]", "a folder"], ids=["read", "missing", "half", "no rating", "a list", "a folder"])
+def test_a_quest_does_not_learn_a_song_by_getting_past_the_hound(forge_writer, sheet):
+    """A side quest to learn the smiths' song hung on the puzzle by which the hound lets the party pass, and a main step
+    named the hound: reading the song did not close it. The repair asks for a way of its own; the first request says
+    nothing of it. Without a sheet that can be read no puzzle is tied, and the adventure is made as before."""
+    it, quests = forge_writer, _forge_answer()
+    _forge_with_the_hounds_song(it, sheet)
+    learn = _forge_quest("SQ001", _forge_deed("song", "Learn the smiths' song", "B01", solved=["PZ1"]))
+    own = dict(stat="skill:history", dc=12, does="Read the song that is cut into the old hearth.")
+    mended = _forge_quest("SQ001", _forge_deed("song", "Learn the smiths' song", "B01", newCheck=own))
+    plan = it.plan(dict(quests, SQ001=learn), dict(SQ001=mended))
+    song = next(quest for quest in plan["quests"] if quest["id"] == "SQ001")["deeds"][0]
+    assert "The Smiths' Song" in it.sent[0][0][1] and "slag_hound" in it.sent[0][0][1] and "rewardOccupant" not in it.sent[0][0][1]
+    assert len(plan["quests"]) == 3 and not list(it.folder.parent.glob(".quests-*"))
+    if sheet == _HOUND:
+        (ids, prompt), = it.sent[1]
+        assert ids == ["SQ001"] and len(it.sent) == 2 and song["solved"] == [] and song["newCheck"]["stat"] == "skill:history"
+        assert prompt.split("WHAT IS WRONG:\n")[1].split("\n\n")[0] == ("- SQ001: deed \"d1\": the puzzle PZ1 marks already the deed \"Get past the slag hound\" of PP002; "
+                                                                     "give this deed a way of its own")
+    else:
+        assert len(it.sent) == 1 and song["solved"] == ["PZ1"]
+
+
+@pytest.mark.parametrize("form", ["the hound and its song in one deed", "nobody names the hound", "a way of its own beside the song", "both quests name both"])
+def test_the_song_of_the_hound_stays_where_it_is_right(forge_writer, form):
+    it, quests = forge_writer, _forge_answer()
+    _forge_with_the_hounds_song(it, _HOUND)
+    hound, song = quests["PP002"]["deeds"][0], _forge_deed("song", "Learn the smiths' song", "B01", solved=["PZ1"])
+    if form == "nobody names the hound":
+        hound.update(gone=[], solved=["PZ1"])
+        for path in it.folder.glob("module_plot*.json"):  # nor does the ending that the plot has typed
+            path.write_text(path.read_text().replace('"occupant": "slag_hound"', '"occupant": "nobody"'))
+    elif form == "a way of its own beside the song":
+        quests["SQ001"] = _forge_quest("SQ001", dict(song, newCheck=dict(stat="skill:history", dc=12, does="Read the song in the hearth.")))
+    else:
+        hound.update(solved=["PZ1"])
+    if form == "both quests name both":
+        quests["SQ001"] = _forge_quest("SQ001", dict(song, gone=["B01/slag_hound"]))
+        plan = it.plan(quests, {})
+        assert [ids for ids, _ in it.sent[1]] == [["SQ001"]] and it.sent[1][0][1].count("marks already the deed") == 1
+    else:
+        plan = it.plan(quests)
+    deeds = {quest["id"]: quest["deeds"][0] for quest in plan["quests"]}
+    assert (deeds["PP002"].get("solved") or [], deeds["PP002"]["gone"]) == {
+        "nobody names the hound": (["PZ1"], []), "a way of its own beside the song": ([], ["B01/slag_hound"])}.get(form, (["PZ1"], ["B01/slag_hound"]))
+    if form == "a way of its own beside the song":
+        assert deeds["SQ001"]["solved"] == [] and deeds["SQ001"]["newCheck"]
+
+
 def test_a_way_in_another_place_costs_a_deed_nothing_that_has_one_of_its_own(tmp_path):
     from core.generators import quest_writer as w
 
