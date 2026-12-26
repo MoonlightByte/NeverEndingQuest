@@ -14339,6 +14339,10 @@ def _main_game_loop(startup_authority, turn_authority):
                     settles_roll=bool(kept_result or check_note), check_failed=check_failed,
                     campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
                 )
+                live_turn_scope.morning_notes = _turn_morning_notes(
+                    party_tracker_data, settles_roll=bool(kept_result or check_note or check_failed),
+                    campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
+                )
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
                     answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
@@ -15686,6 +15690,24 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     return quest_leads.with_parts(told, _optional_turn_note("Quest parts", lambda: quest_parts.notes(module)))
 
 
+def _turn_morning_notes(party, *, settles_roll, campaign_end):
+    """#2577: the minutes until morning for this player turn's storyteller and reviewer, or None. No
+    turn that answers a roll carries them, and none that ends the adventure."""
+    if settles_roll or campaign_end:
+        return None
+    from core.nql import game_clock
+
+    return _optional_turn_note("Until morning", lambda: game_clock.morning_notes(party))
+
+
+def _rests_or_waits(draft):
+    """Whether this draft rests, or moves the clock without a move of the party, whose minutes are the
+    trip's: only then does its reviewer need the hour."""
+    done = _optional_turn_note("Time in the draft", lambda: {
+        action.get("action") for action in json.loads(draft)["actions"]}) or set()
+    return "rest" in done or "updateTime" in done and "transitionLocation" not in done
+
+
 def _foes_still_here(draft, event_origin):
     """#2577: the reviewer's note on the foes here whom this draft does not deal with, or None."""
     if event_origin is None or not event_origin.hostile:
@@ -15865,6 +15887,9 @@ def _review_dm_candidate_body(
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
+    storyteller_morning, reviewer_morning = (
+        player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
+    storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
     if player_turn and live_turn_scope is not None:
@@ -17084,7 +17109,8 @@ def _review_dm_candidate_body(
             # draft, so each one gets its own; it stands behind the turn's other notes for the reviewer.
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
             quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
-            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open)))
+            morning = reviewer_morning if reviewer_morning and _rests_or_waits(ai_response_content) else None
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open, morning)))
             left_note = _left_behind(ai_response_content, party) if words_unread and not read_before else None
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 shown, player_input, validation_prompt,

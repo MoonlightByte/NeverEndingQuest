@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When you rest or wait until morning, the game now goes on to the next morning, also when you lie down early in the day. Until now a full night could end at six in the evening, or your rest was turned down as too long (#2577).
+
 ## [1.2.59] - 2026-12-25
 
 ### Fixed

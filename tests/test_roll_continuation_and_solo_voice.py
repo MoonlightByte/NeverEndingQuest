@@ -4720,6 +4720,80 @@ def test_turn_lead_notes_skip_rolls_campaign_end_and_faults(monkeypatch):
         main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False)
 
 
+# #2577: the minutes until morning, byte for byte as kits 275 and 284 sent them.
+_MORNING_STORY = (
+    "Engine note: by the game's clock it is %s, and the next 6:00 AM is %d minutes from now. When the player rests or waits until "
+    "morning, updateTime takes these minutes. A rest asked for by hours takes those hours. On any other turn, leave this out.")
+_MORNING_REVIEW = (
+    "Engine note for this review. By the game's clock it is %s, and the next 6:00 AM is %d minutes from now. When the player rests "
+    "or waits until morning, an updateTime of about these minutes is right, however long it is. A rest asked for by hours takes "
+    "those hours.")
+
+
+@pytest.mark.parametrize("time, told", [
+    ("09:23:00", ("9:23 AM", 1237)), ("09:43:00", ("9:43 AM", 1217)), ("09:08:00", ("9:08 AM", 1252)),  # as replayed
+    ("21:00:00", ("9:00 PM", 540)), ("01:00:00", ("1:00 AM", 300)), ("00:00:00", ("12:00 AM", 360)), ("12:00:00", ("12:00 PM", 1080)),
+    ("05:59:00", ("5:59 AM", 1)), ("05:59:59", ("5:59 AM", 1)), ("06:00:00", ("6:00 AM", 1440)), ("06:01:00", ("6:01 AM", 1439)),
+    ("23:59:30", ("11:59 PM", 361))])
+def test_the_minutes_until_morning_end_at_the_next_six_o_clock(tmp_path, time, told):
+    """Also on the last day of a year: the clock that is so many minutes on stands at 6:00."""
+    import json
+    from core.effects import clock as calendar
+    from core.nql import game_clock
+
+    party = dict(module="Any", worldConditions=dict(year=1492, month=calendar.MONTHS[-1], day=28, time=time))
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    assert game_clock.morning_notes(party, root=str(tmp_path)) == (_MORNING_STORY % told, _MORNING_REVIEW % told)
+    then = calendar.calendar_from_scalar(game_clock.tracker_seconds(party) + 60 * told[1])
+    assert then["time"][:5] == "06:00" and (then["year"], then["day"]) == ((1493, 1) if told[1] != 1 and time >= "06" else (1492, 28))
+
+
+def test_the_minutes_until_morning_need_one_sure_time_and_no_fight(tmp_path):
+    import json
+    from core.nql import game_clock
+
+    world = dict(year=1492, month="Springmonth", day=2, time="09:23:00", activeCombatEncounter="")
+    party = dict(module="Any", worldConditions=world)
+    notes = lambda **change: game_clock.morning_notes(dict(party, worldConditions=dict(world, **change)), root=str(tmp_path))
+    (tmp_path / "party_tracker.json").write_text(json.dumps(party))
+    assert notes() is not None
+    assert notes(activeCombatEncounter="A01-E1") is None
+    for time in ("", None, "dawn", "25:00:00"):
+        assert notes(time=time) is None
+    assert notes(month="May") is None and game_clock.morning_notes(None, root=str(tmp_path)) is None
+    # The engine's document holds the same time, then a later one that the tracker has not been told yet.
+    tick = game_clock.tracker_seconds(party)
+    for ahead, sure in ((0, True), (60, False)):
+        (tmp_path / "live_state.json").write_text(json.dumps(dict(
+            format="nql-live-state", version=4, clock=dict(unit="second", tick=tick + ahead))))
+        assert (notes() is not None) == sure
+
+
+def test_a_turn_has_the_minutes_until_morning_unless_it_answers_a_roll(tmp_path, monkeypatch):
+    import json
+    import main
+    from core.nql import game_clock
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
+    monkeypatch.chdir(tmp_path)
+    party = dict(module="Any", worldConditions=dict(year=1492, month="Springmonth", day=2, time="09:23:00"))
+    Path("party_tracker.json").write_text(json.dumps(party))
+    turn = lambda **kw: main._turn_morning_notes(party, **dict(dict(settles_roll=False, campaign_end=False), **kw))
+    assert turn() == (_MORNING_STORY % ("9:23 AM", 1237), _MORNING_REVIEW % ("9:23 AM", 1237))
+    assert turn(settles_roll=True) is None and turn(campaign_end=True) is None
+
+    def fail(error):
+        def read(*args, **kw):
+            raise error
+        monkeypatch.setattr(game_clock, "clock_tick", read)
+
+    fail(OSError("gone"))
+    assert turn() is None
+    fail(LiveProviderSuperseded("a load"))
+    with pytest.raises(LiveProviderSuperseded):
+        turn()
+
+
 # #2577: the ways on, as replay14 sent them.
 _GROVE = ("Corrupted Entry Cave (5 minutes, the way the party came), Doomed Explorer's Camp (5 minutes) and The Corrupted "
           "Nexus (8 minutes; it may be too hard for the hero yet, say so)")
@@ -7749,7 +7823,7 @@ def test_player_turn_freezes_its_leads_before_the_review():
     texts = [ast.unparse(s) for s in block]
     freeze = next(i for i, t in enumerate(texts) if t.startswith("live_turn_scope.lead_notes"))
     review = next(i for i, t in enumerate(texts) if t.startswith("review_result = _review_dm_candidate("))
-    assert freeze < review and "player_turn=True" in texts[review]
+    assert freeze + 1 < review and "player_turn=True" in texts[review]
     code = compile(ast.Module([block[freeze]], []), "freeze", "exec")
     plain = dict(kept_result=False, check_note="", check_failed=False, module_creation_prompt="", should_inject_creation_prompt=False)
     for change, rolls, ends in (({}, False, False), (dict(kept_result=True), True, False),
@@ -7762,6 +7836,9 @@ def test_player_turn_freezes_its_leads_before_the_review():
         exec(code, env)
         assert env["live_turn_scope"].lead_notes == (
             "party", dict(settles_roll=rolls, check_failed=env["check_failed"], campaign_end=ends))
+        env["_turn_morning_notes"] = lambda party, **kw: (party, kw)
+        exec(compile(ast.Module([block[freeze + 1]], []), "freeze", "exec"), env)
+        assert env["live_turn_scope"].morning_notes == ("party", dict(settles_roll=rolls, campaign_end=ends))
 
 
 @pytest.fixture

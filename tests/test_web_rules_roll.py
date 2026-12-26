@@ -2763,6 +2763,50 @@ def test_foes_told_gone_go_back_once_are_recorded_and_paid_once(told_turn):
 
 
 @SMITHS
+def test_a_rest_until_morning_is_written_and_judged_by_the_engine_s_clock(told_turn):
+    """Seat 48: at 9:23 AM the right 1240 minutes were refused, and "until morning" ended at 6:00 PM. A running game in an
+    adventure nobody ships: the reviewer hears the hour for a draft that rests or waits, and for no other."""
+    import json
+    from pathlib import Path
+    import main
+    from core.nql import game_clock
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    game = told_turn
+    game.settle()  # no foe is left to speak of
+    path = Path("party_tracker.json")
+
+    def notes():
+        party = json.loads(path.read_text())
+        return main._turn_morning_notes(party, settles_roll=False, campaign_end=False)
+
+    told = notes()
+    left = int(told[0].split(" minutes from now")[0].split()[-1])
+    pass_time = lambda minutes: {"action": "updateTime", "parameters": {"timeEstimate": minutes}}
+    long_rest = {"action": "rest", "parameters": {"restType": "long"}}
+    scope = LiveTurnScope()
+    scope.morning_notes = told
+    result = game.turn([pass_time(left - 720), long_rest], [], [long_rest], [pass_time(left), long_rest],
+                       verdicts=(False, False, False, True), scope=scope)
+    line = {"role": "system", "content": "R " + told[1]}
+    assert [read[-3] for read in game.reads] == [line, {"role": "system", "content": "R"}, line, line]
+    assert [json.loads(ask)[1] for ask in game.asks] == ["S " + told[0]] * 4  # a redraft hears it again
+    assert "is right, however long it is" not in str(game.asks) + result["candidate"]
+    move = {"action": "transitionLocation", "parameters": {"newLocation": "RO03"}}
+    for actions, needs in (([pass_time(20), move], False), ([pass_time(20), move, long_rest], True), ([move], False)):
+        assert main._rests_or_waits(json.dumps({"narration": "On.", "actions": actions})) == needs
+    assert not main._rests_or_waits("no draft")
+    # With no other note it stands alone; a review that is no turn of the player's has none.
+    game.turn([pass_time(left)], leads=None, scope=scope)
+    assert game.reads[-1][-3] == {"role": "system", "content": told[1]} and json.loads(game.asks[-1])[1] == told[0]
+    game.turn([pass_time(left)], scope=scope, player_turn=False)
+    assert told[1] not in str(game.reads[-1]) and json.loads(game.asks[-1])[1] is None
+    # The minutes that were told are taken: the clock stands at six, and the next morning is a day away.
+    assert game_clock.advance_minutes(left, "until-morning:1")
+    assert json.loads(path.read_text())["worldConditions"]["time"][:5] == "06:00" and "1440 minutes" in notes()[0]
+
+
+@SMITHS
 @pytest.mark.parametrize("number", [1, 2, 3, 4, 5, None])
 def test_the_reviewer_reads_the_number_that_the_draft_wrote(told_turn, number):
     """Seat 38: one of "2 to 4" left in the story and the draft recorded two. Only the number let the reviewer see it, also
