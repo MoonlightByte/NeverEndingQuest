@@ -8326,21 +8326,83 @@ def test_the_journal_tells_what_was_done(salt_road, monkeypatch):
         {"kind": "completed", "text": "", "ahead": ["PP001.bellows"], "reason": "the story went on to Step 2"}]
     # Done before its turn: the engine had to be told what stood open, the reader is told what was done.
     freed = "Get past the bandits in the second smithy. How it ended: %s (2 died)."
-    name = log["PP002"][1]["text"].partition(": ")[2].partition(" (")[0]
-    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": freed % name}]
+    name = game.step(2)["plotImpact"].partition(": ")[2].partition(" (")[0]
+    done = "Done: %s With that, all of it was done."
+    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": done % (freed % name)}]
     assert name.lower().startswith("bandit") and game.step(2)["plotImpact"] == freed % name
     assert game.step(2)["aheadOf"] == ["PP001"] and game.step(1)["aheadOf"] == ["PP001.bellows"]  # the engine's own record
-    assert journal(outcome="surrendered")["PP002"][-1]["text"].endswith(" (2 surrendered).")
+    assert journal(outcome="surrendered")["PP002"][-1]["text"].endswith(" (2 surrendered). With that, all of it was done.")
     # The storyteller's own reason stays, and what it is the reason for. A label that ends with ! or ? has its end.
     parts[2][0]["label"] = "Free the second smithy!"
     log = journal(said="They took the salt boat past the first smithy.")
     assert log["PP002"][-1] == {"kind": "completed", "text": "Told 2.", "ahead": ["PP001"],
                                 "reason": "They took the salt boat past the first smithy."}
-    assert journal()["PP002"][-1]["text"] == "Free the second smithy! How it ended: %s (2 died)." % name
+    assert journal()["PP002"][-1]["text"] == done % ("Free the second smithy! How it ended: %s (2 died)." % name)
     # A record that cannot be read leaves the journal as it was.
     quests = {"PP002": game.step(2)}
     monkeypatch.setattr(quest_record, "played_parts", lambda *_: 1 / 0)
     assert quest_player_formatter._as_they_ended(game.module, quests) is quests
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_journal_tells_a_finished_quest_as_done_part_by_part(salt_road):
+    """Seat 48: a part's label is worded as a task, and the journal told it as one that is still open, under a ticked quest."""
+    from core.managers import checks_state
+    from utils import quest_player_formatter, quest_record
+
+    game = salt_road
+    labels = {"bellows": "Mend the bellows of the River Forge", "chimney": "Clear the chimney of the Upper Forge",
+              "hearth": "Light the hearth of the Gate Smithy"}
+    rooms = {"bellows": "RO02", "chimney": "RO03", "hearth": "RO04"}
+    parts = {1: [{"id": part, "label": labels[part], "done": {"checks": [
+        {"locationId": room, "stat": "skill:athletics", "dc": 12}]}} for part, room in rooms.items()]}
+    count = iter(range(100))
+
+    def say(ident, text, status="completed"):
+        return quest_record.apply_update(dict(plotPointId=ident, newStatus=status, plotImpact=text), "say:%d" % next(count), game.module)["outcome"]
+
+    def told():
+        quests = quest_player_formatter._begun(quest_record.module_plot(game.module, told=True))
+        return [(e["kind"], e["text"]) for e in quest_player_formatter._as_they_ended(game.module, quests)["PP001"]["log"]]
+
+    def play(*order, words={}):
+        game.begin((["RO05"], None), ("RO05", None), parts=parts)
+        game.tell(1)
+        for part in order:
+            game.go(rooms[part])
+            if part in words:
+                assert say("PP001.%s" % part, words[part]) == "applied"
+            else:
+                checks_state.add_result("a roll", won=_won(game.module, rooms[part]))
+            game.look()
+        return told()
+
+    begun, end = ("started", "Told 1."), " With that, all of it was done."
+    note = lambda part: ("note", "Done: %s." % labels[part])  # noqa: E731
+    last = lambda part: ("completed", "Done: %s.%s" % (labels[part], end))  # noqa: E731
+    # In the order in which the party did them, and the engine's own record stays as it was.
+    assert play("hearth", "chimney", "bellows") == [begun, note("hearth"), note("chimney"), last("bellows")]
+    assert game.step(1)["status"] == "completed" and game.step(1)["plotImpact"] == labels["bellows"]
+    assert play("bellows", "chimney", "hearth") == [begun, note("bellows"), note("chimney"), last("hearth")]
+    # While one is still open nothing is told as finished.
+    assert play("bellows", "chimney") == [begun] and game.step(1)["status"] == "in progress"
+    # What the storyteller told of a part stays in those words, and an end in the storyteller's words is no bare label.
+    sung = "Three travelling smiths patched the bellows for a song."
+    assert play("bellows", "chimney", "hearth", words={"bellows": sung}) == [begun, ("note", sung), note("chimney"), last("hearth")]
+    before = quest_record.module_plot(game.module)["plotPoints"][0]["log"]
+    assert play("chimney", "hearth", "bellows", words={"bellows": sung}) == [begun, ("completed", sung)]
+    # The whole quest reopened: it is under way, and its log is told as it stands.
+    assert play("bellows", "chimney", "hearth")[-1] == last("hearth") and say("PP001", "The hearth went out.", "reopened") == "applied"
+    assert told()[-1][0] == "reopened" and not any("all of it" in text for _, text in told())
+    assert [e["kind"] for e in before] == ["started", "completed"]  # none of these notes is in the engine's record
+    # An end that went ahead of something keeps its words, and what the log has told already is not told twice.
+    own = {part: dict(label=label) for part, label in labels.items()}
+    view = {part: dict(log=[dict(kind="completed", tick=n, text=sung if part == "bellows" else label)])
+            for n, (part, label) in enumerate(labels.items())}
+    log = [dict(kind="note", text=sung), dict(kind="completed", text=labels["hearth"])]
+    assert [e["text"] for e in quest_record._told_as_done(own, view, log)] == [sung, note("chimney")[1], last("hearth")[1]]
+    log[1]["ahead"] = ["PP002"]
+    assert quest_record._told_as_done(own, view, log) is log
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
