@@ -8327,21 +8327,83 @@ def test_the_journal_tells_what_was_done(salt_road, monkeypatch):
         {"kind": "completed", "text": "", "ahead": ["PP001.bellows"], "reason": "the story went on to Step 2"}]
     # Done before its turn: the engine had to be told what stood open, the reader is told what was done.
     freed = "Get past the bandits in the second smithy. How it ended: %s (2 died)."
-    name = log["PP002"][1]["text"].partition(": ")[2].partition(" (")[0]
-    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": freed % name}]
+    name = game.step(2)["plotImpact"].partition(": ")[2].partition(" (")[0]
+    done = "Done: %s With that, all of it was done."
+    assert log["PP002"] == [{"kind": "started", "text": "Told 2."}, {"kind": "completed", "text": done % (freed % name)}]
     assert name.lower().startswith("bandit") and game.step(2)["plotImpact"] == freed % name
     assert game.step(2)["aheadOf"] == ["PP001"] and game.step(1)["aheadOf"] == ["PP001.bellows"]  # the engine's own record
-    assert journal(outcome="surrendered")["PP002"][-1]["text"].endswith(" (2 surrendered).")
+    assert journal(outcome="surrendered")["PP002"][-1]["text"].endswith(" (2 surrendered). With that, all of it was done.")
     # The storyteller's own reason stays, and what it is the reason for. A label that ends with ! or ? has its end.
     parts[2][0]["label"] = "Free the second smithy!"
     log = journal(said="They took the salt boat past the first smithy.")
     assert log["PP002"][-1] == {"kind": "completed", "text": "Told 2.", "ahead": ["PP001"],
                                 "reason": "They took the salt boat past the first smithy."}
-    assert journal()["PP002"][-1]["text"] == "Free the second smithy! How it ended: %s (2 died)." % name
+    assert journal()["PP002"][-1]["text"] == done % ("Free the second smithy! How it ended: %s (2 died)." % name)
     # A record that cannot be read leaves the journal as it was.
     quests = {"PP002": game.step(2)}
     monkeypatch.setattr(quest_record, "played_parts", lambda *_: 1 / 0)
     assert quest_player_formatter._as_they_ended(game.module, quests) is quests
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_journal_tells_a_finished_quest_as_done_part_by_part(salt_road):
+    """Seat 48: a part's label is worded as a task, and the journal told it as one that is still open, under a ticked quest."""
+    from core.managers import checks_state
+    from utils import quest_player_formatter, quest_record
+
+    game = salt_road
+    labels = {"bellows": "Mend the bellows of the River Forge", "chimney": "Clear the chimney of the Upper Forge",
+              "hearth": "Light the hearth of the Gate Smithy"}
+    rooms = {"bellows": "RO02", "chimney": "RO03", "hearth": "RO04"}
+    parts = {1: [{"id": part, "label": labels[part], "done": {"checks": [
+        {"locationId": room, "stat": "skill:athletics", "dc": 12}]}} for part, room in rooms.items()]}
+    count = iter(range(100))
+
+    def say(ident, text, status="completed"):
+        return quest_record.apply_update(dict(plotPointId=ident, newStatus=status, plotImpact=text), "say:%d" % next(count), game.module)["outcome"]
+
+    def told():
+        quests = quest_player_formatter._begun(quest_record.module_plot(game.module, told=True))
+        return [(e["kind"], e["text"]) for e in quest_player_formatter._as_they_ended(game.module, quests)["PP001"]["log"]]
+
+    def play(*order, words={}):
+        game.begin((["RO05"], None), ("RO05", None), parts=parts)
+        game.tell(1)
+        for part in order:
+            game.go(rooms[part])
+            if part in words:
+                assert say("PP001.%s" % part, words[part]) == "applied"
+            else:
+                checks_state.add_result("a roll", won=_won(game.module, rooms[part]))
+            game.look()
+        return told()
+
+    begun, end = ("started", "Told 1."), " With that, all of it was done."
+    note = lambda part: ("note", "Done: %s." % labels[part])  # noqa: E731
+    last = lambda part: ("completed", "Done: %s.%s" % (labels[part], end))  # noqa: E731
+    # In the order in which the party did them, and the engine's own record stays as it was.
+    assert play("hearth", "chimney", "bellows") == [begun, note("hearth"), note("chimney"), last("bellows")]
+    assert game.step(1)["status"] == "completed" and game.step(1)["plotImpact"] == labels["bellows"]
+    assert play("bellows", "chimney", "hearth") == [begun, note("bellows"), note("chimney"), last("hearth")]
+    # While one is still open nothing is told as finished.
+    assert play("bellows", "chimney") == [begun] and game.step(1)["status"] == "in progress"
+    # What the storyteller told of a part stays in those words, and an end in the storyteller's words is no bare label.
+    sung = "Three travelling smiths patched the bellows for a song."
+    assert play("bellows", "chimney", "hearth", words={"bellows": sung}) == [begun, ("note", sung), note("chimney"), last("hearth")]
+    before = quest_record.module_plot(game.module)["plotPoints"][0]["log"]
+    assert play("chimney", "hearth", "bellows", words={"bellows": sung}) == [begun, ("completed", sung)]
+    # The whole quest reopened: it is under way, and its log is told as it stands.
+    assert play("bellows", "chimney", "hearth")[-1] == last("hearth") and say("PP001", "The hearth went out.", "reopened") == "applied"
+    assert told()[-1][0] == "reopened" and not any("all of it" in text for _, text in told())
+    assert [e["kind"] for e in before] == ["started", "completed"]  # none of these notes is in the engine's record
+    # An end that went ahead of something keeps its words, and what the log has told already is not told twice.
+    own = {part: dict(label=label) for part, label in labels.items()}
+    view = {part: dict(log=[dict(kind="completed", tick=n, text=sung if part == "bellows" else label)])
+            for n, (part, label) in enumerate(labels.items())}
+    log = [dict(kind="note", text=sung), dict(kind="completed", text=labels["hearth"])]
+    assert [e["text"] for e in quest_record._told_as_done(own, view, log)] == [sung, note("chimney")[1], last("hearth")[1]]
+    log[1]["ahead"] = ["PP002"]
+    assert quest_record._told_as_done(own, view, log) is log
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)
@@ -9342,6 +9404,79 @@ def test_a_journal_that_could_not_be_written_keeps_the_players_words(written_roa
     for odd in ({"quests": []}, {"quests": {"PP001": "x", "PP002": {"sideQuests": [], "playerDescription": 7}}}, []):
         path.write_text(json.dumps(odd))
         assert write() is True and _journal_page()["PP001"][1].startswith("PP001: they can fight it")
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_a_finished_quest_is_written_of_once(written_road, monkeypatch):
+    """Its text stays until something of it changes, value by value; a quest under way is written of at every change."""
+    import json
+    from utils import quest_player_formatter as formatter, quest_record
+
+    game = written_road
+    path = game.root / "modules" / game.module / ("player_quests_%s.json" % game.module)
+    players, works = ["Mara Vale"], formatter.format_quest_batch
+    monkeypatch.setattr(formatter, "_player_characters", lambda: list(players))
+    game.begin(("RO06", None), ("RO02", None), ("RO03", None))
+
+    def write():
+        """The quests that T090 was asked for, call by call."""
+        before = len(game.calls)
+        assert formatter.format_quests_for_player(game.module) is True
+        return game.calls[before:]
+
+    def tell(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(formatter, "format_quests_for_player", lambda module: True)
+            assert game.tell(*args) == "applied"
+
+    def stored(change=None):
+        data = json.loads(path.read_text())
+        if change:
+            change(data)
+            path.write_text(json.dumps(data))
+        return data
+
+    tell(1)
+    assert write() == [["PP001"]] and "nql_written_from" not in stored()  # under way: nothing to keep
+    tell(1, "completed"), tell(2)
+    assert write() == [["PP001", "PP002"]]
+    first = _journal_page()["PP001"]
+    kept = stored()["nql_written_from"]
+    assert list(kept) == ["PP001"] and kept["PP001"]["status"] == "completed" and kept["PP001"]["players"] == players
+    assert [e["text"] for e in kept["PP001"]["log"]] == ["Told 1.", "Told 1."]  # the values themselves, never a digest
+    # The next step goes on, and ends: the first smithy's text stays word for word.
+    tell(2, "completed")
+    assert write() == [["PP002"]] and _journal_page()["PP001"] == first
+    second = _journal_page()["PP002"]
+    tell(3)
+    assert write() == [["PP003"]] and write() == [["PP003"]]
+    tell(3, "failed")
+    assert write() == [["PP003"]] and write() == []  # lost is over too, and with nothing to write there is no call
+    page = _journal_page()
+    assert (page["PP001"], page["PP002"], page["PP003"][0]) == (first, second, "failed")
+    assert quest_record._journal_file_owed(game.module) is False
+    # What the writer read has changed: its log, a hero of the party.
+    tell(2, "reopened")
+    assert write() == [["PP002"]] and list(stored()["nql_written_from"]) == ["PP001", "PP003"]
+    tell(2, "completed")
+    assert write() == [["PP002"]] and write() == []
+    players.append("Joren")
+    assert write() == [["PP001", "PP002", "PP003"]] and write() == []
+    # A text from a call that failed is not kept as the good one; the others are not asked for again.
+    tell(2, "reopened"), tell(2, "completed")
+    monkeypatch.setattr(formatter, "format_quest_batch", lambda quests: game.calls.append("cut") or formatter.BATCH_WALL_CUT)
+    words = _journal_page()["PP002"]
+    assert write() == ["cut"] and _journal_page()["PP002"] == words and list(stored()["nql_written_from"]) == ["PP001", "PP003"]
+    monkeypatch.setattr(formatter, "format_quest_batch", works)
+    assert write() == [["PP002"]] and write() == [] and _journal_page()["PP002"] != words
+    # An older journal, a damaged note and an empty text: written of once more, and then kept.
+    for damage, asked in (
+            (lambda data: data.pop("nql_written_from"), ["PP001", "PP002", "PP003"]),
+            (lambda data: data.update(nql_written_from=["PP001"]), ["PP001", "PP002", "PP003"]),
+            (lambda data: data["nql_written_from"].update(PP001="x"), ["PP001"]),
+            (lambda data: data["quests"]["PP003"].update(playerDescription=" "), ["PP003"])):
+        stored(damage)
+        assert write() == [asked] and write() == []
 
 
 @pytest.mark.parametrize("group_game", ["The_Salt_Road"], indirect=True)

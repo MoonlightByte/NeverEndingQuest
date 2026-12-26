@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When you say goodbye to somebody in the story, the game now goes on. Until now it could take "Goodbye for tonight" for a wish to stop playing, and close. When you ask to stop, it still does (#2577).
 - The first scene of an adventure now speaks to you as "you" from its first words. Until now it could tell of your hero by name, as of somebody else, above all in a place without people (#2577).
 - In a fight, a spell that you or a companion cast could now and then slip past the rules: a spell that was not on the sheet worked, no slot was spent, or an attack spell ended the turn with no roll. Such a spell is now treated like every other one. Scrolls, wands and features that give a spell still work (#2577).
+- When a quest is done, your journal now tells it as done, with everything you did for it. Until now it could say under a ticked quest that something was still to do (#2577).
+- Your journal no longer rewrites a quest that is over each time another quest changes. Its text stays as you read it (#2577).
 
 ## [1.2.58] - 2026-12-25
 
