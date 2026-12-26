@@ -3667,12 +3667,37 @@ def spell_attack_violations(encounter, characters, intent, spell):
     return list(resolution["violations"])
 
 
-def resolve_player_spell_attack(encounter, characters, intent, record, event_id, rolls):
+def resolve_own_spell_attack(encounter, characters, intent, spell, event_id, rolls):
+    """A companion's recorded spell attack: the player's roll
+    record, filled at once from the window's own prerolls, then scored by the
+    player's function."""
+    record = open_player_spell_attack(encounter, characters, intent, spell, rolls)
+    ids = {"actor_id": record["actorId"], "target_id": record["targetId"]}
+    record["sources"] = {"attack": "game", "damage": "game"}
+
+    def faces():
+        count, sides = player_weapon_attack_dice(record, spell)
+        return [_take_roll(rolls, "d%d" % sides, record["phase"], **ids) for _ in range(count)]
+
+    record["faces"]["attack"] = faces()
+    hit, critical, _kept, _total, _ac = player_weapon_attack_score(encounter, characters, record, spell)
+    if hit:
+        record.update(critical=critical, phase="damage")
+        record["faces"]["damage"] = sum(faces())
+        record["damageRiders"] = [
+            dict(rider, faces=_rolled_rider_faces(rider, rolls, **ids), source="game")
+            for rider in (critical_rider(rider) if critical else rider for rider in attack_damage_riders(
+                encounter, characters, record["actorId"], combatant_by_id(encounter, record["targetId"])))]
+    return resolve_player_spell_attack(encounter, characters, intent, record, event_id, rolls, drawn=True)
+
+
+def resolve_player_spell_attack(encounter, characters, intent, record, event_id, rolls, drawn=False):
     """Score the player's spell attack from the typed faces on the completed
     roll phase: the engine decides hit, miss and critical and applies the
     target's typed damage traits to the damage dice; today's arithmetic is
     the fallback. The stored intent then resolves through resolve_adjudicated
-    (the slot, the effects; applyOn 'hit' effects only on a hit)."""
+    (the slot, the effects; applyOn 'hit' effects only on a hit).
+    With ``drawn`` the added dice already came from ``rolls``."""
     from core.nql import attacks
 
     entry = weapon_attack_sheet_entry(encounter, characters, record)
@@ -3735,7 +3760,8 @@ def resolve_player_spell_attack(encounter, characters, intent, record, event_id,
         # The faces scored differently from when the damage was asked for:
         # the model rules the window from the exchanges (fail forward).
         raise ValueError("the spell attack's damage roll does not match its hit")
-    _replay_added_dice(rolls, added)
+    if not drawn:
+        _replay_added_dice(rolls, added)
     resolution = resolve_adjudicated(
         encounter, characters, spell_attack_proposal(intent, target["combatantId"], damage), rolls, event_id,
         attack_hits={target["combatantId"]: hit},

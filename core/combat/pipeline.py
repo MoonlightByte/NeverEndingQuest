@@ -24,6 +24,7 @@ from core.combat.bonus_actions import (
     off_hand_damage_rule,
 )
 from core.combat.events import make_event_id, validate_event
+from core.combat.listed_casts import own_spell_attack
 from core.combat.handover import HandOverRefused, stage_hand_over
 from core.combat.sleeper import restore_woken_after
 from core.effects.lifecycle import apply_effect_ops
@@ -41,6 +42,7 @@ from core.combat.resolver import (
     plan_effect_ticks,
     resolve_adjudicated,
     resolve_intent,
+    resolve_own_spell_attack,
     resolve_player_spell_attack,
     resolve_player_spell_auto_hit,
     resolve_player_spell_save,
@@ -140,9 +142,10 @@ def _recover_stale_known_target(original_encounter, current_encounter, character
     proposed but was defeated by an earlier resolved intent. If exactly one
     opposing target remains, retargeting is unambiguous. Otherwise Defend is
     the conservative no-call fallback. Pre-existing bad targets and player
-    actions still reject normally.
+    actions still reject normally. A spell attack code scores is such an attack.
     """
-    if (
+    spell = actor.get("type") != "player" and own_spell_attack(original_encounter, characters, intent)
+    if not spell and (
         actor.get("type") == "player"
         or intent.get("mode", "known") != "known"
         or intent.get("action") != "attack"
@@ -177,7 +180,7 @@ def _recover_stale_known_target(original_encounter, current_encounter, character
         ):
             return intent, None
         original_intent = {**intent, "stateVersion": (original_encounter.get("combatState") or {}).get("revision")}
-        if not validate_intent(original_encounter, characters, original_intent, strict=True)[0]:
+        if not validate_intent(original_encounter, characters, original_intent, strict=not spell)[0]:
             return intent, None
         legal_targets = _living_opponent_ids(current_encounter, actor)
     else:
@@ -195,6 +198,9 @@ def _recover_stale_known_target(original_encounter, current_encounter, character
     if len(legal_targets) == 1:
         recovered = deepcopy(intent)
         recovered["targetId"] = legal_targets[0]
+        for op in recovered.get("effects") or []:
+            if op.get("combatantId") == target_id:
+                op["combatantId"] = legal_targets[0]
         normalization["action"] = "retarget"
         normalization["toTargetId"] = legal_targets[0]
         return recovered, normalization
@@ -211,6 +217,12 @@ def _recover_stale_known_target(original_encounter, current_encounter, character
     normalization["action"] = "defend"
     normalization["remainingLegalTargets"] = len(legal_targets)
     return recovered, normalization
+
+
+def _states_no_hit_points(intent):
+    """True when no target of the plan carries an hpDelta (0 is a miss): an
+    attack spell's effects alone do not say whether it struck."""
+    return not any(isinstance(row, dict) and type(row.get("hpDelta")) in (int, float) for row in intent.get("targets") or [])
 
 
 def _defend_for_fled_target(current_encounter, actor, intent):
@@ -1095,18 +1107,21 @@ def resolve_claimed_window(encounter, characters, pending_turn, batch, roll_sour
                 roll_source,
                 event_id,
             )
+        elif mode == "adjudicated" and (own_spell := own_spell_attack(next_encounter, next_characters, intent)):
+            resolution = resolve_own_spell_attack(
+                next_encounter, next_characters, *own_spell, event_id, roll_source)
         elif mode == "adjudicated":
             target = combatant_by_id(next_encounter, intent.get("targetId"))
             from core.ai.srd_roll_contracts import is_spell_attack
 
-            attacks = intent.get("action") == "attack" or (
-                controller != "human" and is_spell_attack(intent, on_cast=True))
+            casts = controller != "human" and is_spell_attack(intent, on_cast=True)
+            attacks = intent.get("action") == "attack" or casts
             if (
                 attacks
                 and target is not None
                 and target.get("combatantId") != actor_id
-                and not intent.get("targets")
-                and not intent.get("effects")
+                and (_states_no_hit_points(intent) if casts
+                     else not intent.get("targets") and not intent.get("effects"))
             ):
                 # #839: a companion's or enemy's attack with no outcome spent
                 # an arrow, rolled nothing and left the narrator guessing.
