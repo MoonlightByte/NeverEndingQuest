@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.59] - 2026-12-25
+
 ### Fixed
 - New adventures: when a side quest asks you to learn something and a foe lets you pass for the same thing, the quest now gets a way of its own, such as a check or a thing to find. Until now it could stay open although you had found what it asks for (#2577).
 - When dice wait for you in a fight and you ask a question first, an answer that ends in a choice, such as "go on, or do something else?", now reaches you too, and the dice still wait. Until now it was lost, and you read the same request for dice again (#2577).
@@ -16,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a quest is done, your journal now tells it as done, with everything you did for it. Until now it could say under a ticked quest that something was still to do (#2577).
 - Your journal no longer rewrites a quest that is over each time another quest changes. Its text stays as you read it (#2577).
 - When somebody who comes along with you is away from their home, the game now finds them also when the storyteller or its reviewer names the wrong home for them. Until now such a person could stay behind, although they had said that they would come (#2577).
+- Eight more attack spells are now rolled and paid for by the game, for you and for your companions: Arcane Sword, Chill Touch, Conjure Fey, Flame Blade, Produce Flame, Ray of Sickness, Shocking Grasp and Starry Wisp. Until now the storyteller had to do it, and such a spell was often turned down. When a companion's first blow with a lasting spell such as Spiritual Weapon misses, the spell now stays (#2577).
 
 ## [1.2.58] - 2026-12-25
 
