@@ -78,8 +78,12 @@ class Question:
 
     def __init__(self, provider, scope, question):
         self.scope, self.answers, self._ended = scope, {}, threading.Event()
-        threading.Thread(target=contextvars.copy_context().run, args=(self._ask, provider, question),
-                         name="who-comes-along", daemon=True).start()
+        try:
+            threading.Thread(target=contextvars.copy_context().run, args=(self._ask, provider, question),
+                             name="who-comes-along", daemon=True).start()
+        except BaseException:
+            scope.finish()  # nobody is under way: a Load must not wait for them
+            raise
 
     def _ask(self, provider, question):
         started, ended = time.monotonic(), "answered"

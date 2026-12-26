@@ -7042,6 +7042,31 @@ def test_no_answer_on_who_comes_costs_the_turn_nothing(asked_along, monkeypatch)
     assert game.run(game.turn, [says("Nobody can be read.")], [True])[1] == plain
 
 
+def test_a_question_on_who_comes_that_cannot_start_holds_nobody_up(asked_along, monkeypatch):
+    import threading
+    from core.ai import who_comes_along
+    from utils.capture import live_provider_call as live
+    game = asked_along
+    move, clock = game.move, game.clock
+    del game.record["goal"], game.record["occupantIds"]
+    begun = []
+
+    def start(self):
+        begun.append(self.name)
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(who_comes_along.threading, "Thread", type("Thread", (threading.Thread,), dict(start=start)))
+        result, accepted, _ = game.run(game.turn, [_saying("Elen comes.", move("TW05"), clock)], [True])
+    assert begun == ["who-comes-along"] and result["status"] == "accepted"
+    assert accepted == [move("TW05"), clock] and not game.asked
+    # A Load, a Reset or the end of the turn waits for nobody.
+    game.turn.request_supersession("reset")
+    ending = threading.Thread(target=live.close_live_turn_scope, args=(game.turn,), daemon=True)
+    ending.start()
+    assert game.turn.quiescent.wait(5)
+
+
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):
     """NQL's case A: "we go only as far as the Ambush Site", and the same draft again after a refusal."""
     from utils.capture.live_provider_call import LiveTurnScope
