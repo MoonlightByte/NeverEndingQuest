@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - New adventures: when a side quest asks you to learn something and a foe lets you pass for the same thing, the quest now gets a way of its own, such as a check or a thing to find. Until now it could stay open although you had found what it asks for (#2577).
 - When dice wait for you in a fight and you ask a question first, an answer that ends in a choice, such as "go on, or do something else?", now reaches you too, and the dice still wait. Until now it was lost, and you read the same request for dice again (#2577).
+- When you say goodbye to somebody in the story, the game now goes on. Until now it could take "Goodbye for tonight" for a wish to stop playing, and close. When you ask to stop, it still does (#2577).
 
 ## [1.2.58] - 2026-12-25
 
