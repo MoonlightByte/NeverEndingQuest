@@ -1607,16 +1607,16 @@ def recorded_ids(actions: Any, module: str, location_id: str, *, root: str = "."
     world = [o for o in (party_world(module, location_id, create=False, root=root) or {}).get("occupants") or []
              if isinstance(o, dict)]
     known, place = {o.get("id") for o in world}, place_id(module, location_id)
-    standing = [o for o in world if o.get("count") != 0]
     found: Dict[str, str] = {}
     for oid, moves in named:
         if oid in known:
             continue
         _, room, tail = _parts(oid)
-        alike = [o for o in standing if _parts(o.get("id"))[::2] == [module, tail]]
+        alike = [o for o in world if _parts(o.get("id"))[::2] == [module, tail]]
         meant = [o for o in alike if o.get("location") == place] or (alike if moves else [])
         home = declared_people(module, root=root).get((room, tail))
-        if len(meant) == 1 and meant[0].get("kind") == "person" and home in (None, meant[0]["id"]):
+        if (len(meant) == 1 and meant[0].get("kind") == "person" and meant[0].get("count") != 0
+                and home in (None, meant[0]["id"])):
             found[oid] = meant[0]["id"]
     return found
 

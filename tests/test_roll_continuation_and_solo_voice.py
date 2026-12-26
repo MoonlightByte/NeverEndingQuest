@@ -6615,6 +6615,9 @@ _BORIN = ("V03", "borin", "V02")  # of the third smithy, on the road with the pa
     ([("V03", "borin", "V01")], "V02/borin", "moveOccupant", "V03/borin"),
     ([("V03", "borin", "V01")], "V02/borin", "resolveOccupant", None),
     ([("V03", "borin", "V01"), ("V01", "borin", "V03")], "V02/borin", "moveOccupant", None),
+    # One of that name died here. The other, here or in another room, is not taken for them.
+    ([("V01", "borin", "V02", dict(count=0)), _BORIN], "V02/borin", "resolveOccupant", None),
+    ([("V01", "borin", "V02", dict(count=0)), ("V03", "borin", "V01")], "V02/borin", "moveOccupant", None),
     # Gone, a creature, another last part, no records.
     ([("V03", "borin", "V02", dict(count=0))], "V02/borin", "moveOccupant", None),
     ([("V03", "borin", "V02", dict(kind="creatures"))], "V02/borin", "moveOccupant", None),
