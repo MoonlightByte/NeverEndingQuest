@@ -3543,11 +3543,13 @@ def player_spell_attack_entry(encounter, characters, intent):
     dice = srd_spell_attacks.damage_dice(phase, slot_level, level)
     if dice is None:
         return None
-    # The record owns all effects of this attack on its target, regardless of name.
+    # The record owns all effects of this attack on its target, regardless of name; the caster's
+    # concentration, which the plan puts there, stays.
     recorded = recorded_hit_effects(record, target)
     if recorded:
         intent["effects"] = [op for op in effects
-                             if op.get("combatantId") != target["combatantId"]
+                             if isinstance(op.get("effect"), dict) and op["effect"].get("concentration") is True
+                             or op.get("combatantId") != target["combatantId"]
                              and op.get("owner") != target["name"]] + recorded
     entry = {
         "name": record["name"],

@@ -4606,6 +4606,81 @@ def test_a_hit_for_nothing_is_still_a_hit(name, held, immune):
     assert not over["creatures"][1].get("activeEffects")
 
 
+def _rounds(marking, name, level, *casts):
+    """Whole turns in which the hero casts this spell of the list, each time a hit: after each one the slots spent of
+    its level, the foe's effects (conditions, or "held" for concentration) and what the hero concentrates on."""
+    slots = {"level%d" % n: {"current": 3, "max": 3} for n in range(1, 8)}
+    marking.start(hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level%d" % level: [name]}, "spellSlots": slots})
+    told = []
+    for cast_now in casts:
+        plan = {"ability": name, **cast_now}
+        marking.turn("I cast it.", plan)
+        marking.turn("17")
+        assert marking.turn("") == "turn played" and not any(marking.corrections)
+        foe = json.loads(marking.files[0][1])["creatures"][1]
+        told.append((3 - marking.sheet()["spellcasting"]["spellSlots"]["level%d" % level]["current"],
+                     sorted(c for e in foe["activeEffects"] for c in (e["conditions"] or ["held"])),
+                     (marking.sheet().get("concentration") or {}).get("name")))
+    return told
+
+
+def _slot_of(level):
+    return {"resources": [{"owner": "Mira", "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]}
+
+
+@pytest.mark.parametrize("first,second", [({}, {}), (_slot_of(1), {}), ({}, _slot_of(1)), (_slot_of(1), _slot_of(1))])
+def test_a_second_ray_costs_its_slot_while_the_first_still_poisons(marking, first, second):
+    assert _rounds(marking, "Ray of Sickness", 1, first, second) == [(1, ["poisoned"], None), (2, ["poisoned"], None)]
+
+
+def _concentrates(name):
+    return {"effects": [{"op": "add", "combatantId": "g0", "effect": {"name": name, "description": "It holds.", "concentration": True}}]}
+
+
+def test_the_concentration_that_the_plan_puts_on_the_target_stays_beside_the_recorded_effect(marking):
+    name, both = "Conjure Fey", (["frightened", "held"], "Conjure Fey")
+    opening = {**_slot_of(6), **_concentrates(name)}
+    # The later attack is free; what it leaves takes the place of the older fright, never of the concentration.
+    assert _rounds(marking, name, 6, opening, {}) == [(1, *both), (1, *both)]
+    marking.turn("I wait.", {"action": "dodge", "ability": None, "targetId": None})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [bool(e.get("concentration")) for e in foe["activeEffects"]] == [True]  # the fright ended with its round
+    # The other order, and a plan that puts none there.
+    assert _rounds(marking, name, 6, _slot_of(6), {**_slot_of(6), **_concentrates(name)}) == [(1, ["frightened"], None), (2, *both)]
+    # A second concentration ends the first everywhere.
+    sheet = marking.sheet()["spellcasting"]
+    marking.start(hp=400, spellcasting={**sheet, "spells": {"level6": [name], "level1": ["Hex"]},
+                                        "spellSlots": {"level1": {"current": 1, "max": 1}, "level6": {"current": 1, "max": 1}}})
+    marking.turn("I cast it.", {"ability": name, **opening})
+    marking.turn("17")
+    marking.turn("")
+    marking.turn("I hex him.", {"ability": "Hex", **_slot_of(1), **_concentrates("Hex")})
+    foe = json.loads(marking.files[0][1])["creatures"][1]
+    assert [e["name"] for e in foe["activeEffects"] if e.get("concentration")] == ["Hex"] == [marking.sheet()["concentration"]["name"]]
+
+
+def test_every_recorded_effect_of_a_hit_is_told_apart_from_a_spell_that_runs():
+    from core.ai import srd_spell_attacks as records
+    from core.effects.lifecycle import _same_live_name
+
+    for record in records.load_spell_attacks()["attacks"].values():
+        name, leaves = record["name"], bool(record.get("onHit"))
+        assert records.left_by_a_hit({"name": name}) is leaves and not records.left_by_a_hit({"name": name, "concentration": True})
+        left, runs = {"name": name, "authoredBy": "engine"}, {"name": name, "authoredBy": "engine", "concentration": True}
+        assert _same_live_name(left, dict(left)) and _same_live_name(runs, dict(runs))
+        assert _same_live_name(left, runs) is _same_live_name(runs, left) is (not leaves)
+    assert not records.left_by_a_hit(None) and not records.left_by_a_hit({"name": "Salt Lance"})
+
+
+@pytest.mark.parametrize("mark,free", [({}, False), ({"concentration": True}, True)])
+def test_a_companions_later_attack_is_free_by_concentration_and_not_by_what_a_hit_left(tmp_path, monkeypatch, mark, free):
+    left = {**RUNNING, "name": "Conjure Fey", "source": "Orrin Vashti", "sourceCombatantId": "o", **mark}
+    change = _listed(level2=(), level1=("Conjure Fey",), abilities={"wisdom": 16}, more=lambda encounter, sheet: encounter["creatures"][1].update(
+        activeEffects=[left]))
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [{"action": "cast", "ability": "Conjure Fey"}], rows=HOOK, change=change)
+    assert (told == [None]) is free and event["resources"] == []
+
+
 SPLIT = [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "g2", "hpDelta": 0}]
 
 

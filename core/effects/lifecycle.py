@@ -159,9 +159,16 @@ def _live_name(effect):
 
 
 def _same_live_name(current, proposed):
-    """Typed name equality between two runtime-managed effect records."""
+    """Typed name equality between two runtime-managed effect records. The
+    caster's concentration and what a hit of the spell leaves are two."""
     name = _live_name(current)
-    return name is not None and name == _live_name(proposed)
+    if name is None or name != _live_name(proposed):
+        return False
+    if (current.get("concentration") is True) == (proposed.get("concentration") is True):
+        return True
+    from core.ai.srd_spell_attacks import left_by_a_hit
+
+    return not (left_by_a_hit(current) or left_by_a_hit(proposed))
 
 
 def _shadowed_stat_block_grant(effect):
