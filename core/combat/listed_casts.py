@@ -165,37 +165,54 @@ def _runs(encounter: Dict[str, Any], characters: Dict[str, Any], key: str, index
     return any(index.resolve_key(effect.get("name")) == key for effect in held if isinstance(effect, dict))
 
 
-def _nobody_pays(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],
+def _spends(row: Any) -> bool:
+    """True when the resource row takes something away, read as the resolver reads it."""
+    try:
+        return isinstance(row, dict) and int(row.get("delta")) < 0
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _own_spell_runs(encounter: Dict[str, Any], characters: Dict[str, Any], actor: Dict[str, Any], key: str, index) -> bool:
+    """True while the actor concentrates on the spell, or an effect of theirs by its name stands in the fight."""
+    held = [effect for row in (characters or {}).values() if isinstance(row, dict) for effect in row.get("temporaryEffects") or []]
+    held += [effect for row in encounter.get("creatures") or [] if isinstance(row, dict) for effect in row.get("activeEffects") or []]
+    own = [effect for effect in held if isinstance(effect, dict) and (
+        effect.get("sourceCombatantId") == actor["combatantId"] or effect.get("source") == actor.get("name"))]
+    return any(isinstance(effect, dict) and index.resolve_key(effect.get("name")) == key
+               for effect in [*own, characters[actor.get("name")].get("concentration")])
+
+
+def _is_paid_for(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any],
                  actor: Dict[str, Any]) -> bool:
-    """True for the levelled spell that settle_cast leaves to what the plan
-    says, one that lasts or that a feature may give, when the plan pays
-    nothing for it and nothing says that the actor has cast it before: neither
-    a running effect or concentration of theirs, nor the slotLevel by which
-    the planner declares a later attack, of a slot level the actor has."""
+    """Whether code may roll this cast of a companion: only where it is known what it costs. A cantrip costs nothing.
+    A levelled spell is paid by a row of the plan that spends something; else
+
+    - one that lasts is free as a later attack: it runs, or the plan states the slotLevel it was cast at, of a level
+      the actor has slots for;
+    - an instant one gets its slot from settle_cast, unless a feature may give it: then the plan has to say.
+    """
     from core.ai.srd_reference import load_srd_reference_index
     from core.ai.srd_roll_contracts import _typed_slot_level
-    from core.combat.resolver import _raw_combatant_sheet
 
     try:
         index = load_srd_reference_index()
     except (OSError, ValueError):
         return False
-    key = index.resolve_key(intent.get("ability"))
-    sheet = _raw_combatant_sheet(encounter, characters, actor)
-    if (key is None or not index.entries[key]["level"]
-            or not (_lasts(index.entries[key]) or _free(sheet, key))
-            or any(isinstance(row, dict) and row.get("kind") in ("spellSlot", *PAID_WITHOUT_A_SLOT)
-                   for row in intent.get("resources") or [])):
+    key, sheet, rows = index.resolve_key(intent.get("ability")), (characters or {}).get(actor.get("name")), intent.get("resources") or []
+    if key is None or not isinstance(sheet, dict) or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
-    level = _typed_slot_level(intent, None)
-    if level is not None and level >= index.entries[key]["level"] and _slots(sheet).get(level, (0, 0))[1] > 0:
-        return False
-    held = [effect for row in (characters or {}).values() if isinstance(row, dict) for effect in row.get("temporaryEffects") or []]
-    held += [effect for row in encounter.get("creatures") or [] for effect in row.get("activeEffects") or []]
-    own = [effect for effect in held if isinstance(effect, dict) and (
-        effect.get("sourceCombatantId") == actor["combatantId"] or effect.get("source") == actor.get("name"))]
-    return not any(isinstance(effect, dict) and index.resolve_key(effect.get("name")) == key
-                   for effect in [*own, sheet.get("concentration")])
+    spell = index.entries[key]
+    if not spell["level"]:
+        return True
+    pays = [row for row in rows if row.get("kind") in ("spellSlot", *PAID_WITHOUT_A_SLOT)]
+    if any(map(_spends, pays)):
+        return True
+    if _lasts(spell):
+        level = _typed_slot_level(intent, None) or 0
+        return (level >= spell["level"] and _slots(sheet).get(level, (0, 0))[1] > 0
+                or _own_spell_runs(encounter, characters, actor, key, index))
+    return not _free(sheet, key) and all(row["kind"] == "spellSlot" for row in pays)
 
 
 def ready_spells(sheet: Dict[str, Any]) -> List[str]:
@@ -324,7 +341,7 @@ def own_spell_attack(encounter: Dict[str, Any], characters: Dict[str, Any],
     plan.update(mode="adjudicated", action="cast", ability=intent.get("ability") or intent.get("spellName"))
     spell = player_spell_attack_entry(encounter, characters, plan)
     if (spell is None or spell["targetId"] not in _living_opponent_ids(encounter, actor)
-            or _nobody_pays(encounter, characters, plan, actor)):
+            or not _is_paid_for(encounter, characters, plan, actor)):
         return None
     target = combatant_by_id(encounter, spell["targetId"])
     # The dice decide now: the plan's own words may tell another end, and what
@@ -332,6 +349,8 @@ def own_spell_attack(encounter: Dict[str, Any], characters: Dict[str, Any],
     for field in ("description", "abilityRow", "attackMode", "attackModeReason"):
         plan.pop(field, None)
     plan.update(targetId=spell["targetId"], targets=[])
+    if plan.get("resources"):
+        plan["resources"] = [row for row in plan["resources"] if row.get("kind") != "spellSlot" or _spends(row)]
     for op in plan.get("effects") or []:
         if op.get("op", "add") == "add" and (op.get("combatantId") == target["combatantId"]
                                              or op.get("owner") == target.get("name")):
@@ -422,10 +441,15 @@ def settle_cast(encounter: Dict[str, Any], characters: Dict[str, Any], intent: D
     resources = intent.get("resources") or []
     if not isinstance(resources, list):
         return None
+    if not human:  # a slot row that spends nothing is no payment
+        resources = [row for row in resources
+                     if not isinstance(row, dict) or row.get("kind") != "spellSlot" or _spends(row)]
     kinds = {row.get("kind") for row in resources if isinstance(row, dict)}
-    if kinds.intersection(PAID_WITHOUT_A_SLOT) or _runs(encounter, characters, key, index):
-        return None
     spell = index.entries[key]
+    # Only a spell that lasts has later strikes that are free; the player's cast is still read as before.
+    if kinds.intersection(PAID_WITHOUT_A_SLOT) or (
+            (human or _lasts(spell)) and _runs(encounter, characters, key, index)):
+        return None
     if not _known(sheet, key, index):
         ready = ready_spells(sheet)
         if ready:

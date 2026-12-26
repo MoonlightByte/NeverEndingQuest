@@ -4310,33 +4310,86 @@ def test_a_listed_spell_without_a_slot_is_never_rolled(tmp_path, monkeypatch):
     assert (event["intent"]["action"], event["resources"]) == ("defend", [])
 
 
-STAFF = {"name": "Reed Staff", "description": "Its bearer can cast Guiding Bolt."}
+STAFF = {"name": "Reed Staff", "description": "Its bearer can cast Guiding Bolt.", "usage": {"current": 1, "max": 1}}
 RUNNING = {"name": "Spiritual Weapon", "authoredBy": "engine", "effectId": "sw", "modifiers": [], "description": "It hovers."}
+_NO_SLOT = {"resources": [dict(_paid(2)[0], delta=0)]}
+
+
+def _mark(source, name="Guiding Bolt"):
+    """The mark that an earlier casting left, on the foe."""
+    return lambda encounter, _sheet: encounter["creatures"][1].update(
+        activeEffects=[{**RUNNING, "name": name, "source": source}])
 
 
 @pytest.mark.parametrize("slots", [2, 0])
-@pytest.mark.parametrize("case,ability,plan,fields,scored", [
-    ("nobody paid", "Spiritual Weapon", {}, {}, False),
-    ("paid now", "Spiritual Weapon", {"resources": _paid(2)}, {}, True),
-    ("a later attack, as the planner declares it", "Spiritual Weapon", {"slotLevel": 2}, {}, True),
-    ("a level the caster has no slots of", "Spiritual Weapon", {"slotLevel": 9}, {}, False),
-    ("a level below the spell's", "Spiritual Weapon", {"slotLevel": 1}, {}, False),
-    ("it runs: the caster concentrates", "Spiritual Weapon", {}, {"concentration": RUNNING}, True),
-    ("it runs: the caster's effect", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Orrin Vashti")]}, True),
-    ("another caster's runs", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Mira")]}, False),
-    ("a feature may give it", "Guiding Bolt", {}, {"classFeatures": [STAFF]}, False),
-    ("no feature: the game takes the slot", "Guiding Bolt", {}, {}, True),
+@pytest.mark.parametrize("case,ability,plan,fields,cost", [
+    # cost: the slot level taken, 0 for a free later attack, None when it goes back to the planner
+    ("nobody paid", "Spiritual Weapon", {}, {}, None),
+    ("a row that spends nothing", "Spiritual Weapon", _NO_SLOT, {}, None),
+    ("a row that gives a slot", "Spiritual Weapon", {"resources": [dict(_paid(2)[0], delta=1)]}, {}, None),
+    ("paid now", "Spiritual Weapon", {"resources": _paid(2)}, {}, 2),
+    ("a later attack, as the planner declares it", "Spiritual Weapon", {"slotLevel": 2}, {}, 0),
+    ("the same, with a row that gives a slot", "Spiritual Weapon",
+     {"slotLevel": 2, "resources": [dict(_paid(2)[0], delta=1)]}, {}, 0),
+    ("a level the caster has no slots of", "Spiritual Weapon", {"slotLevel": 9}, {}, None),
+    ("a level below the spell's", "Spiritual Weapon", {"slotLevel": 1}, {}, None),
+    ("the caster concentrates on it", "Spiritual Weapon", {}, {"concentration": RUNNING}, 0),
+    ("the caster's effect", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Orrin Vashti")]}, 0),
+    ("another caster's effect", "Spiritual Weapon", {}, {"temporaryEffects": [dict(RUNNING, source="Mira")]}, None),
+    ("instant", "Guiding Bolt", {}, {}, 1),
+    ("instant, a level stated", "Guiding Bolt", {"slotLevel": 2}, {}, 2),
+    ("instant, a row that spends nothing", "Guiding Bolt", _NO_SLOT, {}, 1),
+    ("instant, the caster's own mark stands", "Guiding Bolt", {}, {"more": _mark("Orrin Vashti")}, 1),
+    ("instant, the hero's mark stands", "Guiding Bolt", {}, {"more": _mark("Mira")}, 1),
+    ("a feature may give it", "Guiding Bolt", {}, {"classFeatures": [STAFF]}, None),
+    ("a feature, and a level stated", "Guiding Bolt", {"slotLevel": 1}, {"classFeatures": [STAFF]}, None),
+    ("a feature, and the mark stands", "Guiding Bolt", {}, {"classFeatures": [STAFF], "more": _mark("Orrin Vashti")}, None),
+    ("a feature whose use is not spent", "Guiding Bolt", {"resources": [
+        {"owner": "Orrin Vashti", "kind": "featureUse", "name": "Reed Staff", "delta": 0}]}, {"classFeatures": [STAFF]}, None),
+    ("a use not spent, of something that names no spell", "Guiding Bolt", {"resources": [
+        {"owner": "Orrin Vashti", "kind": "featureUse", "name": "Reed Pipe", "delta": 0}]}, {}, None),
+    ("a feature with nothing left", "Guiding Bolt", {}, {"classFeatures": [dict(STAFF, usage={"current": 0, "max": 1})]}, 1),
+    ("a cantrip", "Fire Bolt", {}, {}, 0),
 ])
-def test_a_levelled_spell_is_scored_only_when_paid_or_running(tmp_path, monkeypatch, case, ability, plan, fields, scored, slots):
+def test_a_companions_spell_is_rolled_only_when_it_is_paid_or_free(tmp_path, monkeypatch, case, ability, plan, fields, cost, slots):
     plan = {"action": "cast", "ability": ability, **plan}
     told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, slots=slots,
                                        change=_listed(abilities={"wisdom": 16}, **fields))
-    pays = scored and (bool(plan.get("resources")) or case.startswith("no feature"))
-    if not scored or (pays and not slots):
+    if cost is None or (cost and not slots):
         assert (event["intent"]["action"], event["resources"], len(told)) == ("defend", [], 2)
-        assert ("overspend rejected" if scored else "states no outcome") in told[1]
+        assert ("states no outcome" if cost is None else "overspend rejected") in told[1]
     else:
-        assert (told, event["outcome"]["hit"], len(event["resources"])) == ([None], True, int(pays))
+        assert told == [None] and event["outcome"]["hit"] is True
+        assert [(row["name"], row["before"], row["after"]) for row in event["resources"]] == ([("level%d" % cost, 2, 1)] if cost else [])
+
+
+def test_a_features_own_use_pays_for_the_spell(tmp_path, monkeypatch):
+    plan = {"action": "cast", "ability": "Guiding Bolt",
+            "resources": [{"owner": "Orrin Vashti", "kind": "featureUse", "name": "Reed Staff", "delta": -1}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, slots=0, change=_listed(classFeatures=[STAFF]))
+    assert (told, event["outcome"]["hit"]) == ([None], True)
+    assert [(row["name"], row["after"]) for row in event["resources"]] == [("Reed Staff", 0)]
+
+
+@pytest.mark.parametrize("human,paid", [(False, True), (True, False)])
+@pytest.mark.parametrize("plan", [{}, {"targets": [{"combatantId": "g0", "hpDelta": -5}]}])
+def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, plan):
+    """The player's cast is still read as it was (decided 2026-12-26)."""
+    from core.combat.listed_casts import settle_cast
+
+    encounter, sheets, foe = _orrins_table()
+    sheet = sheets["Orrin Vashti"]["spellcasting"]
+    sheet.update(spells={"level1": ["Guiding Bolt"]}, spellSlots={"level1": {"current": 1, "max": 2}})
+    next(row for row in encounter["creatures"] if row["combatantId"] == foe)["activeEffects"] = [
+        {**RUNNING, "name": "Guiding Bolt", "source": "Orrin Vashti"}]
+    intent = {"actorId": "o", "action": "cast", "ability": "Guiding Bolt", "targetId": foe, **plan}
+    assert settle_cast(encounter, sheets, intent, human) is None
+    assert intent.get("resources", []) == (_paid(1) if paid else [])
+    # Nor does a slot row that spends nothing, mark or no mark.
+    idle = [dict(_paid(1)[0], delta=0)]
+    intent["resources"] = list(idle)
+    assert settle_cast(encounter, sheets, intent, human) is None
+    assert intent["resources"] == (_paid(1) if paid else idle)
 
 
 @pytest.mark.parametrize("ability,level,answer", [
