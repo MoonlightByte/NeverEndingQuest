@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the storyteller tells that somebody comes along with you and does not write it down, the game now sees it nearly always and has it put right before you leave. Until now that person could stay behind at the old place, although the story had them at your side (#2577).
 - When you hand over the thing that a quest asks for, it now leaves your pack, also when the person who takes it is not in your party. Until now the quest closed and paid its XP, but often you still carried the thing (#2577).
 - When an adventure has many open quests with several steps, the storyteller now hears of more of them at once (#2577).
+- A spell that you cast to help with a roll, such as Guidance, now counts on that roll, also when the time of the scene passes before you throw the dice, when you ask a question first, or when you load the game in between. Until now it could be over before you had rolled (#2577).
+- When a condition or a spell begins or ends while a roll waits for you, the roll card now asks for the dice that count. Until now your dice could be turned down, and the roll was lost (#2577).
 
 ## [1.2.57] - 2026-12-25
 

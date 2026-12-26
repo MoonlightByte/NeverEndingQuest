@@ -65,6 +65,7 @@ class RollMode:
     reason: Optional[str] = None   # engine unavailable / refused
     dice: List[Dict[str, Any]] = field(default_factory=list)  # #889: added dice in force {type, name, count, sides}
     uncounted: List[str] = field(default_factory=list)  # sheet effects meant for this roll that the engine does not hold
+    modifier: Optional[int] = None  # the flat number on the roll, the effects in force included
 
 
 def effect_name(sheet: Dict[str, Any], condition_type: Any) -> str:
@@ -113,6 +114,15 @@ def faces_needed(mode: str) -> int:
     return 0 if mode == "fail" else 2 if mode in MODES else 1
 
 
+def mean_total(net: RollMode) -> float:
+    """The total that a roll scored like this brings on average. One that fails by itself, or that the engine cannot
+    score, is below every other."""
+    if net.reason or net.mode == "fail":
+        return float("-inf")
+    return ({"advantage": 13.825, "disadvantage": 7.175}.get(net.mode, 10.5) + (net.modifier or 0)
+            + sum(die["count"] * (die["sides"] + 1) / 2 for die in net.dice))
+
+
 def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, *,
              binary: Optional[str] = None) -> RollMode:
     """Read the stat's roll mode from a status view (genesis + status, no action) and combine it with the DM's."""
@@ -129,6 +139,7 @@ def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, 
     conditions = "normal"
     sources: List[str] = []
     dice: List[Dict[str, Any]] = []
+    modifier = None
     for status in response.get("status") or []:
         for record in status.get("stats") or []:
             if isinstance(record, dict) and record.get("stat") == stat:
@@ -136,7 +147,9 @@ def net_mode(sheet: Dict[str, Any], stat: str, requested: Optional[str] = None, 
                 sources = sorted({effect_name(sheet, src.get("type", "")).replace(stats.STATE_PREFIX, "")
                                   for src in record.get("roll_sources") or [] if isinstance(src, dict)})
                 dice = added_dice(sheet, record.get("added_dice"))
-    return RollMode(combine(requested, conditions), sources, dice=dice, uncounted=uncounted(world, cid, stat))
+                modifier = record.get("effective")
+    return RollMode(combine(requested, conditions), sources, dice=dice, uncounted=uncounted(world, cid, stat),
+                    modifier=modifier)
 
 
 @dataclass
