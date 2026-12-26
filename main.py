@@ -15727,6 +15727,38 @@ def _left_behind(draft, party):
         party.get("module"), action_handler.named_occupants(draft), json.loads(draft)["narration"]))
 
 
+def _ask_who_comes_along(draft, party, named, turn, provider, destination):
+    """#2577: the question who comes along on this move, on its way beside the review, or None. It is about the draft's
+    own words, which the reviewer does not read, and about those left behind and those whom the engine takes along."""
+    from core.ai import who_comes_along
+    from utils import quest_leads
+
+    def ask():
+        data = json.loads(draft)
+        tow = action_handler.engines_own_escorts(data["actions"], named)
+        return who_comes_along.ask(
+            turn, provider, party["worldConditions"].get("currentLocation") or "", destination or "",
+            quest_leads.who_to_ask(party.get("module"), action_handler.named_occupants(draft) | set(named), tow),
+            quest_leads._writable(data["narration"]))
+
+    return _optional_turn_note("Who comes along", ask)
+
+
+def _with_who_comes_along(draft, party, answers, named):
+    """#2577: this accepted draft with the people whom its words take along or leave (the very same draft where nothing
+    changes, or where the records cannot be read)."""
+    if not answers:
+        return draft
+    data = json.loads(draft)
+    actions = _optional_turn_note("Who comes along", lambda: action_handler.with_who_comes_along(
+        data["actions"], party, answers, named))
+    if actions is None or actions is data["actions"]:
+        return draft
+    info("VALIDATION: the storyteller's words on who comes along were put into the draft: %s" % answers,
+         category="location_transitions")
+    return json.dumps(dict(data, actions=actions))
+
+
 def _quest_to_ask(party):
     """#2577: the one quest whose end this player turn's reviews ask about, or None."""
     from utils import quest_leads
@@ -17111,7 +17143,16 @@ def _review_dm_candidate_body(
             quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
             morning = reviewer_morning if reviewer_morning and _rests_or_waits(ai_response_content) else None
             draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open, morning)))
-            left_note = _left_behind(ai_response_content, party) if words_unread and not read_before else None
+            # Who comes along: a local model, which answers one request at a time, gets the question in its review.
+            from model_config import get_provider
+
+            left_note, along, provider = None, None, get_provider()
+            own_people = normalization.get("named_people", ())
+            if words_unread and provider == "lmstudio":
+                left_note = None if read_before else _left_behind(ai_response_content, party)
+            elif words_unread and move_read not in refused_reads:
+                along = _ask_who_comes_along(ai_response_content, party, own_people, scope, provider,
+                                             planner_projection.get("destination_location_name"))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 shown, player_input, validation_prompt,
                 accepted_history, party,
@@ -17208,6 +17249,9 @@ def _review_dm_candidate_body(
                 retry_count += 1
                 review_retry_status(retry_count)
                 continue
+            if along is not None:
+                ai_response_content = _with_who_comes_along(ai_response_content, party, along.answer(), own_people)
+                require_current()
             # The exact draft has cleared guardian, provisional route and T065.
             # Publication still owns currentness and committed route authority.
             validated_data = json.loads(ai_response_content)

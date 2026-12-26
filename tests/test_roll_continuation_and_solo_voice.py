@@ -6829,6 +6829,13 @@ def test_half_an_emoji_in_that_note_does_not_stop_the_request(three_forges):
     assert written == [note]
 
 
+def _on_a_local_model(monkeypatch):
+    import model_config
+    from core.ai import who_comes_along
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", "lmstudio")
+    monkeypatch.setattr(who_comes_along, "ask", Mock(side_effect=AssertionError("a local model gets the note")))
+
+
 def test_the_note_on_those_left_behind_goes_with_the_unread_words_alone(reviewed, monkeypatch):
     """Seat 47, screen 100: Mara went along in the words, and no action moved her."""
     from utils import quest_leads
@@ -6837,6 +6844,7 @@ def test_the_note_on_those_left_behind_goes_with_the_unread_words_alone(reviewed
     move, escort, clock = game.move, game.escort, game.clock
     del game.record["goal"], game.record["occupantIds"]
     asked = []
+    _on_a_local_model(monkeypatch)
     monkeypatch.setattr(quest_leads, "left_behind", lambda module, named, words: asked.append((module, named, words)) or (
         None if "occ:elen" in named else "LEFT"))
     first = _saying("Elen comes with you.", move("TW05"), clock)
@@ -6855,6 +6863,183 @@ def test_the_note_on_those_left_behind_goes_with_the_unread_words_alone(reviewed
     monkeypatch.setattr(quest_leads, "left_behind", Mock(side_effect=ValueError("broken")))
     game.left_notes.clear()
     assert game.run(LiveTurnScope(), [first], [True])[0]["status"] == "accepted" and game.left_notes == [None]
+
+
+def _forge_people(monkeypatch, game):
+    """The village of the three smithies: Oda and Tarn stand at the second one, where the party is."""
+    import json
+    from core.nql import occupants
+    _smiths(monkeypatch, game, ("V02", "oda", "V02"), ("V02", "tarn", "V02"), ("V02", "hob", "V02", dict(attitude="hostile")),
+            ("V03", "wilma", "V03"), ("V01", "borin", "V02"))
+    people = {row["name"].lower(): row for row in json.loads(Path("live_state.json").read_text())["occupants"]}
+    monkeypatch.setattr(occupants, "present_people", lambda party, **kw: [p for p in people.values() if p["location"].endswith("V02")])
+    party = json.loads(Path("party_tracker.json").read_text())
+    return people, {name: row["id"] for name, row in people.items()}, dict(party, partyNPCs=[])
+
+
+def test_the_words_are_asked_about_those_left_and_those_taken_along(three_forges, monkeypatch):
+    from utils import quest_leads
+    _, ids, _ = _forge_people(monkeypatch, three_forges)
+    who = lambda named=(), tow=(): quest_leads.who_to_ask("Three Cold Forges", set(named), list(tow))  # noqa: E731
+    oda, tarn, borin = ((ids[name], name.title()) for name in ("oda", "tarn", "borin"))
+    assert who() == [oda, tarn, borin]
+    # Those in tow come last, and whom the storyteller's own actions name is settled.
+    assert who(tow=[ids["oda"]]) == [tarn, borin, oda] and who(named=[ids["oda"]], tow=[ids["borin"]]) == [tarn, borin]
+    assert who(named=[ids[name] for name in ("oda", "tarn", "borin")]) == []
+    assert who(tow=["occ:Three_Cold_Forges/V09/nobody"]) == [oda, tarn, borin]
+    Path("live_state.json").write_text("{}")
+    assert who(tow=[ids["oda"]]) == []
+
+
+def test_the_engine_does_what_the_words_say_of_who_comes(three_forges, monkeypatch):
+    import json
+    from core.ai import action_handler as handler
+    from core.nql import occupants
+    people, ids, party = _forge_people(monkeypatch, three_forges)
+    refused = {}
+    monkeypatch.setattr(occupants, "escort_problem", lambda entry, *a, **kw: refused.get(entry["occupantId"]))
+    move, clock = dict(action="transitionLocation", parameters=dict(newLocation="V03")), dict(action="updateTime", parameters=dict(timeEstimate=5))
+    row = lambda name, place="V03": dict(action="moveOccupant", parameters=dict(occupantId=ids[name], locationId=place))  # noqa: E731
+
+    def go(rows, named=(), **said):
+        draft = [move, clock, *rows]
+        done = handler.with_who_comes_along(draft, party, {ids[name]: word for name, word in said.items()}, {ids[n] for n in named})
+        assert draft == [move, clock, *rows]
+        return "same" if done is draft else done[2:]
+
+    assert go([], oda="comes", tarn="stays", borin="notSaid") == [row("oda")]
+    assert go([], oda="comes", borin="comes") == [row("oda"), row("borin")]
+    assert go([], oda="stays", tarn="notSaid") == "same" == go([])
+    # In tow: the engine's own entry goes when they stay, and is never doubled when they come.
+    assert go([row("oda"), row("tarn")], oda="stays", tarn="comes") == [row("tarn")]
+    assert go([row("oda")], oda="comes") == go([row("oda")], oda="notSaid") == "same"
+    # What the storyteller's own actions say of somebody stands, whatever the words are taken for.
+    assert go([row("oda")], named=["oda"], oda="stays") == go([row("oda", "V01")], oda="comes") == go([], named=["oda"], oda="comes") == "same"
+    # An enemy, somebody who is not here, somebody the engine does not let go, one at 0 HP, a member of the party.
+    assert go([], hob="comes", wilma="comes") == "same"
+    refused[ids["oda"]] = "cannot leave"
+    assert go([], oda="comes", tarn="comes") == [row("tarn")]
+    refused.clear()
+    Path("characters/tarn.json").write_text(json.dumps(dict(name="Tarn", hitPoints=0)))
+    assert go([], tarn="comes") == "same"
+    party["partyNPCs"] = [dict(name="Oda", occupantId=ids["oda"])]
+    assert go([], oda="comes") == "same"
+
+
+def test_an_answer_on_who_comes_is_read_by_its_fields():
+    import json
+    from core.ai.who_comes_along import read
+    say = lambda *rows: json.dumps(dict(alongside=[dict(id=i, answer=a) for i, a in rows]))  # noqa: E731
+    assert read(say(("a", "comes"), ("b", "stays")), ["a", "b", "c"]) == dict(a="comes", b="stays")
+    assert read(say(("a", "comes"), ("a", "stays"), ("x", "comes"), ("b", "perhaps")), ["a", "b"]) == {}
+    assert read(say(("a", "comes"), ("a", "comes")), ["a"]) == dict(a="comes")
+
+
+@pytest.fixture
+def asked_along(reviewed, monkeypatch):
+    """Whole reviews on a service: `asked` holds the passages that went out, `says` the answer to each."""
+    import json
+    from core.ai import who_comes_along
+    from core.nql import occupants
+    from utils import quest_leads
+    from utils.capture import live_provider_call as live
+    game = reviewed
+    game.asked, game.says, game.wait = [], {}, None
+
+    def send(provider, scope, question):
+        question = json.loads(question)
+        game.asked.append((question["passage"], [person["id"] for person in question["people"]]))
+        if game.wait is not None:
+            game.wait.wait(20)
+        return dict(game.says.get(question["passage"], {}))
+
+    def people(module, named, tow, **kw):
+        return [("occ:" + who, who) for who in game.people if "occ:" + who not in {*named, *tow, "occ:kira"}] + [(i, i) for i in tow]
+
+    monkeypatch.setattr(who_comes_along, "_send", send)
+    monkeypatch.setattr(quest_leads, "who_to_ask", people)
+    monkeypatch.setattr(occupants, "escort_problem", lambda *a, **kw: None)
+    turn = live.open_live_turn_scope()
+    game.turn = turn
+    yield game
+    live.close_live_turn_scope(turn)
+
+
+def test_who_comes_by_the_words_comes_without_a_second_draft(asked_along):
+    """Seat 47, screen 100: Mara went along in the words, and no action moved her."""
+    import json
+    game = asked_along
+    move, escort, clock = game.move, game.escort, game.clock
+    del game.record["goal"], game.record["occupantIds"]
+    text = _saying("Elen comes with you.", move("TW05"), clock)
+    game.says["Elen comes with you."] = {"occ:elen": "comes", "occ:gareth": "notSaid", "occ:kael": "stays"}
+    result, accepted, seen = game.run(game.turn, [text], [True])
+    assert result["status"] == "accepted" and accepted == [move("TW05"), clock, escort("elen", "TW05")]
+    # The reviewer read the draft without it and got no note; one question went out.
+    assert seen == [[move("TW05"), clock]] and game.left_notes == [None]
+    assert game.asked == [("Elen comes with you.", ["occ:gareth", "occ:kael", "occ:elen"])]
+    assert json.loads(result["candidate"])["narration"] == "Elen comes with you."
+    # Read once more in the same turn, she is in the draft: nothing is doubled.
+    assert game.run(game.turn, [result["candidate"]], [True])[1] == accepted
+
+
+def test_who_stays_by_the_words_is_not_taken_along(asked_along):
+    game = asked_along
+    move, escort, clock = game.move, game.escort, game.clock
+    text = _saying("Gareth sits down and waits.", move("TW01"), clock)
+    game.says["Gareth sits down and waits."] = {"occ:gareth": "stays", "occ:kael": "notSaid"}
+    _, accepted, seen = game.run(game.turn, [text], [True])
+    assert accepted == [move("TW01", "RO01"), clock, escort("kael", "TW01")]
+    assert seen[0][2:] == [escort("gareth", "TW01"), escort("kael", "TW01")]
+    assert game.asked == [("Gareth sits down and waits.", ["occ:elen", "occ:gareth", "occ:kael"])]
+    # The storyteller's own entry for him is not asked about, and stands.
+    game.asked.clear()
+    own = _saying("Gareth sits down and waits.", move("TW01"), escort("gareth", "TW01"), clock)
+    assert escort("gareth", "TW01") in game.run(game.turn, [own], [True])[1]
+    assert game.asked == [("Gareth sits down and waits.", ["occ:elen", "occ:kael"])]
+
+
+def test_the_same_words_are_asked_about_once_and_other_words_anew(asked_along):
+    game = asked_along
+    move, escort, clock = game.move, game.escort, game.clock
+    del game.record["goal"], game.record["occupantIds"]
+    first, other = _saying("Elen comes.", move("TW05"), clock), _saying("Elen waves.", move("TW05"), clock)
+    game.says.update({"Elen comes.": {"occ:elen": "comes"}, "Elen waves.": {"occ:elen": "stays"}})
+    # An answer for words that were sent back does not count for the next draft.
+    _, accepted, _ = game.run(game.turn, [first, other], [False, True], category="order")
+    assert accepted == [move("TW05"), clock] and [words for words, _ in game.asked] == ["Elen comes.", "Elen waves."]
+    # The same words again in this turn: the answer is there.
+    assert game.run(game.turn, [first], [True])[1] == [move("TW05"), clock, escort("elen", "TW05")] and len(game.asked) == 2
+    # No move, nobody to ask about, no words: no question.
+    game.run(game.turn, [_saying("Elen nods.", clock)], [True])
+    game.run(game.turn, [_saying("", move("TW05"), clock)], [True])
+    game.people.clear()
+    game.run(game.turn, [_saying("You go.", move("TW05"), clock)], [True])
+    assert len(game.asked) == 2
+
+
+def test_no_answer_on_who_comes_costs_the_turn_nothing(asked_along, monkeypatch):
+    import threading
+    from core.ai import action_handler, who_comes_along
+    from utils import quest_leads
+    game = asked_along
+    move, clock = game.move, game.clock
+    del game.record["goal"], game.record["occupantIds"]
+    plain = [move("TW05"), clock]
+    says = lambda words: _saying(words, *plain)  # noqa: E731
+    game.wait = threading.Event()
+    monkeypatch.setattr(who_comes_along, "AFTER_REVIEW_SECONDS", 0.05)
+    assert game.run(game.turn, [says("Slow.")], [True])[1] == plain
+    game.wait.set()
+    game.wait = None
+    monkeypatch.setattr(who_comes_along, "_send", Mock(side_effect=RuntimeError("no service")))
+    assert game.run(game.turn, [says("Broken.")], [True])[1] == plain
+    monkeypatch.setattr(who_comes_along, "_send", lambda *a: {"occ:elen": "comes"})
+    monkeypatch.setattr(who_comes_along, "AFTER_REVIEW_SECONDS", 5)
+    monkeypatch.setattr(action_handler, "with_who_comes_along", Mock(side_effect=ValueError("broken")))
+    assert game.run(game.turn, [says("The records are broken.")], [True])[1] == plain
+    monkeypatch.setattr(quest_leads, "who_to_ask", Mock(side_effect=ValueError("broken")))
+    assert game.run(game.turn, [says("Nobody can be read.")], [True])[1] == plain
 
 
 def test_a_draft_that_ends_the_trip_at_its_stop_is_believed(reviewed):

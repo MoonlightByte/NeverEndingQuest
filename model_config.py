@@ -863,6 +863,12 @@ TRAVEL_SECOND_OPINION_T133_GEMINI = copy.deepcopy(DM_VALIDATION_GEMINI_FLASH_LOW
 TRAVEL_SECOND_OPINION_T133_LEGACY = copy.deepcopy(DM_VALIDATION_LEGACY)
 TRAVEL_SECOND_OPINION_T133_LMSTUDIO = copy.deepcopy(DM_VALIDATION_LMSTUDIO)
 
+# T135: who comes along on a move (#2577), asked beside the review with the validator's profiles.
+WHO_COMES_T135_OPENAI = copy.deepcopy(OPENAI_GPT56_LUNA_LOW)
+WHO_COMES_T135_GEMINI = copy.deepcopy(DM_VALIDATION_GEMINI_FLASH_LOW)
+WHO_COMES_T135_LEGACY = copy.deepcopy(DM_VALIDATION_LEGACY)
+WHO_COMES_T135_LMSTUDIO = copy.deepcopy(DM_VALIDATION_LMSTUDIO)
+
 DM_MAIN_T026_GPT56LUNA_HIGH = copy.deepcopy(OPENAI_GPT56_LUNA_HIGH)
 
 # T104 (NPC cross-area role/attitude coherence reconciliation, issue #160) --

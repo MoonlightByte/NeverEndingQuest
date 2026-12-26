@@ -351,8 +351,8 @@ def _resolve_effective_callsite_kwargs(task_id, provider, kwargs, attempt=0):
 
     if task_id not in CALLSITE_BINDINGS:
         return effective
-    # A blind second verdict must use the original validator's model settings.
-    profile_task_id = "T065" if task_id == "T133" else task_id
+    # A blind second verdict and the question beside a review use the validator's model settings.
+    profile_task_id = "T065" if task_id in ("T133", "T135") else task_id
     selected = _evaluation_primary_override(profile_task_id, provider, attempt)
     if selected is None:
         selected = model_config.resolve_callsite_config(task_id, provider, attempt)
