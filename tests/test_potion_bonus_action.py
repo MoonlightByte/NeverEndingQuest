@@ -4604,3 +4604,68 @@ def test_a_hit_for_nothing_is_still_a_hit(name, held, immune):
     assert not r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=1)
     over = r.apply_encounter_effect_ticks(after, r.plan_effect_ticks(sheets, "end_of_round", after, created_in_round=2))
     assert not over["creatures"][1].get("activeEffects")
+
+
+SPLIT = [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "g2", "hpDelta": 0}]
+
+
+@pytest.mark.parametrize("change,lands", [
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}]}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": -5.0}]}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}]}, False),
+    ({"targets": SPLIT}, True),
+    ({"targets": SPLIT, "on": {"combatantId": "g2"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}], "on": {"owner": "Mira"}}, True),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}], "on": {"owner": "Mira"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": -4}, {"combatantId": "p", "hpDelta": 0}], "on": {"owner": "Mira"}}, False),
+    ({"targets": [{"combatantId": "g", "hpDelta": 0}, {"combatantId": "p", "hpDelta": -1}], "on": {"owner": "Mira"}}, True),
+    ({"action": "ability", "ability": "Salt Lance", "targets": [{"combatantId": "g", "hpDelta": -7}]}, True),
+    # Nothing states whether it hit: sent back as before.
+    ({"targets": SPLIT, "on": {"owner": "Mira"}}, None),
+    ({"targets": []}, None),
+    ({"targets": [{"combatantId": "g"}]}, None),
+    ({"targets": [{"combatantId": "g", "hpDelta": 3}]}, None),
+    ({"targets": [{"combatantId": "g", "hpDelta": -7}], "save": {"ability": "dexterity", "dc": 13}}, None),
+])
+def test_an_effect_on_a_hit_reads_the_outcome_that_the_plan_states(change, lands):
+    encounter, characters = world()
+    encounter["creatures"].append(dict(encounter["creatures"][1], combatantId="g2", name="Brakk"))
+    change = dict(change)
+    op = {"op": "add", "applyOn": "hit", **change.pop("on", {"combatantId": "g"}),
+          "effect": {"name": "Salt Sting", "description": "The salt burns.", "roundsRemaining": 1, "tickTrigger": "end_of_round"}}
+    intent = {"actorId": "p", "action": "cast", "ability": "Salt Lance", "resources": [], "effects": [op], **change}
+    result = r.resolve_adjudicated(encounter, characters, intent, r.DeterministicRollSource({"d20": [10, 10]}), "E-R1-turn-A1")
+    assert any("applyOn 'hit' is only for" in text for text in result["violations"]) == (lands is None)
+    assert [row["effect"]["name"] for row in result["event"]["effects"]] == (["Salt Sting"] if lands else [])
+    if lands:
+        from core.combat.events import validate_event
+
+        assert not result["violations"] and not validate_event(result["event"])
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("number,held", [(-7, ["Salt Glow"]), (0, [])])
+def test_a_plan_with_a_number_and_an_effect_on_a_hit_is_not_sent_back(tmp_path, monkeypatch, kind, number, held):
+    target = "g0" if kind == "npc" else "p"
+    glow = dict(GLOW, applyOn="hit")
+    if kind == "enemy":
+        glow = {**{key: value for key, value in glow.items() if key != "combatantId"}, "owner": "Mira"}
+    plan = {"action": "cast", "ability": "Ice Knife", "effects": [glow], "targets": [{"combatantId": target, "hpDelta": number}]}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], kind=kind, rows=HOOK, change=_listed())
+    assert told == [None] and [op["effect"]["name"] for op in event["effects"]] == held
+
+
+@pytest.mark.parametrize("face,stated,held", [(15, -6, 1), (15, 0, 1), (2, -6, 0), (2, 0, 0)])
+def test_the_dice_of_a_weapon_come_before_the_number_that_the_plan_states(face, stated, held):
+    encounter, characters = world()
+    characters["Mira"]["attacksAndSpellcasting"] = [{"name": "Billhook", "type": "melee", "damageDice": "1d10", "damageBonus": 3,
+                                                     "attackBonus": 5, "damageType": "slashing"}]
+    op = {"op": "add", "applyOn": "hit", "combatantId": "g",
+          "effect": {"name": "Snagged", "description": "The hook holds.", "roundsRemaining": 1, "tickTrigger": "end_of_round"}}
+    intent = {"mode": "adjudicated", "action": "attack", "actorId": "p", "targetId": "g", "ability": "Billhook", "effects": [op],
+              "abilityRow": {"family": "attacksAndSpellcasting", "index": 0, "combatantId": "p"},
+              "targets": [{"combatantId": "g", "hpDelta": stated}],
+              "answeredRolls": [{"purpose": "attack", "terms": [[1, 20]], "faces": [[face]]}]}
+    result = r.resolve_adjudicated(encounter, characters, intent, r.DeterministicRollSource({"d10": [3]}), "E-R1-turn-A1")
+    assert not result["violations"] and result["event"]["outcome"]["hit"] is bool(held)
+    assert len(result["event"]["effects"]) == held

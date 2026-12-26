@@ -4729,8 +4729,10 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
     clamped to the limit and journaled as a ``featureHeal`` normalization.
 
     #672: ``attack_hits`` maps the target of a spell attack code scored to
-    whether it hit; an effect op with applyOn 'hit' is staged only on a hit,
-    and is a violation on any other intent.
+    whether it hit; an effect op with applyOn 'hit' is staged only on a hit.
+    Where code scored nothing, the outcome the proposal itself states decides
+    (_stated_outcome_target): hit points lost are a hit, 0 is a miss. With no
+    such outcome, or a save, 'hit' is a violation.
     """
     proposal, ambiguity = bind_named_weapon(encounter, characters, proposal)
     event = {
@@ -5328,6 +5330,8 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
                 event.setdefault("normalizations", []).append(normalization)
         apply_on = op.get("applyOn", "always")
         if apply_on == "hit" and attack_hits is None:
+            op["hitTargetId"] = _stated_outcome_target(encounter, proposal, op)
+        if apply_on == "hit" and attack_hits is None and op["hitTargetId"] is None:
             resolution["violations"].append(
                 "effect applyOn 'hit' is only for a spell attack code scores; use always, failedSave, or successfulSave"
             )
@@ -5495,6 +5499,7 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             heal_formula = None
     formula_heal_declared = False
     heal_rows = []
+    stated_hits = {}
     for entry in targets:
         target = combatant_by_id(encounter, entry.get("combatantId"))
         if target is None:
@@ -5515,11 +5520,13 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             )
             continue
         hit = _hit_with_attack_roll(proposal, target, hp_delta, attack_hits)
+        stated_hits[target["combatantId"]] = hp_delta < 0
         hit_riders = riders
         try:
             weapon = _weapon_damage(encounter, characters, proposal, target, rolls, event, hp_delta < 0)
             if weapon is not None:
                 damage, hit, critical, scored = weapon
+                stated_hits[target["combatantId"]] = hit
                 hp_delta = -damage
                 if scored and len(targets) == 1:
                     # The dice decided it, not the ruling: the event says so, as a scored attack's does.
@@ -5798,9 +5805,10 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             )
             continue
         if apply_on == "hit":
-            # #672: the one target of the code-scored spell attack.
-            hit_target_id = next(iter(attack_hits))
-            if not attack_hits[hit_target_id]:
+            # #672: the one target of the code-scored spell attack, else the
+            # target whose outcome the proposal states.
+            hit_target_id = op["hitTargetId"] if attack_hits is None else next(iter(attack_hits))
+            if not (stated_hits if attack_hits is None else attack_hits).get(hit_target_id):
                 continue
             op["hitTargetId"] = hit_target_id
         elif apply_on != "always":
@@ -6288,6 +6296,25 @@ def _weapon_damage(encounter, characters, proposal, target, rolls, event, stated
                                        "purpose": "damage", "combatantId": target["combatantId"],
                                        "onHit": row.get("name"), "damageType": component["damageType"]})
     return amount, hit, critical, scored
+
+
+def _stated_outcome_target(encounter, proposal, op):
+    """The combatantId whose outcome, stated by the proposal, decides an effect
+    op with applyOn 'hit': the target the effect falls on, else the only target
+    (an effect on the caster). None when the proposal states a save, a heal, or
+    no hit points for it. Typed fields only."""
+    if proposal.get("save"):
+        return None
+    targets = proposal.get("targets")
+    rows = [row for row in targets if isinstance(row, dict)] if isinstance(targets, list) else []
+    own = [row for row in rows if row.get("combatantId") == op.get("combatantId")
+           or (op.get("owner") and (combatant_by_id(encounter, row.get("combatantId")) or {}).get("name") == op["owner"])]
+    rows = own or rows
+    try:  # the number as the target's own row is read
+        stated = len(rows) == 1 and int(rows[0]["hpDelta"]) <= 0
+    except (KeyError, TypeError, ValueError, OverflowError):
+        stated = False
+    return rows[0].get("combatantId") if stated else None
 
 
 def _hit_with_attack_roll(proposal, target, hp_delta, attack_hits):
