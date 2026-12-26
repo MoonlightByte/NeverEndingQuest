@@ -12,6 +12,10 @@ actor with a character sheet, the hero included:
   and goes back only when there is none. A spell that lasts is paid only as
   the plan says: its later strikes are free, and nothing tells them apart.
 
+A hero's or a companion's plan that names a rulebook spell but calls its
+action "adjudicated" is read as the cast it is (read_spells_as_casts), before
+anything else looks at the plan.
+
 And what a companion or a foe attacks with is scored by code: a cast or an
 attack that states no outcome, aims at one opponent and names exactly one row
 of the actor's own attack list becomes that row's attack, as the planner may
@@ -35,6 +39,11 @@ PAID_WITHOUT_A_SLOT = ("featureUse", "item", "charges")
 _ROWS = ("classFeatures", "racialTraits", "feats", "equipment", "attacksAndSpellcasting")
 _CASTING = ("Spellcasting", "Pact Magic")
 _INITIATE = "Magic Initiate"
+# Spells whose names are also plain acts: whoever jumps, heals or raises a shield need not cast.
+_PLAIN_ACTS = frozenset((
+    "aid", "alarm", "awaken", "blink", "command", "confusion", "creation", "darkness", "dream", "fear", "find_traps",
+    "fly", "gate", "grease", "guidance", "harm", "heal", "identify", "jump", "knock", "light", "message", "mislead",
+    "resistance", "sending", "shield", "silence", "sleep", "slow", "suggestion", "web", "wish"))
 _INITIATE_LISTS = ("Cleric", "Druid", "Wizard")
 # The spells the SRD keeps prepared for a subclass, by (subclass, its spell
 # feature). Read only to leave a cast alone: it grants nothing.
@@ -263,6 +272,45 @@ def _rulebook_spell(name: Any) -> bool:
         return bool(load_srd_reference_index().resolve_key(name))
     except (OSError, ValueError):
         return False
+
+
+def _names_a_cast(sheet: Dict[str, Any], owner: Any, intent: Dict[str, Any]) -> bool:
+    """True when the plan's ability is a rulebook spell that the actor casts."""
+    from core.ai.srd_reference import _sheet_spell_names, load_srd_reference_index
+    from core.combat.resolver import _sheet_can_cast
+
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return False
+    key = index.resolve_key(intent.get("ability") or intent.get("spellName"))
+    if key is None or index.entries[key].get("level") is None:
+        return False
+    rows = intent.get("resources") if isinstance(intent.get("resources"), list) else []
+    own = {row.get("kind") for row in rows if isinstance(row, dict) and row.get("owner") == owner}
+    if key in _PLAIN_ACTS and not (
+            index.resolve_key(intent.get("spellName")) == key or intent.get("slotLevel") or "spellSlot" in own
+            or any(_listed(name, key, index) for name in _sheet_spell_names(sheet)) or key in _always_prepared(sheet)):
+        return False
+    # Who has no spells and no slots, but a trait or a feature that names this one, is refused as a caster: left as planned.
+    return (_sheet_can_cast(sheet) or bool(own.intersection(PAID_WITHOUT_A_SLOT))
+            or not any(field not in ("equipment", "attacksAndSpellcasting") and _names(row, key) for field, row in _rows(sheet)))
+
+
+def read_spells_as_casts(batch: Any, encounter: Dict[str, Any], characters: Dict[str, Any]) -> Any:
+    """A hero's or a companion's plan with the action "adjudicated" that names
+    a rulebook spell, and no row of the attack list, becomes a "cast": every
+    check of a cast then applies to it. The rest of the plan stays."""
+    from core.managers.combat_state import combatant_by_id
+
+    for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
+        if not isinstance(intent, dict) or intent.get("action") != "adjudicated" or intent.get("abilityRow") is not None:
+            continue
+        actor = combatant_by_id(encounter, intent.get("actorId")) or {}
+        sheet = (characters or {}).get(actor.get("name"))
+        if actor.get("type") in ("player", "npc") and isinstance(sheet, dict) and _names_a_cast(sheet, actor["name"], intent):
+            intent["action"] = "cast"
+    return batch
 
 
 def score_own_row(encounter: Dict[str, Any], characters: Dict[str, Any], intent: Dict[str, Any]) -> bool:

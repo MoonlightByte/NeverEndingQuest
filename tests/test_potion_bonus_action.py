@@ -4440,6 +4440,130 @@ def test_a_spell_at_a_friend_is_never_scored_by_code(tmp_path, monkeypatch):
     assert "spellAttack" not in event["outcome"]
 
 
+# A planner may call the action of a spell "adjudicated": it is read as the cast it is, before any check.
+def _heal(target, amount=6):
+    return {"targets": [{"combatantId": target, "hpDelta": amount}]}
+
+
+@pytest.mark.parametrize("ability,fields,slots,change,back", [
+    ("Guiding Bolt", {}, 2, {}, None),                                        # no result: rolled by code, a slot added
+    ("Fire Bolt", {}, 2, {}, None),
+    ("Ray of Sickness", {"targets": [{"combatantId": "g0", "hpDelta": -5}]}, 2, {}, None),   # the slot is added
+    ("Magic Missile", {"targets": [{"combatantId": "g0", "hpDelta": -10}], "resources": _paid(1)}, 2, {}, "does not have the spell"),
+    ("Magic Missile", {"targets": [{"combatantId": "g0", "hpDelta": -10}]}, 2, {}, "does not have the spell"),
+    ("Cure Wounds", _heal("p"), None, {"cantrips": (), "level1": (), "level2": ()}, "does not have the spell"),
+    ("Fireball", {"targets": [{"combatantId": "g0", "hpDelta": -20}]}, None,
+     {"cantrips": (), "level1": (), "level2": ()}, "does not have the spell"),
+    ("Guiding Bolt", {}, 0, {}, "overspend rejected"),
+])
+def test_a_companions_spell_ends_alike_under_either_label(tmp_path, monkeypatch, ability, fields, slots, change, back):
+    ends = []
+    for label in ("cast", "adjudicated"):
+        (tmp_path / label).mkdir()
+        told, event, _facts = _own_row_turn(tmp_path / label, monkeypatch, [{"action": label, "ability": ability, **fields},
+                                            {"action": "defend"}], rows=HOOK, slots=slots, change=_listed(**change))
+        ends.append((told, event["intent"], event["outcome"], event["resources"]))
+    assert ends[0] == ends[1]
+    told, intent, _outcome, paid = ends[1]
+    if back is None:
+        assert told == [None] and intent["action"] == "cast"
+        assert [(row["name"], row["after"]) for row in paid] == ([] if ability == "Fire Bolt" else [("level1", 1)])
+    else:
+        assert len(told) == 2 and back in told[1] and (intent["action"], paid) == ("defend", [])
+
+
+@pytest.mark.parametrize("answers", [
+    [{"ability": "Guiding Bolt"}],                                            # the d20 is asked for
+    [{"ability": "Eldritch Blast"}],
+    [{"ability": "Magic Missile", "targets": [{"combatantId": "g0", "hpDelta": -10}]}, CHOICE],   # not on the sheet
+    [{"ability": "Magic Missile", "targets": [{"combatantId": "g0", "hpDelta": -10}], "resources": _paid(1, "Mira")}, CHOICE],
+    [{"ability": "Cure Wounds", "targetId": "p", **_heal("p", 3)}],           # on the sheet, unpaid
+    [{"ability": "Guiding Bolt", **marks("Hunter's Mark")}, CHOICE],          # two spells of level 1 in one turn
+    [dict(CHOICE, ability="Cure Wounds", targetId="p")],                      # it asks the player something
+])
+def test_the_heros_spell_ends_alike_under_either_label(marking, answers):
+    spells = {"cantrips": ["Eldritch Blast"], "level1": ["Hunter's Mark", "Guiding Bolt", "Cure Wounds"]}
+    ends = []
+    for label in ("cast", "adjudicated"):
+        marking.start()
+        path = next(path for path, _text in marking.files if path.name == "mira.json")
+        sheet = marking.sheet()
+        sheet["spellcasting"]["spells"] = spells
+        path.write_text(json.dumps(sheet))
+        said = marking.turn("I cast it.", *[{**answer, "action": label} for answer in answers])
+        ends.append((said, marking.corrections, marking.now(), marking.sheet()["hitPoints"]))
+    assert ends[0] == ends[1]
+    if answers[0]["ability"] == "Magic Missile":
+        assert "does not have the spell Magic Missile" in ends[1][1][1] and ends[1][2] == (1, (27, 0))
+    elif answers[0] == {"ability": "Cure Wounds", "targetId": "p", **_heal("p", 3)}:
+        assert ends[1][2][0] == 0  # the slot is taken
+    elif len(answers) == 1 and "requiresPlayerInput" not in answers[0]:
+        assert "d20" in ends[1][0]
+
+
+def _read_as(sheet, intent, kind="player"):
+    from core.combat.listed_casts import read_spells_as_casts
+
+    plan = {"actorId": "v", "mode": "adjudicated", "action": "adjudicated", **intent}
+    before = deepcopy(plan)
+    batch = {"intents": [plan, None]}
+    fight = {"creatures": [{"combatantId": "v", "name": "Sister Vael", "type": kind}]}
+    assert read_spells_as_casts(batch, fight, {"Sister Vael": sheet}) is batch
+    assert dict(plan, action=before["action"]) == before  # nothing else of the plan changes
+    return plan["action"]
+
+
+_FIGHTER = {"name": "Sister Vael", "class": "Fighter", "level": 3}
+_ROW = {"combatantId": "v", "family": "attacksAndSpellcasting", "index": 0}
+
+
+def _pays(kind, name, owner="Sister Vael"):
+    return {"resources": [{"owner": owner, "kind": kind, "name": name, "delta": -1}]}
+
+
+@pytest.mark.parametrize("read,sheet,intent", [
+    ("cast", _caster(), {"ability": "Bless"}),
+    ("cast", _caster(), {"spellName": "bless"}),
+    ("cast", _caster(), {"ability": "Fireball"}),                            # not hers: the check of a cast says so
+    ("cast", _FIGHTER, {"ability": "Fireball"}),
+    ("cast", _caster(), {"ability": "Bless", "requiresPlayerInput": {"kind": "roll", "die": "1d8"}}),
+    ("cast", _caster(), {"ability": "Sacred Flame", "description": "She lights the wet beacon with it."}),   # not foreseen
+    # A scroll, a wand and a feature that pays: the check of a cast knows them.
+    ("cast", _FIGHTER, {"ability": "Fireball", **_pays("item", "Scroll of Fireball")}),
+    ("cast", _FIGHTER, {"ability": "Fireball", **_pays("charges", "Reed Wand")}),
+    ("cast", _caster(), {"ability": "Hunter's Mark", **_pays("featureUse", "Favored Enemy")}),
+    ("cast", _caster(), {"ability": "Divine Smite", **_pays("featureUse", "Paladin's Smite")}),
+    # No spell of the rulebook, or an action that only mentions one.
+    ("adjudicated", _caster(), {}),
+    ("adjudicated", _caster(), {"ability": "Lay On Hands"}),
+    ("adjudicated", _caster(), {"ability": "Channel Divinity", "description": "Like a Fireball."}),
+    ("adjudicated", _caster(), {"ability": "Bless and run for the gate"}),
+    ("adjudicated", _caster(), {"ability": ["Bless"]}),
+    # A row of the attack list, and every other label.
+    ("adjudicated", _caster(), {"ability": "Bless", "abilityRow": _ROW}),
+    ("attack", _caster(), {"ability": "Fire Bolt", "action": "attack"}),
+    ("defend", _caster(), {"ability": "Bless", "action": "defend"}),
+    # A plain act that bears a spell's name.
+    ("adjudicated", _FIGHTER, {"ability": "Jump"}),
+    ("adjudicated", _caster(), {"ability": "Shield", "description": "She raises it over the boy."}),
+    ("adjudicated", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1", "Somebody Else")}),
+    ("cast", _caster(), {"ability": "Jump", **_pays("spellSlot", "level1")}),
+    ("cast", _caster(), {"ability": "Jump", "slotLevel": 1}),
+    ("cast", _caster(), {"ability": "Jump", "spellName": "Jump"}),
+    ("cast", _caster(casting={"spells": {"level1": ["Jump"]}}), {"ability": "Jump"}),
+    # A trait gives the spell to somebody without spells and slots: left as planned.
+    ("adjudicated", dict(_FIGHTER, racialTraits=[{"name": "Reed Blood", "description": "You know the Thaumaturgy cantrip."}]),
+     {"ability": "Thaumaturgy"}),
+    ("cast", _caster(racialTraits=[{"name": "Reed Blood", "description": "You know the Thaumaturgy cantrip."}]),
+     {"ability": "Thaumaturgy"}),
+    ("cast", dict(_FIGHTER, classFeatures=[{"name": "Reed Oath", "description": "You cast Bless."}]),
+     {"ability": "Bless", **_pays("featureUse", "Reed Oath")}),
+])
+def test_which_plans_are_read_as_a_cast(read, sheet, intent):
+    assert _read_as(sheet, intent) == _read_as(sheet, intent, "npc") == read
+    assert _read_as(sheet, intent, "enemy") == intent.get("action", "adjudicated")
+
+
 def _orrins_table(**change):
     """Orrin, an opponent, a second one, and somebody who only looks on."""
     encounter, sheets = world()

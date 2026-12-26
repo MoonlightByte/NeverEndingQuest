@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- In a fight, a spell that you or a companion cast could now and then slip past the rules: a spell that was not on the sheet worked, no slot was spent, or an attack spell ended the turn with no roll. Such a spell is now treated like every other one. Scrolls, wands and features that give a spell still work (#2577).
+
 ## [1.2.58] - 2026-12-25
 
 ### Fixed
