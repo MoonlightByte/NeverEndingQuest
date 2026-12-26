@@ -3853,6 +3853,51 @@ def carry_trip_into_draft(actions, party_tracker_data, snapshot, *, named=(), ju
     return [dict(actions[0], parameters=move)] + rows
 
 
+def engines_own_escorts(actions, named):
+    """The people whom the engine put into this draft of a move (carry_trip_into_draft) and the storyteller did not
+    name (``named``)."""
+    return [ident for ident in map(_escort_of(actions), actions) if ident and ident not in named]
+
+
+def _escort_of(actions):
+    stop = next((_parameters_of(row).get("newLocation") for row in actions
+                 if isinstance(row, dict) and row.get("action") == "transitionLocation"), None)
+
+    def escort(row):
+        if isinstance(row, dict) and row.get("action") == "moveOccupant" and _parameters_of(row).get("locationId") == stop:
+            return _parameters_of(row).get("occupantId")
+        return None
+    return escort
+
+
+def with_who_comes_along(actions, party_tracker_data, answers, named):
+    """#2577: an accepted move with what its words say of the people in ``answers`` {id: "comes", "stays", "notSaid"}
+    (core/ai/who_comes_along.py); the same list where nothing changes. Whom the storyteller's own actions name
+    (``named``) is settled by them. "stays" takes out the entry that the engine itself put in; "comes" adds one for
+    a person whom no entry moves yet, who is still here, not hostile, fit to walk and whom the engine lets go there."""
+    from pathlib import Path
+    from core.nql import occupants, posted_return
+
+    escort = _escort_of(actions)
+    rows = [row for row in actions if escort(row) is None or escort(row) in named or answers.get(escort(row)) != "stays"]
+    moved = {_parameters_of(row).get("occupantId") for row in rows
+             if isinstance(row, dict) and row.get("action") == "moveOccupant"}
+    coming = [ident for ident, said in answers.items()
+              if said == "comes" and ident not in named and ident not in moved
+              and ident not in _roster_ids(party_tracker_data.get("partyNPCs"))]
+    if coming:
+        here = party_tracker_data["worldConditions"]["currentLocationId"]
+        stop = next(_parameters_of(row)["newLocation"] for row in actions if row.get("action") == "transitionLocation")
+        present = {person["id"]: person for person in occupants.present_people(party_tracker_data)}
+        for ident in coming:
+            entry = {"occupantId": ident, "locationId": stop}
+            if (ident in present and present[ident].get("attitude") != "hostile"
+                    and posted_return._travel_sheet(present[ident], Path("."))[1]
+                    and not occupants.escort_problem(entry, party_tracker_data.get("module") or "", here, stop)):
+                rows.append({"action": "moveOccupant", "parameters": entry})
+    return actions if rows == actions else rows
+
+
 def validate_location_transition(location_graph, current_location_id, destination_location_id):
     """
     Validate that a location transition is possible using the location graph.

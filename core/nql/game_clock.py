@@ -30,7 +30,7 @@ else when the engine answers.
   (core/nql/journal.py).
 """
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from core.effects import clock as calendar
 from utils.encoding_utils import safe_json_dump, safe_json_load
@@ -43,6 +43,17 @@ CLOCK_FIELDS = ("time", "day", "month", "year")
 # declares it: the earliest sensible time, so a later correction is always
 # the engine catching up, never the tracker jumping.
 START = {"year": 1492, "month": "Springmonth", "day": 1, "time": "09:00:00"}
+# #2577: the minutes until morning, for the storyteller and its reviewer. The replayed wordings
+# (kits 275 and 284), byte for byte: a changed word needs a new replay.
+MORNING = 6 * 60
+_MORNING_STORYTELLER = (
+    "Engine note: by the game's clock it is %s, and the next 6:00 AM is %d minutes from now. When the player rests or waits "
+    "until morning, updateTime takes these minutes. A rest asked for by hours takes those hours. On any other turn, leave "
+    "this out.")
+_MORNING_REVIEWER = (
+    "Engine note for this review. By the game's clock it is %s, and the next 6:00 AM is %d minutes from now. When the player "
+    "rests or waits until morning, an updateTime of about these minutes is right, however long it is. A rest asked for by "
+    "hours takes those hours.")
 
 
 def _tracker_path(root: str) -> str:
@@ -93,6 +104,22 @@ def clock_tick(root: str = ".") -> Optional[int]:
                          tracker_seconds(safe_json_load(_tracker_path(root))))
              if type(t) is int]
     return max(ticks) if ticks else None
+
+
+def morning_notes(tracker: Any, *, root: str = ".") -> Optional[Tuple[str, str]]:
+    """(the storyteller's note, its reviewer's note) with the hour and the minutes to the next 6:00 AM,
+    or None: a fight, or no one sure time (the turn's own note tells the tracker's, so the engine's
+    must be the same). At 6:00 AM the next one is a whole day away."""
+    world = tracker.get("worldConditions") if isinstance(tracker, dict) else None
+    if not isinstance(world, dict) or world.get("activeCombatEncounter") or not world.get("time"):
+        return None
+    tick = tracker_seconds(tracker)
+    if tick is None or tick != clock_tick(root):
+        return None
+    minute = tick // calendar.SECONDS_PER_MINUTE % (24 * 60)
+    told = ("%d:%02d %s" % (minute // 60 % 12 or 12, minute % 60, "AM" if minute < 12 * 60 else "PM"),
+            (MORNING - minute - 1) % (24 * 60) + 1)
+    return _MORNING_STORYTELLER % told, _MORNING_REVIEWER % told
 
 
 def project(root: str, tick: int) -> bool:
