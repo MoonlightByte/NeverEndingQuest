@@ -7632,8 +7632,12 @@ def test_what_is_told_of_the_parts(forges):
     row = {"item_name": "Hide", "quantity": 1, "catalog_id": module_catalog_id(game.module, "harmonic_crystal")}
     (game.root / "characters/hilda.json").write_text(json.dumps(dict(name="Hilda", level=1, equipment=[row])))
     told, review = at("RO06")
-    assert ' Here "Mend the river forge" is done when the party hands over the ' in told and only("river", "Mend the river forge") not in told
-    assert "the game sees that itself, so ask for no updatePlot then." in review
+    gives = (' Here "Mend the river forge" is done when the party hands over the %s: the reply that tells it records that with transferItem, '
+             'also to somebody outside the party, or with updateCharacterInfo where nobody takes it, and the game marks the part. Only when '
+             'the party does it in another good way, without handing it over, send updatePlot with plotPointId "SQ001.river" and '
+             '"completed" in the reply that tells it.')
+    assert gives.split("%s")[0] in told and gives.split("%s")[1] in told and only("river", "Mend the river forge") not in told
+    assert (": the game sees that itself, so ask for no updatePlot then, and never reject a draft only because it sends one." + closes) in review
     game.tell("SQ001.upper", "completed"), game.tell("SQ001.gate", "failed")
     told, review = at("RO04")
     assert ' Done: "Mend the upper forge". Failed: "Mend the gate forge". Still open: "Mend the river forge" (SQ001.river).' in told
@@ -8043,6 +8047,18 @@ def test_the_storyteller_is_told_when_a_step_is_done_that_the_game_cannot_see(sa
         patch.setattr(quest_parts, "standing", lambda *_, **__: two)
         patch.setattr(quest_parts, "_by_word", lambda *_: [("only you can tell" + "." * quest_parts.MOST_TOLD, "")])
         assert quest_parts.notes(game.module)[0].count('"Ask for the way" (PP004.ask)') == len(two) == 2
+    # What does not fit is left out whole, the later quest first, and the log names it.
+    with monkeypatch.context() as patch:
+        from utils import enhanced_logger
+
+        lines, (ident, title, rows) = [], quest_parts.standing(game.module)[0]
+        patch.setattr(quest_parts, "standing", lambda *_, **__: [(ident, title, rows), ("SQ008", "Second", rows), ("SQ009", "Third", rows)])
+        patch.setattr(enhanced_logger, "info", lambda line, **_: lines.append(line))
+        assert quest_parts.notes(game.module)[0].count(" has parts,") == 3 and not lines
+        patch.setattr(quest_parts, "MOST_TOLD", 10)
+        kept = quest_parts.notes(game.module)
+        assert [note.count(" has parts,") for note in kept] == [1, 1] and "(%s)" % ident in kept[0]
+        assert lines == ["QUEST PARTS: the turn's note is full (10 bytes); left out: SQ008, SQ009"]
     # An author who writes no such sentence, or one of another form, gets the game as it was.
     for other in ("When it is over.", "", 7, None):
         for point in plot["plotPoints"]:

@@ -549,6 +549,9 @@ _LOST = (' A failed part can never be done, so the quest cannot be completed any
          'updatePlot with "failed" for %s.')
 _REPORT = 'send updatePlot with plotPointId "%s" and "completed" in the reply that tells it.'
 _HERE = ' Here "%s" is done %s.%s When the party does it in another good way%s, ' + _REPORT
+_HERE_GIVES = (' Here "%s" is done when the party hands over the %s: the reply that tells it records that with transferItem, '
+               'also to somebody outside the party, or with updateCharacterInfo where nobody takes it, and the game marks the '
+               'part. Only when the party does it in another good way, without handing it over, ' + _REPORT)
 _ONLY_YOU = ' Only you can tell when "%s" is done: ' + _REPORT
 _ONLY_YOU_WHEN = "only you can tell when %s: " + _REPORT  # a main step without a deed that the game sees
 _REVIEW = (" A done part may be told, shown and used, without a check, and needs no updatePlot. A draft that says an open "
@@ -560,7 +563,8 @@ _NEEDS = ' That check needs %s, and %s. When the party tries with something else
 _NEEDS_TOLD = _NEEDS + "tell it in the same reply, and ask for no check."
 _NEEDS_REVIEW = _NEEDS + "a draft that tells it at once is right, and a draft that asks for a check is wrong."
 _READY = {True: "the party has it here", False: "nobody in the party has it"}
-_REVIEW_SEEN = ' Here "%s" is also done %s: the game sees that itself, so ask for no updatePlot then.'
+_REVIEW_SEEN = (' Here "%s" is also done %s: the game sees that itself, so ask for no updatePlot then, and never reject a draft '
+                'only because it sends one.')
 _REVIEW_MARKS = (' The game itself marks "%s" as done when %s: ask for no updatePlot then, and never reject a draft only '
                  "because it sends one.")
 _REVIEW_WON = (' The game has already marked "%s" as done by the check %s: ask for no updatePlot for it, and never reject a '
@@ -571,7 +575,7 @@ _REVIEW_LOST = " A failed part can never be done, so this quest cannot be comple
 # Goes back to the storyteller with a draft that asks for such a check.
 SPENT_CHECK = ('rollCheck %s DC %d is the check for "%s", and that is over. Nobody does it a second time: leave the check '
                "out and tell what the character finds. If the player tries something else here, keep the check.")
-MOST_TOLD = 1536  # bytes of the storyteller's words on parts; a second quest goes before a name is cut
+MOST_TOLD = 2048  # bytes of the storyteller's words on parts; a second quest goes before a name is cut
 
 
 def _lists(rows) -> str:
@@ -662,7 +666,7 @@ def _words(ident, title, rows, seen: Seen) -> Tuple[str, str]:
             told += _HERE % (row["label"], "by a won check: " + how[1], asks[0], " that needs no such check", row["id"])
             review += _REVIEW_CHECK % (row["label"], how[1], asks[1])
         elif how:
-            told += _HERE % (row["label"], "when the party hands over the " + how[1], "", "", row["id"])
+            told += _HERE_GIVES % (row["label"], how[1], row["id"])
             review += _REVIEW_SEEN % (row["label"], "when the party hands over the " + how[1])
         elif _only_told(row["part"], seen):
             told += _ONLY_YOU % (row["label"], row["id"])
@@ -702,9 +706,16 @@ def notes(module, *, root=".") -> Optional[Tuple[str, str]]:
             own.append((not here, ident, title, rows))
     told = _by_word(seen.module, plot, root)
     first = len(told)
-    told += [_words(ident, title, rows, seen) for _, ident, title, rows in sorted(own, key=lambda row: row[0])]
+    own.sort(key=lambda row: row[0])
+    told += [_words(ident, title, rows, seen) for _, ident, title, rows in own]
+    left_out = []
     while len(told) > first + 1 and len(" ".join(words for words, _ in told[first:]).encode("utf-8")) > MOST_TOLD:
         told.pop()
+        left_out.insert(0, own.pop()[1])
+    if left_out:
+        from utils.enhanced_logger import info
+
+        info("QUEST PARTS: the turn's note is full (%d bytes); left out: %s" % (MOST_TOLD, ", ".join(left_out)), category="plot_updates")
     if not told:
         return None
     storyteller, reviewer = (" ".join(words[0].upper() + words[1:] for words in side if words) for side in zip(*told))
