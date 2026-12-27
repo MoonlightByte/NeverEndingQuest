@@ -11,9 +11,12 @@ DECLARATION = "module_declaration.json"
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "module_declaration_schema.json"
 
 
-@lru_cache(maxsize=2)
-def _validators(extension):
+@lru_cache(maxsize=4)
+def _validators(extension, generation=False):
     schema = _read_json(SCHEMA)
+    # T026 must still reject unrequested fields, including authored-only advice.
+    if generation and extension == "puzzles":
+        schema["properties"]["puzzles"]["items"]["properties"].pop("solvedWhen", None)
     strict_types = Draft7Validator.TYPE_CHECKER.redefine(
         "integer", lambda checker, value: type(value) is int)
     validator = validators.extend(Draft7Validator, type_checker=strict_types)
@@ -76,14 +79,19 @@ def _read_entries(directory, extension):
     return validate_entries(entries, extension, _location_ids(directory))
 
 
-def validate_entries(entries, extension, known):
+def validate_entries(entries, extension, known, *, generation=False):
     """Apply the published row contract to rows in memory or from disk."""
-    _, row_validator = _validators(extension)
+    _, row_validator = _validators(extension, True) if generation else _validators(extension)
     counts = Counter(row["id"] for row in entries
                      if isinstance(row, dict) and isinstance(row.get("id"), str))
     rows, diagnostics = [], []
     for index, row in enumerate(entries):
         error = next(row_validator.iter_errors(row), None)
+        # Invalid optional advice must not hide a valid authored puzzle or its XP.
+        if (not generation and extension == "puzzles" and error is not None
+                and list(error.path) == ["solvedWhen"]):
+            row = {key: value for key, value in row.items() if key != "solvedWhen"}
+            error = next(row_validator.iter_errors(row), None)
         label = f"{DECLARATION}: {extension}[{index}]"
         if error is not None:
             field = ".".join(map(str, error.path))

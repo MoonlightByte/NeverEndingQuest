@@ -172,6 +172,7 @@ class Puzzle:
     price: int
     linked_id: str = ""
     resolution: str = ""
+    solved_when: str = field(default="", compare=False, repr=False)
 
     def context(self):
         result = {"puzzleId": self.puzzle_id, "label": self.label, "status": "solved" if self.solved else "open"}
@@ -238,6 +239,33 @@ class Origin:
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
     show_empty_eligibility: bool = field(default=False, compare=False, repr=False)
+
+    def with_puzzle_ends(self, note, *, review=False):
+        """Append local outcomes to this request only. They give no authority to award XP."""
+        from utils.encoding_utils import sanitize_text
+
+        def clean(text, limit):
+            value = sanitize_text(text).strip()
+            return value if value.isprintable() and len(value) <= limit else ""
+
+        ends = []
+        for p in self.puzzles:
+            if p.solved or p.linked_id or not p.solved_when:
+                continue
+            try:
+                p.label.encode("utf-8")
+            except UnicodeEncodeError:
+                continue  # Do not silently rename a puzzle by dropping a lone surrogate.
+            label = clean(p.label, 100)
+            end = clean(p.solved_when, 240)
+            if label and end:
+                if review:
+                    ends.append('Engine note: the puzzle "%s" here is open. It counts as solved once %s, '
+                                'by any means that brings that about, and not before.' % (label, end))
+                else:
+                    ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
+                                % (label, end))
+        return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):
         context = {}
@@ -804,7 +832,8 @@ def _puzzles(root, module, place, rows, paid, local_types):
         reward = row.get("rewardOccupant")
         if reward is None:
             price = get_xp_for_cr(PUZZLE_CR[row["xpTier"]]) if not receipt else 0
-            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price))
+            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price,
+                                  solved_when=row.get("solvedWhen", "").strip()))
             continue
         oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
         if solved:

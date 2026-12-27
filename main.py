@@ -6383,6 +6383,7 @@ def validate_ai_response(
         from utils.prompt_blocks import with_puzzle_rule
 
         validation_messages_to_send = with_puzzle_rule(validation_messages_to_send)
+        lead_note = event_origin.with_puzzle_ends(lead_note, review=True)
     validation_messages_to_send = list(validation_messages_to_send) + [{
         "role": "system",
         "content": (
@@ -10849,6 +10850,7 @@ def _get_ai_response_impl(
             from utils.prompt_blocks import with_puzzle_rule
 
             messages_to_send = with_puzzle_rule(messages_to_send)
+            lead_note = event_origin.with_puzzle_ends(lead_note)
         messages_to_send = list(messages_to_send)
         insertion = next((i for i in range(len(messages_to_send) - 1, -1, -1)
                           if messages_to_send[i].get("role") == "user"), len(messages_to_send))
