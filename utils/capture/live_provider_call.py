@@ -582,6 +582,8 @@ class LiveTurnScope:
     lead_notes: tuple = None
     # #2577: the same pair with the minutes until morning, frozen with them, or None.
     morning_notes: tuple = None
+    # #2577: the languages of the creatures here, for the reviewer alone, frozen with them, or None.
+    languages_note: str = None
     # #2577: the one open quest that every review of this player turn asks about, or None.
     quest_asked: str = None
     # #2577: the places a reviewed draft of this turn named as its trip's own end.

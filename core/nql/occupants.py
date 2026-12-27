@@ -896,6 +896,31 @@ def present_roster(place_view: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+# #2577: the languages of the creatures at the party's place, for the reviewer alone: told to the storyteller, they
+# brought creatures on stage that nobody had seen (kits 295 and 296). The replayed wording (kits 296 and 300), byte
+# for byte: a changed word needs a new replay.
+_LANGUAGES_REVIEWER = (
+    "Engine note for this review. The languages of the creatures here, by their stat sheets: %s.")
+
+
+def languages_note(tracker: Any, *, root: str = ".", busy_raises: Optional[type] = None) -> Optional[str]:
+    """The reviewer's note with the name and the `languages` line that stand on the stat sheet of each kind of creature
+    at the party's place, or None: a fight, no creature here, or no sheet with such a line."""
+    world = tracker.get("worldConditions") if isinstance(tracker, dict) else None
+    if not isinstance(world, dict) or world.get("activeCombatEncounter"):
+        return None
+    module = str(tracker.get("module") or "").replace(" ", "_")
+    here = (module_roster(module, root=root, busy_raises=busy_raises) or {}).get(world.get("currentLocationId")) or {}
+    told = []
+    for key in dict.fromkeys(row["monsterKey"] for row in here.get("present") or [] if row.get("monsterKey")):
+        sheet = safe_read_json(os.path.join(root, "modules", module, "monsters", key + ".json"), quiet=True)
+        name, line = (" ".join(value.split()) if isinstance(value, str) else "" for value in (
+            (sheet.get("name"), sheet.get("languages")) if isinstance(sheet, dict) else (None, None)))
+        if name and line:
+            told.append('%s: "%s"' % (name, line))
+    return _LANGUAGES_REVIEWER % "; ".join(told) if told else None
+
+
 def boss_view_roster(present, module, location_id, tracker, *, root="."):
     """Copy only narrowed count values when the presentation matches live state."""
     if (not isinstance(present, list) or not all(isinstance(row, dict) for row in present)

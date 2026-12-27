@@ -14343,6 +14343,9 @@ def _main_game_loop(startup_authority, turn_authority):
                     party_tracker_data, settles_roll=bool(kept_result or check_note or check_failed),
                     campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
                 )
+                live_turn_scope.languages_note = _turn_languages_note(
+                    party_tracker_data, campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
+                )
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
                     answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
@@ -15700,6 +15703,17 @@ def _turn_morning_notes(party, *, settles_roll, campaign_end):
     return _optional_turn_note("Until morning", lambda: game_clock.morning_notes(party))
 
 
+def _turn_languages_note(party, *, campaign_end):
+    """#2577: the languages of the creatures here, from their stat sheets, for this player turn's
+    reviewer alone, or None. A turn that answers a roll carries them too."""
+    if campaign_end:
+        return None
+    from core.managers.campaign_manager import TransitionFenceBusy
+    from core.nql import occupants
+
+    return _optional_turn_note("Languages", lambda: occupants.languages_note(party, busy_raises=TransitionFenceBusy))
+
+
 def _rests_or_waits(draft):
     """Whether this draft rests, or moves the clock without a move of the party (here or to another
     adventure), whose minutes are the trip's: only then does its reviewer need the hour."""
@@ -15921,6 +15935,7 @@ def _review_dm_candidate_body(
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
     storyteller_morning, reviewer_morning = (
         player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
+    reviewer_languages = getattr(live_turn_scope, "languages_note", None) if player_turn else None
     storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
@@ -17142,7 +17157,9 @@ def _review_dm_candidate_body(
             foes_here = _foes_still_here(ai_response_content, event_origin) if player_turn else None
             quest_open = _quest_left_open(quest_asked, ai_response_content, party) if quest_asked else None
             morning = reviewer_morning if reviewer_morning and _rests_or_waits(ai_response_content) else None
-            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open, morning)))
+            # Last, as replayed; a reviewer that is not shown the draft's own words has nothing to hold against them.
+            languages = None if words_unread and not read_before else reviewer_languages
+            draft_notes = " ".join(filter(None, (reviewer_leads, foes_here, quest_open, morning, languages)))
             # Who comes along: a local model, which answers one request at a time, gets the question in its review.
             from model_config import get_provider
 
