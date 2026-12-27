@@ -18,7 +18,7 @@ import os
 import uuid
 
 from core.nql import event_xp, occupants
-from utils import quest_record
+from utils import quest_record, xp_notice
 from utils.enhanced_logger import info, warning
 from utils.state_transaction import ParticipantKind, _durable_write_json
 from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
@@ -41,6 +41,7 @@ def hold(actions, root="."):
         _run(root, True)
 
 
+@xp_notice.batch()
 def _run(root, holding):
     from core.combat.invocation import InvocationSupersededError
     from core.managers.campaign_manager import _bounded_transition_lock
@@ -78,16 +79,31 @@ def _settle_locked(root, holding):
         _write_book(coordinator, ledger, book)
     if (tracker.get("worldConditions") or {}).get("activeCombatEncounter"):
         return False
-    party = event_xp._puzzle_members(tracker, event_xp._members(
-        tracker, live, event_xp._module_and_place(tracker)[1], root))
+    current, place = event_xp._module_and_place(tracker)
+    party = event_xp._puzzle_members(tracker, event_xp._members(tracker, live, place, root))
     share = [(os.path.realpath(os.path.join(root, path)), cid) for path, cid in book["share"]] or list(party)
     paid = False
     for module, idents in completed.items():
         due = [ident for ident in idents
                if ident not in book["closed"][module] and _key(module, ident) not in ledger["subjects"]]
-        for ident, price in _prices(root, module, due) if share and due else ():
+        if not share or not due:
+            continue
+        titles = None if module == current else {}
+        for ident, price in _prices(root, module, due):
             try:
-                paid = _pay(coordinator, root, module, ident, price, share, live) or paid
+                each = _pay(coordinator, root, module, ident, price, share, live)
+                if each:
+                    paid = True
+                    if titles is None:
+                        # Consult the played journal only after the first committed share.
+                        try:
+                            titles = _journal_titles(root, module, live)
+                        except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+                            raise
+                        except Exception:
+                            titles = {}  # Only the label is optional, never the authored price.
+                    reason = titles.get(ident, "a side quest completed")
+                    xp_notice.shared(tracker, share, each, reason, quest=(module, ident))
             except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
                 raise
             except Exception as exc:  # who shares is still refreshed below
@@ -151,7 +167,7 @@ def _pay(coordinator, root, module, ident, price, share, live):
     parts += event_xp._sheet_parts(coordinator, share, each, "quest-xp:" + uuid.uuid4().hex)
     event_xp._execute(coordinator, "quest-xp", parts, raise_if_save_stopped, root)
     info("QUEST XP: %s/%s paid %d, %d each" % (module, ident, price, each), category="xp_tracking")
-    return each > 0
+    return each
 
 
 def _reward_occupant(root, module, ident, live):
@@ -170,17 +186,37 @@ def _reward_occupant(root, module, ident, live):
     return oid, oid in event_xp._previous_combat(root, known, event_xp._exact_rows(live), place)
 
 
+def _journal_titles(root, module, live):
+    """Project the played plot with the statuses in this payment's snapshot.
+    Never refresh the journal or acquire another lock just to name a reward.
+    """
+    from utils.quest_player_formatter import _begun, _player_entries
+
+    plot = quest_record.played_plot(root, module)
+    statuses = {row["id"]: row.get("status") for row in live["quests"]}
+    for ident, _, row in quest_record.entries(plot):
+        status = statuses.get(quest_record.quest_id(module, ident))
+        row["status"] = quest_record.ENGINE_STATUS.get(status, quest_record.NOT_STARTED)
+    journal = _player_entries(plot, dict.fromkeys(_begun(plot), ""))
+    return {ident: side["title"] for point in journal.values() for ident, side in point["sideQuests"].items()
+            if isinstance(side["title"], str) and len(side["title"]) <= quest_record.MAX_TEXT
+            and len(side["title"].encode("utf-8")) <= quest_record.MAX_TEXT and side["title"].strip()}
+
+
 def _prices(root, module, idents):
     """[(id, total XP)] of the side quests among these ids, in authored order."""
     rows = quest_record.entries(quest_record.authored_plot(root, module))
     points = {ident: record for ident, parent, record in rows if parent is None}
     result = []
+    seen = set()
     for ident, parent, record in rows:
-        if parent is not None and ident in idents and ident not in dict(result):
+        if parent is not None and ident in idents and ident not in seen:
+            seen.add(ident)
             tier = record.get(FIELD)
             if tier not in TIERS:
                 tier = _default_tier(root, module, record, points.get(parent) or {})
-            result.append((ident, 0 if tier == "none" else get_xp_for_cr(event_xp.PUZZLE_CR[tier])))
+            price = 0 if tier == "none" else get_xp_for_cr(event_xp.PUZZLE_CR[tier])
+            result.append((ident, price))
     return result
 
 

@@ -4546,10 +4546,9 @@ def test_a_features_own_use_pays_for_the_spell(tmp_path, monkeypatch):
     assert [(row["name"], row["after"]) for row in event["resources"]] == [("Reed Staff", 0)]
 
 
-@pytest.mark.parametrize("human,paid", [(False, True), (True, False)])
+@pytest.mark.parametrize("human", [False, True])
 @pytest.mark.parametrize("plan", [{}, {"targets": [{"combatantId": "g0", "hpDelta": -5}]}])
-def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, plan):
-    """The player's cast is still read as it was (decided 2026-12-26)."""
+def test_a_standing_mark_makes_no_one_round_spell_free(human, plan):
     from core.combat.listed_casts import settle_cast
 
     encounter, sheets, foe = _orrins_table()
@@ -4559,12 +4558,12 @@ def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, pla
         {**RUNNING, "name": "Guiding Bolt", "source": "Orrin Vashti"}]
     intent = {"actorId": "o", "action": "cast", "ability": "Guiding Bolt", "targetId": foe, **plan}
     assert settle_cast(encounter, sheets, intent, human) is None
-    assert intent.get("resources", []) == (_paid(1) if paid else [])
+    assert intent.get("resources", []) == _paid(1)
     # Nor does a slot row that spends nothing, mark or no mark.
     idle = [dict(_paid(1)[0], delta=0)]
     intent["resources"] = list(idle)
     assert settle_cast(encounter, sheets, intent, human) is None
-    assert intent["resources"] == (_paid(1) if paid else idle)
+    assert intent["resources"] == _paid(1)
 
 
 @pytest.mark.parametrize("ability,level,answer", [
@@ -5161,7 +5160,7 @@ def _rounds(marking, name, level, *casts):
         assert marking.turn("") == "turn played" and not any(marking.corrections)
         foe = json.loads(marking.files[0][1])["creatures"][1]
         told.append((3 - marking.sheet()["spellcasting"]["spellSlots"]["level%d" % level]["current"],
-                     sorted(c for e in foe["activeEffects"] for c in (e["conditions"] or ["held"])),
+                     sorted(c for e in foe.get("activeEffects", []) for c in (e["conditions"] or ["held"])),
                      (marking.sheet().get("concentration") or {}).get("name")))
     return told
 
@@ -5177,6 +5176,232 @@ def test_a_second_ray_costs_its_slot_while_the_first_still_poisons(marking, firs
 
 def _concentrates(name):
     return {"effects": [{"op": "add", "combatantId": "g0", "effect": {"name": name, "description": "It holds.", "concentration": True}}]}
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_two_bolts_with_no_turn_advance_each_need_a_slot(slots):
+    """Two payment decisions beside a planner mark. This grants no second action."""
+    from core.combat.listed_casts import settle_cast
+
+    encounter, sheets = world()
+    casting = sheets["Mira"]["spellcasting"]
+    casting["spells"] = {"level1": ["Guiding Bolt"]}
+    casting["spellSlots"]["level1"]["current"] = slots
+    for attempt in (1, 2):
+        intent = dict(cast(), ability="Guiding Bolt")
+        del intent["bonusAction"]
+        problem = settle_cast(encounter, sheets, intent, human=True)
+        if attempt > slots:
+            assert problem and problem[1]["castRefused"] == "noSlot" and not intent["resources"]
+            return
+        assert problem is None and intent["resources"] == [SLOT]
+        record, _, hit = phase(encounter, sheets, intent, 15, 5)
+        record["phase"] = "damage"
+        result = r.resolve_player_spell_attack(
+            encounter, sheets, intent, record, "E-R1-turn-A%d" % attempt, r.DeterministicRollSource({}))
+        assert hit and not result["violations"]
+        encounter, sheets = r.apply_resolution(encounter, sheets, result)
+        assert sheets["Mira"]["spellcasting"]["spellSlots"]["level1"]["current"] == slots - attempt
+        if attempt == 1:
+            _mark("Mira")(encounter, sheets)
+
+
+def test_two_bolts_in_separate_turns_each_spend_one_slot(marking):
+    assert [spent for spent, _, _ in _rounds(marking, "Guiding Bolt", 1, {}, {})] == [1, 2]
+
+
+def test_one_round_payment_preserves_other_sources_and_unknown_casts():
+    sheet = _caster(casting={"spells": {"cantrips": ["Sacred Flame"], "level1": ["Detect Magic", "Guiding Bolt"]}})
+    for kind in ("item", "charges", "featureUse"):
+        payment = [{"kind": kind, "name": "Reed", "delta": -1, "owner": sheet["name"]}]
+        assert _settled_cast(sheet, "Guiding Bolt", True, kind="player", resources=payment) == (
+            None, [(kind, "Reed", -1)])
+    feat = {"name": "Magic Initiate (Cleric)", "grantedSpells": [{"spell": "guiding_bolt"}],
+            "usage": {"current": 1, "max": 1}}
+    assert _settled_cast(dict(sheet, feats=[feat]), "Guiding Bolt", True, kind="player") == (None, [])
+    for spell in ("Sacred Flame", "Detect Magic", "Embers of the Third Forge"):
+        assert _settled_cast(sheet, spell, True, kind="player") == (None, [])
+    assert _settled_cast(sheet, "Guiding Bolt", False) == (None, [("spellSlot", "level1", -1)])
+
+
+@pytest.mark.parametrize("name", ["Guiding Bolt", "Shield"])
+def test_one_round_spell_payment_waits_for_the_answer(name):
+    sheet = _caster(temporaryEffects=[dict(RUNNING, name=name)], casting={
+        "spells": {"level1": [name]}, "spellSlots": {"level1": {"current": 1, "max": 1}}})
+    ask = {"kind": "roll", "die": "1d20"}
+    assert _settled_cast(sheet, name, True, kind="player", requiresPlayerInput=ask) == (None, [])
+    assert _settled_cast(sheet, name, True, kind="player") == (None, [("spellSlot", "level1", -1)])
+
+
+@pytest.mark.parametrize("timing,pays", [
+    ("Bonus Action", True), ("Reaction", True), ("Action or Ritual", False),
+    ("Reaction, ", False), ("1 minute", False), (None, False), (["Action"], False),
+])
+def test_one_round_cast_requires_a_known_casting_time(monkeypatch, timing, pays):
+    from core.ai.srd_reference import load_srd_reference_index
+
+    spell = load_srd_reference_index().entries["guiding_bolt"]
+    if timing is None:
+        monkeypatch.delitem(spell, "casting_time")
+    else:
+        monkeypatch.setitem(spell, "casting_time", timing)
+    sheet = _caster(temporaryEffects=[dict(RUNNING, name=spell["name"])],
+                    casting={"spells": {"level1": [spell["name"]]}})
+    assert _settled_cast(sheet, spell["name"], True, kind="player") == (
+        None, [("spellSlot", "level1", -1)] if pays else [])
+
+
+@pytest.mark.parametrize("level,slots", [(9, 1), (10, 2)])
+def test_entering_the_open_circle_does_not_cast_it_again(marking, level, slots):
+    name = "Teleportation Circle"
+    marking.start(level=level, spellcasting={**marking.sheet()["spellcasting"], "spells": {"level5": [name]},
+                                            "spellSlots": {"level5": {"current": slots, "max": slots}}})
+    portal = {"op": "add", "owner": "Mira", "effect": {
+        "name": name, "description": "The portal is open.", "roundsRemaining": 1}}
+    finish = {"ability": name, "targetId": "p", **_slot_of(5), "effects": [portal]}
+    assert marking.turn("Finish drawing the circle.", finish) == "turn played"
+    assert marking.sheet()["spellcasting"]["spellSlots"]["level5"]["current"] == slots - 1
+    effect, = marking.sheet()["temporaryEffects"]
+    assert effect["name"] == name and effect["roundsRemaining"] == 1
+    step = {"action": "adjudicated", "ability": name, "targetId": "p"}
+    result = marking.turn("Step through.", step, step)
+    assert marking.corrections == [None]
+    assert result == "turn played"
+    assert marking.sheet()["spellcasting"]["spellSlots"]["level5"]["current"] == slots - 1
+
+
+def test_instantaneous_recast_beside_a_planner_rider_keeps_the_old_gap():
+    """The delayed acid can still mask a fresh cast if payment is omitted."""
+    from core.combat.listed_casts import settle_cast
+
+    encounter, sheets = world()
+    sheets["Mira"]["spellcasting"].update(spells={"level2": ["Acid Arrow"]},
+                                         spellSlots={"level2": {"current": 1, "max": 2}})
+    intent = {"actorId": "p", "action": "cast", "ability": "Acid Arrow", "targetId": "g"}
+    plain = dict(intent)
+    assert settle_cast(encounter, sheets, plain, human=True) is None
+    assert plain["resources"] == _slot_of(2)["resources"]
+    _mark("Mira", "Acid Arrow")(encounter, sheets)
+    assert settle_cast(encounter, sheets, intent, human=True) is None
+    assert not intent.get("resources")
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+@pytest.mark.parametrize("name,level,die,faces,damage", [
+    ("Freezing Sphere", 6, "10d6", "3 4 3 4 3 4 3 4 3 4", 35),
+    ("Find Familiar", 1, None, None, 0),
+    ("Acid Arrow", 2, "2d4", "2 3", 5),
+])
+def test_using_an_instantaneous_spells_stored_effect_spends_no_second_slot(marking, slots, name, level, die, faces, damage):
+    row = "level%d" % level
+    marking.start(level=11, hp=400, spellcasting={**marking.sheet()["spellcasting"], "spells": {row: [name]},
+                                                 "spellSlots": {row: {"current": slots, "max": 2}}})
+    acid = name == "Acid Arrow"
+    where = {"combatantId": "g0"} if acid else {"owner": "Mira"}
+
+    def effects():
+        if acid:
+            return json.loads(marking.files[0][1])["creatures"][1].get("activeEffects") or []
+        return marking.sheet().get("temporaryEffects") or []
+
+    def ask(phase, dice):
+        return {"ability": name, "requiresPlayerInput": {
+            "kind": "roll", "phase": phase, "die": dice, "spellName": name, "prompt": "Roll."}}
+
+    plan = {"ability": name, **_slot_of(level), "effects": [
+        {"op": "add", **where, "effect": {"name": name, "description": "It remains."}}]}
+    if acid:
+        marking.turn("Cast.", ask("spell_attack", "1d20"))
+        marking.turn("17", ask("initial_damage", "4d4"))
+        played = marking.turn("1 2 3 4", {**plan, "targets": [{"combatantId": "g0", "hpDelta": -10}]})
+    else:
+        played = marking.turn("Cast.", plan)
+    assert played == "turn played" and hit_points(marking) == [390 if acid else 400]
+    assert marking.sheet()["spellcasting"]["spellSlots"][row]["current"] == slots - 1
+    effect, = effects()
+    use = {"action": "adjudicated", "ability": name}
+    remove = {"op": "remove", **where, "effectId": effect["effectId"]}
+    if die:
+        marking.turn("Resolve it.", {**use, **ask("later_damage" if acid else "damage", die)})
+        use["targets"] = [{"combatantId": "g0", "hpDelta": -damage}]
+    assert marking.turn(faces or "Dismiss the owl.", {**use, "effects": [remove]}) == "turn played"
+    assert not effects() and hit_points(marking) == [(390 if acid else 400) - damage]
+    assert marking.sheet()["spellcasting"]["spellSlots"][row]["current"] == slots - 1
+
+
+def _cleric_slots(table, spell, second=2, third=None):
+    slots = {"level2": {"current": second, "max": 2}}
+    if third is not None:
+        slots["level3"] = {"current": third, "max": 2}
+    table.start(foes=("Fenn", "Brak"), hp=400, level=3 if third is None else 5, **{"class": "Cleric"},
+                spellcasting={**table.sheet()["spellcasting"], "spells": {"level2": [spell]}, "spellSlots": slots})
+
+    def left(level=2):
+        return table.sheet()["spellcasting"]["spellSlots"]["level%d" % level]["current"]
+
+    return left
+
+
+@pytest.mark.parametrize("opening,swing,counts", [
+    (True, False, [2, 1, 1]), (False, True, [2, 2, 1]), (True, True, [2, 1, 0]), (False, False, [2, 2, 2]),
+])
+def test_standing_weapon_keeps_the_plans_cost(marking, opening, swing, counts):
+    spell = "Spiritual Weapon"
+    left = _cleric_slots(marking, spell)
+    actual = [left()]
+    for target, paid, effect in (("g0", opening, _concentrates(spell)), ("g1", swing, {})):
+        marking.turn("Strike.", {"ability": spell, "targetId": target, **effect, **(_slot_of(2) if paid else {})})
+        assert marking.turn("2") == "turn played"
+        actual.append(left())
+    assert actual == counts
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_standing_weapon_reopened_without_concentration(marking, slots):
+    spell = "Spiritual Weapon"
+    left = _cleric_slots(marking, spell, slots)
+    marking.turn("Cast.", {"ability": spell, **_slot_of(2)})
+    assert marking.turn("2") == "turn played" and left() == slots - 1
+    assert not marking.sheet().get("concentration")
+    assert "paidCasts" not in json.loads(marking.files[0][1])["combatState"]
+    marking.turn("Swing.", {"ability": spell})
+    assert marking.turn("2") == "turn played" and left() == slots - 1
+
+
+def test_standing_hold_person_keeps_the_plans_cost(marking):
+    spell = "Hold Person"
+    left = _cleric_slots(marking, spell)
+    for target in ("g0", "g1"):
+        plan = {"ability": spell, "targetId": target, **_concentrates(spell)}
+        plan["effects"][0]["combatantId"] = target
+        assert marking.turn("Hold.", plan) == "turn played" and left() == 2
+    first, other = json.loads(marking.files[0][1])["creatures"][1:]
+    assert not first.get("activeEffects") and other["activeEffects"]
+
+
+@pytest.mark.parametrize("third", [2, 0, None])
+def test_standing_weapon_explicit_recast_still_pays_or_is_refused(marking, third):
+    spell = "Spiritual Weapon"
+    left = _cleric_slots(marking, spell, second=1, third=third)
+    opening = _concentrates(spell) if third is not None else {}
+    marking.turn("Cast.", {"ability": spell, **_slot_of(2), **opening})
+    assert marking.turn("2") == "turn played" and left() == 0
+    if third is None:
+        for _ in range(11):
+            marking.turn("Strike.", STAB)
+            marking.turn("17")
+            assert marking.turn("3") == "turn played"
+        assert json.loads(marking.files[0][1])["combatState"]["round"] == 13
+    level = 2 if third is None else 3
+    plan = {"ability": spell, "slotLevel": level, "targetId": "g1", **_slot_of(level), **_concentrates(spell)}
+    plan["effects"][0]["combatantId"] = "g1"
+    marking.turn("Cast anew.", plan, plan)
+    if third:
+        assert marking.turn("2") == "turn played" and left(3) == 1 and left() == 0
+        assert marking.sheet()["concentration"]["targets"] == ["Brak"]
+    else:
+        assert "overspend rejected" in json.dumps(marking.corrections)
+        assert marking.events is None and left(level) == 0 and hit_points(marking)[1] == 400
 
 
 def test_the_concentration_that_the_plan_puts_on_the_target_stays_beside_the_recorded_effect(marking):

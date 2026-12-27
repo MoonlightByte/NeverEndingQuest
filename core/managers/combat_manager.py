@@ -506,6 +506,15 @@ def _display_combat_notice(text, *, session_only=False):
    return show_player_notice(text, color="yellow", session_only=session_only)
 
 
+def _display_combat_opening(narration, invocation_claim):
+   """Close the preceding reply before combat can ask for input or quit."""
+   from utils import xp_notice
+
+   _display_combat_narration(narration)
+   if not _lifecycle_owns_supersession(invocation_claim):
+       xp_notice.finish_reply()
+
+
 def _display_combat_narration(narration, message_id=None):
    """Deliver combat narration through the frontend sink, else the console.
 
@@ -5235,7 +5244,7 @@ This is narration only. Do not advance the round or apply any combat action."""
        _save_combat_history_under_invocation(
            invocation_claim, conversation_history
        )
-       _display_combat_narration(narration)
+       _display_combat_opening(narration, invocation_claim)
        if used_fallback:
            debug("RESUME: Displayed and persisted fallback narration", category="combat_events")
        else:
@@ -5361,7 +5370,7 @@ This is narration only. Do not advance the round or apply any combat action."""
            invocation_claim, conversation_history
        )
        parsed_response = json.loads(initial_response)
-       _display_combat_narration(parsed_response['narration'])
+       _display_combat_opening(parsed_response['narration'], invocation_claim)
    elif is_resuming and resume_party_defeated and not pending_agentic_recovery:
        # A pending agentic recovery keeps the deferral below.
        debug(

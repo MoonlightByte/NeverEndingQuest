@@ -933,7 +933,7 @@
   "schemas/locationfile_schema.json": "2039842a7dc8054e26ab70ac8f1b8238d77295b8ca9b7940617cc4538b7cdc17",
   "schemas/locationfile_schema_strict.json": "837a946649fb7cce370e74e3d4a57e849396ac12423ac4577682168e5ec27c11",
   "schemas/map_schema.json": "985979f455bb7901c561c09f71b3e4313242e0f0bef3511f9e840270a485b10c",
-  "schemas/module_declaration_schema.json": "22c75a54cf82f5b28acf244ed883d47e183c3b60ad27e3d4750b0b69a1452a72",
+  "schemas/module_declaration_schema.json": "ce4dbfce6a73e50c6671f6fddade29071f4280d75c057fbb8678892bc70ea0d8",
   "schemas/module_items_schema.json": "2a7e2be225be439282f60bbb2c39ca967746af19914d7cf2d2b2623debbb2cf9",
   "schemas/module_schema.json": "2f391cd6a534b27dbbc4fe40a142ef7c53b7ed528abe4139c86dfae1c3e468c2",
   "schemas/mon_schema.json": "1f86e7bae1ea7dac2b4fbbfcae6f70d554c787c2bc976dc73ca699890e2eac81",

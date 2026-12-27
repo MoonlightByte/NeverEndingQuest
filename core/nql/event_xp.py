@@ -10,6 +10,7 @@ from functools import cached_property
 from types import SimpleNamespace
 
 from core.nql import checks, experience, genesis, occupants
+from utils import xp_notice
 from utils.enhanced_logger import info, warning
 from utils.module_path_manager import ModulePathManager, character_sheet_path
 from utils.roster_conversion import DECLARATION, Game, load, seeds
@@ -172,6 +173,7 @@ class Puzzle:
     price: int
     linked_id: str = ""
     resolution: str = ""
+    solved_when: str = field(default="", compare=False, repr=False)
 
     def context(self):
         result = {"puzzleId": self.puzzle_id, "label": self.label, "status": "solved" if self.solved else "open"}
@@ -238,6 +240,33 @@ class Origin:
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
     show_empty_eligibility: bool = field(default=False, compare=False, repr=False)
+
+    def with_puzzle_ends(self, note, *, review=False):
+        """Append local outcomes to this request only. They give no authority to award XP."""
+        from utils.encoding_utils import sanitize_text
+
+        def clean(text, limit):
+            value = sanitize_text(text).strip()
+            return value if value.isprintable() and len(value) <= limit else ""
+
+        ends = []
+        for p in self.puzzles:
+            if p.solved or p.linked_id or not p.solved_when:
+                continue
+            try:
+                p.label.encode("utf-8")
+            except UnicodeEncodeError:
+                continue  # Do not silently rename a puzzle by dropping a lone surrogate.
+            label = clean(p.label, 100)
+            end = clean(p.solved_when, 240)
+            if label and end:
+                if review:
+                    ends.append('Engine note: the puzzle "%s" here is open. It counts as solved once %s, '
+                                'by any means that brings that about, and not before.' % (label, end))
+                else:
+                    ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
+                                % (label, end))
+        return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):
         context = {}
@@ -804,7 +833,8 @@ def _puzzles(root, module, place, rows, paid, local_types):
         reward = row.get("rewardOccupant")
         if reward is None:
             price = get_xp_for_cr(PUZZLE_CR[row["xpTier"]]) if not receipt else 0
-            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price))
+            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price,
+                                  solved_when=row.get("solvedWhen", "").strip()))
             continue
         oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
         if solved:
@@ -1689,6 +1719,7 @@ def _stage(root, live, origin, action, request, group=None):
     return stage(root, live, origin, action["parameters"], request, group)
 
 
+@xp_notice.batch()
 def dealt_with(won, root="."):
     """A won check deals with the foe at whom it was aimed (#2577): one of the kinds in DEALS, that an open part of a quest
     names beside a foe of the same place. It hangs on the check alone, whatever becomes of the part. ``won``: the check's
@@ -1825,12 +1856,14 @@ def commit(candidate, action, approval, *, current, root=".", changes=(), withou
         if price or owed:
             parts.append(_participant(
                 coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE, ledger_before, ledger))
+        share = 0 if unpaid else price // len(origin.members)
         parts.extend(_sheet_parts(
-            coordinator, () if unpaid else origin.members, 0 if unpaid else price // len(origin.members), request,
+            coordinator, () if unpaid else origin.members, share, request,
             changed=_changed_sheets(root, changes)))
         if not parts:
             return
         _execute(coordinator, "settlement-xp", parts, current, root)
+    xp_notice.shared(tracker, origin.members, share, "trouble settled without a fight")
 
 
 def commit_puzzle(candidate, index, approval, *, current, root="."):
@@ -1894,6 +1927,7 @@ def commit_puzzle(candidate, index, approval, *, current, root="."):
         parts.append(_participant(coordinator, os.path.join(root, LEDGER_PATH), ParticipantKind.STORAGE,
                                   ledger_before, ledger))
         _execute(coordinator, "puzzle-xp", parts, current, root)
+    xp_notice.shared(tracker, origin.puzzle_members, share, "a puzzle solved")
 
 
 def _paid_members_in_fight(root, encounter, bound, groups, rows, place, paid):
