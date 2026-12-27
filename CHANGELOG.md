@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When you talk to a creature that cannot speak by its stat sheet, it is now less likely to answer you in words (#2577).
+
 ## [1.2.63] - 2026-12-26
 
 ### Fixed
