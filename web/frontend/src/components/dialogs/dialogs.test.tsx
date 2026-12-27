@@ -17,6 +17,7 @@ import { SaveDialog } from './SaveDialog'
 import { LoadDialog } from './LoadDialog'
 import { ResetDialog, generateResetCode } from './ResetDialog'
 import { JournalModal } from './JournalModal'
+import { PhoneContext, usePhoneLayout } from '../mobile/phoneContext'
 import { UpdateDialog } from './UpdateDialog'
 import { StorageModal } from './StorageModal'
 
@@ -200,6 +201,32 @@ describe('ResetDialog', () => {
 })
 
 describe('JournalModal', () => {
+  it('uses the inferred directions on the phone and never counts a partial list as complete', () => {
+    const lead = 'Main quest: The mills. Head to Upper Mill.'
+    const side = 'Side quest: The grain. Head to Lower Mill.'
+    useWorld.getState().setPlot({ data: {
+      leads: [lead, side],
+      plotPoints: [{ id: 'm', title: 'The mills', description: '', status: 'in progress', lead,
+        parts: [{ label: 'Repair the wheel', state: 'done' }], partial: true,
+        sideQuests: [{ title: 'The grain', description: '', status: 'in progress', lead: side }] }],
+    } })
+    useDialogs.getState().openDialog('journal')
+    const desktop = render(<JournalModal />)
+    expect(screen.getByText(lead)).toBeTruthy()
+    expect(screen.getByText(/Repair the wheel/)).toBeTruthy()
+    expect(screen.queryByText('1 of 1 done')).toBeNull()
+    desktop.unmount()
+    function Phone() {
+      const layout = usePhoneLayout()
+      return <PhoneContext.Provider value={{ ...layout, active: true }}><JournalModal /></PhoneContext.Provider>
+    }
+    render(<Phone />)
+    fireEvent.click(screen.getByRole('button', { name: /^The mills/ }))
+    expect(screen.getByText(lead)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^The grain/ }))
+    expect(screen.getByText(side)).toBeTruthy()
+  })
+
   it('requests plot data and splits discovered quests into the two pages', () => {
     useWorld.getState().setPlot({
       data: {

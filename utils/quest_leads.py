@@ -156,10 +156,17 @@ _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
 
 
-def leads(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[List[str]]:
+def leads(module: str, plot: Dict[str, Any], *, root: str = ".", by_quest=None) -> Optional[List[str]]:
     """The note's lines without its heading. `plot` is quest_record.module_plot's
-    answer for `module`. An empty list means there is nothing to add."""
-    return _read(module, plot, root, _lines)
+    answer for `module`. An empty list means there is nothing to add. The phone
+    has individual entries instead of a Leads box: give it the same inferred lines."""
+    result = _read(module, plot, root, _lines)
+    if result is None:
+        return None
+    lines, inferred = result
+    if by_quest is not None:
+        by_quest.update(inferred)
+    return lines
 
 
 def notes(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Tuple[str, str]]:
@@ -327,7 +334,7 @@ def _done(module, plot, party, *records):
     """({an ended main step: its title in quotes}, the next step in words or None)."""
     if party["worldConditions"].get("activeCombatEncounter"):
         return None
-    found = _rows(module, plot, party, *records)
+    found = _rows(module, plot, party, *records, player=True)
     if found is None:
         return None
     main, _, atlas, level, rows = found
@@ -520,7 +527,7 @@ def _plain_folder(root, module):
     return folder
 
 
-def _rows(module, plot, party, live, folder, authored, root):
+def _rows(module, plot, party, live, folder, authored, root, *, player=False):
     """(the main row or none, the side rows, the atlas, the hero's level, the quests)."""
     if live["format"] != "nql-live-state" or party["module"].replace(" ", "_") != module:
         return None
@@ -533,7 +540,7 @@ def _rows(module, plot, party, live, folder, authored, root):
     atlas = _Atlas(module, party, live, folder)
     ways, spent = _waypoints(rows, authored, atlas)
     try:
-        made, behind = _made(rows, authored, atlas, spent, root)
+        made, behind = _made(rows, authored, atlas, spent, root, player=player)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError):
         made, behind = {}, set()  # fail forward: the author's leads stay
     level = _hero_level(party, root) if any("recommendedLevel" in w for w in [*ways.values(), *made.values()]) else None
@@ -557,17 +564,20 @@ def _rows(module, plot, party, live, folder, authored, root):
 
 
 def _lines(module, plot, party, live, folder, authored, root):
-    found = _rows(module, plot, party, live, folder, authored, root)
+    found = _rows(module, plot, party, live, folder, authored, root, player=True)
     if found is None:
         return None
     main, side, atlas, level, rows = found
     out = [_lead("Main quest", row, atlas, level) for row in main]
     out += [_lead("Side quest", row, atlas, level) for row in side]
+    public = {key for key, _, entry in quests.entries(authored) if FIELD in entry}
+    inferred = {entry["id"]: line for (_, entry, way), line in zip(main + side, out)
+                if way and entry["id"] not in public and entry["status"] == quests.IN_PROGRESS}
     listed = _untaken(main, side, atlas, level, authored, root)
     out += [_NOT_BEEN % listed] if listed else []
     if not out and all(e["status"] == quests.NOT_STARTED for _, _, e in rows):
-        return [NONE_KNOWN]  # only a new game: between two quests the note is left out
-    return out
+        return [NONE_KNOWN], {}  # only a new game: between two quests the note is left out
+    return out, inferred
 
 
 def _notes(module, plot, party, live, folder, authored, root):
@@ -890,7 +900,7 @@ def _waypoints(rows, authored, atlas) -> Tuple[Dict[str, dict], Set[str]]:
     return out, spent
 
 
-def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]]:
+def _made(rows, authored, atlas, spent, root, *, player=False) -> Tuple[Dict[str, dict], Set[str]]:
     """({main step: a waypoint in the author's form}, the begun steps that the party has left
     behind): the engine's own signpost, for a main step without a publicLead or with a used-up one.
     Only typed data is read. The label is the step's title. The place is the first of its typed
@@ -929,6 +939,8 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     parts = {key: own for key, own in quests.played_parts(root, atlas.module).items() if key in texts}
     still = {part for own in parts.values() for part in own if (view.get(part) or {}).get("status") in ("unstarted", "started")}
     seen = quest_parts.Seen(atlas.module, (), root=root)
+    if player:
+        seen.places = quest_parts.visits(atlas.module, atlas.live, here)
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
     roads = {start: {end for end in atlas.snapshot["edges"].get(start, ())
                      if end in nodes and not _secret(nodes, marks, walked, start, end)} for start in nodes}
@@ -1017,6 +1029,10 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         own = parts.get(key, {}) if (view.get(key) or {}).get("status") == "started" else {}
         ready = [row for part, row in own.items() if part in still and end in quest_parts.rooms(row)
                  and not quest_parts.needs(own, part, still)]
+        # Keep the route and the models' notes. Only the player-facing task
+        # waits for discovery, and never override an author's public lead.
+        if ready and player and FIELD not in texts[key] and not quest_parts.known(ready[0], seen):
+            return texts[key]["title"].strip()
         return (ready and _label(ready[0]["label"])) or texts[key]["title"].strip()
 
     def waypoint(key, end, since=None):

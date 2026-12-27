@@ -6816,8 +6816,8 @@ def test_a_quest_with_parts_closes_with_its_last_one(forges):
     assert game.look() == [] and game.states() == {"upper": "completed", "river": "unstarted", "gate": "unstarted"}
     assert game.journals == []
     rows = quest_parts.journal(game.module)["SQ001"]
-    assert rows == [{"label": "Mend the upper forge", "state": "done"}, {"label": "Mend the river forge", "state": "open"},
-                    {"label": "Mend the gate forge", "state": "open"}]
+    assert rows == [{"label": "Mend the upper forge", "state": "done"}]  # only this deed is known
+    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["done", "open", "open"]
     # The storyteller reports the one that only they can see, and says it twice.
     assert game.tell("SQ001.gate", "completed")["outcome"] == "applied"
     assert game.tell("SQ001.gate", "completed")["outcome"] == "no_change"
@@ -7168,7 +7168,8 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     (game.root / "modules" / "event_xp.json").write_text(json.dumps(book))
     game.look()
     assert done() == ["hide", "charm", "thief", "lock"] and at() == {("last", "RO06")}
-    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4 + ["open"]
+    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["done"] * 4 + ["open"]
+    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4
     assert game.tell("SQ001.walk", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
 
 
@@ -7877,7 +7878,8 @@ def test_parts_never_lock_a_game(forges):
     game.tell("SQ001", "in progress"), game.tell("SQ001.gate", "completed")
     assert game.tell("SQ001.upper", "failed")["outcome"] == "applied"
     assert game.tell("SQ001", "completed")["outcome"] == "no_change" and game.look() == []
-    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["failed", "done"]
+    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["failed", "done"]
+    assert quest_parts.journal(game.module)["SQ001"] == [{"label": "Mend the gate forge", "state": "done"}]
     # A record made anew from the old one's log has the parts before the quest.
     assert game.tell("SQ001.upper", "reopened")["outcome"] == "applied"
     assert game.tell("SQ001.upper", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
@@ -9540,6 +9542,38 @@ def test_which_places_a_step_still_waits_for():
     assert owed(20) == ["D", "B"] and owed(21) == ["D", "B", "A"] and owed(30) == ["D", "B", "A"]
     assert owed(30, ()) == ["C", "D", "B", "A"] and owed(0, ("D",)) == []
     assert quest_record.party_ways(None, "M") == quest_record.party_ways({"journal": None}, "M") == {}
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+def test_the_journal_hides_the_item_until_acquisition_even_in_the_room(smithies, salt_road):
+    import json
+    from utils import quest_parts, quest_record
+
+    game = salt_road
+    game.begin((["RO04"], None), parts={1: [
+        dict(id="ore", label="Take the coke", locationId="RO04", done=dict(found=["coke"])),
+        dict(id="repair", label="Mend the upper forge", done=dict(checks=[
+            dict(locationId="RO04", stat="skill:athletics", dc=12, needs=["coke"])]))]})
+    folder = game.root / "modules" / game.module
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        path = folder / name
+        plot = json.loads(path.read_text())
+        plot["plotPoints"][0]["description"] = "The coke is behind the screen."
+        path.write_text(json.dumps(plot))
+    assert game.tell(1) == "applied"
+    assert _journal_page()["PP001"] == ("in progress", "")  # no derived journal
+    path = folder / ("player_quests_" + game.module + ".json")
+    path.write_text(json.dumps(dict(quests=dict(PP001=dict(
+        id="PP001", status="in progress", playerDescription="You heard about some coke.")))))
+    saved = path.read_bytes()
+    game.go("RO04")
+    assert _journal_page()["PP001"] == ("in progress", "") and not quest_parts.journal(game.module)
+    game.take("Mara", "coke")
+    game.look()
+    assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
+    assert quest_parts.journal(game.module)["PP001"] == [
+        dict(label="Take the coke", state="done"), dict(label="Mend the upper forge", state="open")]
+    assert path.read_bytes() == saved and quest_record.played_parts(".", game.module)["PP001"]
 
 
 def _journal_page():

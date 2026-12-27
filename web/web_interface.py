@@ -5593,9 +5593,10 @@ def handle_plot_data_request(data=None):
                 plot_data["moduleComplete"] = False
             plot_data["moduleTitle"] = current_module.replace("_", " ")
             # #2577: the Leads note, computed on request and never stored; left out when unavailable.
+            inferred, withheld = {}, set()
             try:
                 from utils.quest_leads import leads as _leads
-                lead_lines = _leads(current_module, _engine_plot)
+                lead_lines = _leads(current_module, _engine_plot, by_quest=inferred)
                 if lead_lines:
                     plot_data["leads"] = lead_lines
             except Exception:
@@ -5603,13 +5604,22 @@ def handle_plot_data_request(data=None):
             # #2577: what each part of a quest stands at, by the engine's record; left out where there are none.
             try:
                 from utils.quest_parts import journal as _journal_parts
-                part_rows = _journal_parts(current_module)
-                for point in plot_data.get("plotPoints") or []:
-                    for entry in [point, *(point.get("sideQuests") or [])]:
-                        if entry.get("id") in part_rows:
-                            entry["parts"] = part_rows[entry["id"]]
+                part_rows = _journal_parts(current_module, withheld=withheld)
             except Exception:
+                part_rows = {}
                 debug("WEB_INTERFACE: Quest parts unavailable", category="web_interface")
+            for _, _, entry in _quest_record.entries(plot_data):
+                key = entry.get("id")
+                if key in withheld:
+                    # Neither the author's fallback nor a saved rewrite of it
+                    # separates known deeds from the ones still out of sight.
+                    entry["description"] = ""
+                if key in inferred:
+                    entry["lead"] = inferred[key]
+                if key in part_rows:
+                    entry["parts"] = part_rows[key]
+                    if key in withheld:
+                        entry["partial"] = True
         # The 'emit' function sends the data over the web socket connection to the player's browser.
         emit('plot_data_response', _ui_response(data, {'data': plot_data}))
 

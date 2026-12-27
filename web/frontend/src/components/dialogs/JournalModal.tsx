@@ -21,6 +21,12 @@ interface SideQuest {
   description: string
   status: string
   parts?: QuestPart[]
+  partial?: boolean
+  lead?: string
+}
+
+function phoneDescription(entry: SideQuest) {
+  return entry.lead ? [entry.lead, entry.description].filter(Boolean).join(' ') : entry.description
 }
 
 function toSideQuests(raw: unknown[] | undefined): SideQuest[] {
@@ -34,17 +40,19 @@ function toSideQuests(raw: unknown[] | undefined): SideQuest[] {
         description: typeof r['description'] === 'string' ? r['description'] : '',
         status: typeof r['status'] === 'string' ? r['status'] : 'unknown',
         parts: Array.isArray(r['parts']) ? r['parts'] as QuestPart[] : undefined,
+        partial: r['partial'] === true,
+        lead: typeof r['lead'] === 'string' ? r['lead'] : undefined,
       },
     ]
   })
 }
 
 /** #2577: the deeds one quest needs, each as the engine has it on record. */
-function QuestParts({ parts }: { parts?: QuestPart[] }) {
+function QuestParts({ parts, partial }: { parts?: QuestPart[]; partial?: boolean }) {
   if (!parts?.length) return null
   return (
     <div className="neq-journal-parts">
-      <p className="neq-journal-description">{`${parts.filter((part) => part.state === 'done').length} of ${parts.length} done`}</p>
+      {!partial && <p className="neq-journal-description">{`${parts.filter((part) => part.state === 'done').length} of ${parts.length} done`}</p>}
       <ul>
         {parts.map((part) => (
           <li key={part.label} data-state={part.state}>
@@ -65,7 +73,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
     <article className={`neq-journal-quest ${completed ? 'completed' : ''}`}>
       <h3 className="neq-journal-quest-title">{quest.title}</h3>
       <p className="neq-journal-description">{quest.description}</p>
-      <QuestParts parts={quest.parts} />
+      <QuestParts parts={quest.parts} partial={quest.partial} />
       {sideQuests.map((sq) => (
         <div
           key={sq.title}
@@ -73,7 +81,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
         >
           <h4 className="neq-journal-quest-title">{sq.title}</h4>
           <p className="neq-journal-description">{sq.description}</p>
-          <QuestParts parts={sq.parts} />
+          <QuestParts parts={sq.parts} partial={sq.partial} />
         </div>
       ))}
     </article>
@@ -185,8 +193,8 @@ function JournalModalBody() {
   if (mobile) return <DialogShell className="mq-journal" title="Adventure Journal" onClose={closeDialog}>
     {plotError ? <p role="alert">Could not load quest data. Close and reopen to retry.</p> : !plot ? <p>Fetching your journal…</p> :
       <>{completeLine}<Journal entries={discovered.flatMap((p,i) => [
-        {id:String(i),title:p.title,description:p.description,done:p.status==='completed'},
-        ...toSideQuests(p.sideQuests).filter(q=>q.status!=='not started').map((q,j)=>({id:i+'-'+j,parent:String(i),title:q.title,description:q.description,done:q.status==='completed'}))
+        {id:String(i),title:p.title,description:phoneDescription(p),done:p.status==='completed'},
+        ...toSideQuests(p.sideQuests).filter(q=>q.status!=='not started').map((q,j)=>({id:i+'-'+j,parent:String(i),title:q.title,description:phoneDescription(q),done:q.status==='completed'}))
       ])}/></>}
   </DialogShell>
   if (ember) return <DesktopJournal onClose={closeDialog}>
