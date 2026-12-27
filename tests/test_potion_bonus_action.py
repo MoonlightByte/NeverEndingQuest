@@ -4339,10 +4339,15 @@ def test_two_rows_or_none_of_that_name_send_the_cast_back_once(tmp_path, monkeyp
     assert event["intent"]["action"] == "defend"
 
 
-def test_a_plan_that_states_its_outcome_stays_as_it_is(tmp_path, monkeypatch):
-    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [dict(FIRE_BOLT, targets=[{"combatantId": "g0", "hpDelta": -7}])])
-    assert (told, event["intent"]["action"], event["intent"]["targets"][0]["hpDelta"]) == ([None], "cast", -7)
-    assert event["intent"]["description"] == FIRE_BOLT["description"]
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("face,damage", [(15, 3), (2, 0)])
+@pytest.mark.parametrize("stated", [-7, 0])
+def test_a_stated_outcome_of_a_row_spell_gives_way_to_the_dice(tmp_path, monkeypatch, kind, face, damage, stated):
+    target = "g0" if kind == "npc" else "p"
+    plan = dict(FIRE_BOLT, targets=[{"combatantId": target, "hpDelta": stated}])
+    told, event, facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, kind)
+    assert told == [None] and (event["outcome"]["hit"], event["outcome"]["damage"]) == (damage > 0, damage)
+    assert "no target is struck" not in facts
 
 
 def test_a_cast_that_points_at_another_row_is_not_that_rows_attack(tmp_path, monkeypatch):
@@ -4383,6 +4388,47 @@ def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness", 
     return change
 
 
+ASKED = {"kind": "roll", "phase": "attack", "die": "1d20", "prompt": "Roll 1d20 for Orrin."}
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("plan", [
+    {"action": "attack", "ability": "Brine Hook"},
+    {"action": "attack", "ability": "Brine Hook", "mode": "known",
+     "abilityRow": {"combatantId": "o", "family": "attacksAndSpellcasting", "index": 0}},
+])
+def test_a_question_for_the_dice_of_anothers_weapon_falls_away(tmp_path, monkeypatch, kind, plan):
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [dict(plan, requiresPlayerInput=ASKED)], kind=kind)
+    assert told == [None]
+    assert (event["outcome"]["hit"], event["outcome"]["damage"]) == (True, 5)
+
+
+@pytest.mark.parametrize("asked", [{"phase": "spell_attack"}, {"phase": "Damage", "die": "4d6"}, {"phase": None},
+                                   {"phase": "spell_attack", "spellName": "Guiding Bolt"}])
+def test_a_question_for_a_spells_dice_falls_away_whatever_its_phase_is_called(tmp_path, monkeypatch, asked):
+    plan = {"action": "cast", "ability": "Guiding Bolt", "requiresPlayerInput": {**ASKED, **asked}}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], change=_listed())
+    assert told == [None] and event["outcome"]["hit"] is True
+
+
+@pytest.mark.parametrize("plan", [
+    {"action": "cast", "ability": "Cure Wounds", "targetId": "p"},               # a heal: no attack to roll
+    {"action": "cast", "ability": "Guiding Bolt", "targets": [{"combatantId": "g0", "hpDelta": -14}]},
+    {"action": "cast", "ability": "Guiding Bolt", "requiresPlayerInput": {"kind": "choice", "prompt": "Whom?"}},
+    {"action": "cast", "ability": "Guiding Bolt", "targetId": None},
+    {"action": "attack", "ability": "Brine Hook", "effects": [GLOW]},
+    *({"action": action, "ability": ability, "requiresPlayerInput": {**ASKED, **asked}}   # the hero's own roll
+      for action, ability in (("attack", "Brine Hook"), ("cast", "Guiding Bolt"))
+      for asked in ({"phase": "save", "saverId": "p", "dc": 12}, {"phase": "check"})),
+])
+def test_any_other_question_for_a_companion_is_sent_back(tmp_path, monkeypatch, plan):
+    plan = {"requiresPlayerInput": ASKED, **plan}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan, {"action": "defend"}],
+                                        change=_listed(level1=("Guiding Bolt", "Cure Wounds")))
+    assert len(told) == 2 and "Orrin Vashti is not the player" in told[1]
+    assert (event["intent"]["action"], event["resources"]) == ("defend", [])
+
+
 def _paid(level, owner="Orrin Vashti"):
     return [{"owner": owner, "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]
 
@@ -4396,6 +4442,9 @@ def _paid(level, owner="Orrin Vashti"):
     {"effects": [GLOW]},
     {"effects": [dict(GLOW, applyOn="hit")]},
     {"effects": [dict(GLOW, applyOn="always")]},
+    {"requiresPlayerInput": ASKED},  # the dice of a companion are the game's: the question falls away
+    {"requiresPlayerInput": dict(ASKED, phase="damage", die="4d6"), "effects": [GLOW]},
+    {"mode": "known", "requiresPlayerInput": ASKED},
 ])
 def test_a_companions_listed_attack_spell_is_scored_at_the_first_plan(tmp_path, monkeypatch, plan, face, hit):
     plan = {"action": "cast", "ability": "Guiding Bolt", "description": "It never strikes.", **plan}
@@ -4520,18 +4569,67 @@ def test_a_standing_mark_makes_no_companions_instant_spell_free(human, paid, pla
     ("Ice Knife", 1, -7),         # no record
     ("Ice Knife", 1, 0),
     ("Eldritch Blast", 5, -9),    # two beams from level 5
-    ("Guiding Bolt", 1, -11),     # the planner rolled it itself
-    ("Guiding Bolt", 1, 0),       # and missed
-    ("Guiding Bolt", 1, -5.0),    # a decimal is a result too
     ("Ice Knife", 1, -5.0),
 ])
-def test_the_planner_may_always_roll_an_attack_spell_itself(tmp_path, monkeypatch, ability, level, answer):
+def test_the_planner_rolls_an_attack_spell_that_the_game_cannot_score(tmp_path, monkeypatch, ability, level, answer):
     change = _listed(cantrips=("Eldritch Blast",), level=level)
     plan = {"action": "cast", "ability": ability, "targets": [{"combatantId": "g0", "hpDelta": answer}]}
     told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=change)
     assert told == [None] and event["intent"]["action"] == "cast" and "scoredBy" not in event["outcome"]
     assert event["outcome"]["targets"][0]["hpBefore"] - event["outcome"]["targets"][0]["hpAfter"] == min(
         -answer, event["outcome"]["targets"][0]["hpBefore"])
+
+
+SAVE = {"type": "constitution", "dc": 13, "halfOnSave": False}
+
+
+@pytest.mark.parametrize("face,damage", [(15, 3), (2, 0)])
+@pytest.mark.parametrize("plan", [
+    {"targets": [{"combatantId": "g0", "hpDelta": -6}]},
+    {"targets": [{"combatantId": "g0", "hpDelta": 0}]},
+    {"targets": [{"combatantId": "g0", "hpDelta": -5.0}], "targetId": None},
+    {"targets": [{"combatantId": "g0", "hpDelta": -6}], "save": SAVE},   # the older rule of the spell
+    {"save": SAVE},
+    {"targets": [{"combatantId": "g0", "hpDelta": -6}], "effects": [GLOW]},
+    {"targets": [{"combatantId": "g0", "hpDelta": -6}], "action": "attack"},
+])
+def test_what_a_plan_states_for_a_companions_attack_spell_gives_way_to_the_dice(tmp_path, monkeypatch, plan, face, damage):
+    plan = {"action": "cast", "ability": "Poison Spray", "description": "It never strikes.", **plan}
+    told, event, facts = _own_row_turn(tmp_path, monkeypatch, [plan], face, rows=HOOK, change=_listed(cantrips=("Poison Spray",)))
+    done = event["outcome"]
+    assert told == [None] and "It never strikes" not in facts
+    assert (done["hit"], done["damage"], done["totalAttack"]) == (damage > 0, damage, face + 5)
+    assert not [roll for roll in event["rolls"] if roll.get("purpose") == "save"]
+    assert len(event.get("effects") or []) == (1 if damage and "effects" in plan else 0)
+
+
+def test_a_stated_outcome_still_pays_one_slot(tmp_path, monkeypatch):
+    plan = {"action": "cast", "ability": "Guiding Bolt", "targets": [{"combatantId": "g0", "hpDelta": -14}], "resources": _paid(1)}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], rows=HOOK, change=_listed())
+    assert (told, event["outcome"]["damage"]) == ([None], 12)
+    assert [(row["name"], row["before"], row["after"]) for row in event["resources"]] == [("level1", 2, 1)]
+
+
+@pytest.mark.parametrize("change", [
+    {"ability": "Sacred Flame", "save": dict(SAVE, type="dexterity")},   # a save by its own rule
+    {"ability": "Cure Wounds", "targets": [{"combatantId": "p", "hpDelta": 6}]},
+    {"targets": [{"combatantId": "FOE", "hpDelta": -4}, {"combatantId": "g1", "hpDelta": -4}]},
+    {"targets": [{"combatantId": "g1", "hpDelta": -4}]},                 # the plan names two different ones
+    {"targetId": "b0", "targets": [{"combatantId": "b0", "hpDelta": -4}]},   # a bystander
+    {"effects": [dict(GLOW, applyOn="failedSave")], "save": SAVE},
+    {"actorId": "p"},                                                    # the hero's own spell
+])
+def test_what_the_game_cannot_score_stays_as_stated(change):
+    from core.managers import combat_orchestrator as co
+
+    encounter, sheets, foe = _orrins_table()
+    plan = {"actorId": "o", "mode": "adjudicated", "action": "cast", "ability": "Fire Bolt", "targetId": foe,
+            "targets": [{"combatantId": foe, "hpDelta": -7}], "resources": [], **deepcopy(change)}
+    for row in plan["targets"]:
+        row["combatantId"] = row["combatantId"].replace("FOE", foe)
+    before = deepcopy(plan)
+    co._score_own_rows({"intents": [plan]}, encounter, sheets)
+    assert plan == before
 
 
 @pytest.mark.parametrize("kind", ["npc", "enemy"])
