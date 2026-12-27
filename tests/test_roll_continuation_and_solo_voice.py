@@ -3101,6 +3101,34 @@ def test_leads_use_a_locked_road_only_after_walking_it(leads_game):
     assert game.lines() == [MAIN_LEAD + " Head toward Old Gate via Ford."]
 
 
+def test_rewinding_the_journal_does_not_keep_an_ending_or_reveal_the_plot(leads_game, monkeypatch):
+    from utils import quest_player_formatter as journal, quest_record
+
+    leads_game.lines()
+    step = dict(id="P", status="in progress", title="Repair the forges", description="SECRET",
+                sideQuests=[dict(id="S", title="The bell", status="in progress", description="SECRET")])
+    plot = dict(plotPoints=[step, dict(id="Q", title="Arrival", status="completed")])
+    old = dict(quests=dict(P=dict(status="completed", playerDescription="All three forges work.",
+                                  sideQuests=dict(S=dict(status="failed", playerDescription="Lost."))),
+                           Q=dict(status="completed", playerDescription="You arrived.")))
+    monkeypatch.setattr(quest_record, "module_plot", lambda module: plot)
+    monkeypatch.setattr(quest_record, "quest_view", lambda module: {})
+    now = journal._as_of_now("Old_World", old)["quests"]
+    assert now["P"]["status"] == "in progress" and now["P"]["playerDescription"] == ""
+    assert now["P"]["sideQuests"]["S"]["playerDescription"] == ""
+    assert now["Q"]["playerDescription"] == "You arrived."
+
+    # An older file with no words has no ending to suppress. Keep the
+    # author's fallback for both a blank main entry and an empty side entry.
+    old["quests"]["P"]["playerDescription"] = " \t"
+    old["quests"]["P"]["sideQuests"]["S"]["playerDescription"] = ""
+    step["description"] = "Repair the forges."
+    step["sideQuests"][0]["description"] = "Find the bell."
+    now = journal._as_of_now("Old_World", old)["quests"]
+    assert now["P"]["playerDescription"] == "Repair the forges."
+    assert now["P"]["sideQuests"]["S"]["playerDescription"] == "Find the bell."
+
+
 def test_leads_rows_never_reveal_or_guess(leads_game):
     game = leads_game
     game.status.update(S1="started", S2="started", S3="started", S4="failed")
@@ -4425,7 +4453,7 @@ def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
     assert handler.prepare_party_npc_update(game.add("marcus"), "op")["npc_status"] == "dropped"  # as before
 
 
-# #2577: the notes sent in the two replays (replay7 K1; replay8 R4b), byte for byte.
+# #2577: replay7 K1 and replay8 R4b with the reviewer's road limited to the storyteller's stops.
 _STORY_K1 = (
     "Engine note for the storyteller. Leads this party may be told, from the game's own records: "
     "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail (this is beyond the hero's strength for now, "
@@ -4440,7 +4468,7 @@ _REVIEW_R4B = (
     "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail. The road from here: Ambush Site, then Bandit Trail. "
     "The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it may be too "
     "hard for them yet. (2) Get the East Tower's bell ringing again at Scout's Watch at the East Tower. The road from here: "
-    "Trader's Rest, then Rangers' Command Post, then Scout's Watch at the East Tower. A character may tell the player any of "
+    "Trader's Rest, then Rangers' Command Post. A character may tell the player any of "
     "them, with the places and roads as listed, without a check and without having been shown learning them. Do not reject a "
     "draft for that. The leads prove nothing else: no check passed, no hidden clue found, no travel made, no task finished, "
     "no fight safe. Judge every other place, road or claim by the usual rules. A draft that leaves the leads out is not "
@@ -4539,8 +4567,7 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
     moves = list(zip(road, road[1:]))
     told, reviewed = (_told(note) for note in stand("RO01", walked, moves))
     assert told == "%s. (2) %s%s" % (grove, *ask[:2])
-    assert reviewed == ("%s, then Ambush Site, then Bandit Trail, then Bandit Stronghold, then Corrupted Entry Cave, then "
-                        "Blighted Thornbriar Grove, then The Corrupted Nexus. (2) %s%s" % (grove, *ask[:2]))
+    assert reviewed == told
     assert _told(stand("RO03", walked)[0]).endswith("(2) " + ask[0] + ask[2])
     status["SQ002"] = "started"
     for here in ("RO01", "RO03"):
@@ -4747,11 +4774,11 @@ def test_lead_notes_follow_the_journal_rows(waypoint_game, monkeypatch):
     game.status.update(S1="started", S2="started")
     Path("characters").mkdir()
     Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
-    story, review = notes()  # one main and one side; the reviewer's road has every stop
+    story, review = notes()  # one main and one side, with identical roads
     side = "(2) Mend the ford's old marker at Ford. The road from here: Ford."
     assert story == ("(1) Look into the crypt at Secret Crypt (this is beyond the hero's strength for now, so say it may be "
                      "too hard for them yet" + _GOES + ". The road from here: Ford, then Old Gate. " + side)
-    assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate, then Secret Crypt. "
+    assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate. "
                       "The storyteller was also told this is beyond the hero's strength for now, so a character may warn "
                       "that it may be too hard for them yet. " + side)
     game.live["map"]["closed"] = [dict(any="record")]
@@ -7799,6 +7826,77 @@ def test_a_check_won_against_a_hazard_is_told_too(won_world, monkeypatch, who, t
     monkeypatch.setattr(check_damage, "_apply", lambda check_id: None)
     assert check_damage._score("h1")["settled"]
     assert won_world.line(4) == "" and won_world.line(5) == (_WON_LINE if told else "")
+
+
+def test_damage_reminder_uses_booked_result_in_both_requests_and_not_after_load(won_world, monkeypatch):
+    import json
+    import main
+    from core.managers import check_damage
+    from utils.capture import live_provider_call
+
+    monkeypatch.setattr(checks_runtime, "LAST_NOTE", "")
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    won_world.roll(total=3)
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    sheet = Path("characters/pip.json")
+    saved = path.read_bytes(), sheet.read_bytes()
+    entry = dict(characterName="Pip", stat="skill:investigation", dc=11, mode=None, reason="opening the sluice")
+    assert checks_state.arm_damage("h1", dict(
+        stage="armed", waits=False, actor=check_damage.target("Pip")[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="sluice"))
+    assert check_damage._score("h1")["settled"]
+    assert json.loads(sheet.read_bytes())["hitPoints"] < 9
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        raise Sent(task, kw["messages"])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    reminder = dict(role="system", content="Engine note: the damage for check result 2 has already been "
+                    "taken from the sheet. Do not take it again.")
+    for loaded in (False, True):
+        if loaded:
+            path.write_bytes(saved[0])
+            sheet.write_bytes(saved[1])
+        scope = live_provider_call.LiveTurnScope()
+        monkeypatch.setattr(live_provider_call, "_active_scope", scope)
+        note = checks_runtime.check_results_note(1)
+        content = "Go on." + note
+        rows = checks_state.damage_for_turn(1)
+        assert bool(rows) is not loaded
+        if rows:
+            scope.check_damage_packet = dict(checkNote=note.lstrip("\n"), turnContent=content, rows=rows)
+        history = [dict(role="system", content="Rules"), dict(role="user", content=content)]
+        draft = json.dumps(dict(narration="Here.", actions=[]))
+        normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+        with pytest.raises(Sent) as story:
+            main._get_live_ai_response(history, lead_note="Lead")
+        with pytest.raises(Sent) as review:
+            main.validate_ai_response(draft, "Go on.", "Validate", [], json.loads(Path("party_tracker.json").read_bytes()),
+                                      normalization=normal, module_snapshot=dict(module_name="Old_World", nodes={}),
+                                      campaign_end=False, lead_note="Lead")
+        for sent, task in ((story, "T067"), (review, "T065")):
+            called, messages = sent.value.args
+            assert called == task
+            assert messages.count(reminder) == (0 if loaded else 1)
+            assert (messages[-1] == reminder) is not loaded
+        assert history == [dict(role="system", content="Rules"), dict(role="user", content=content)]
+
+
+@pytest.mark.parametrize("effect,expected", [("unhurt", False), ("unconscious", True)])
+def test_damage_reminder_only_for_actual_loss_on_the_paired_turn(monkeypatch, effect, expected):
+    from core.managers import check_damage
+
+    packet = dict(checkNote="Scores\n", turnContent="Scores\n", rows=[dict(result=1, effect=effect)])
+    monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
+    messages = [dict(role="user", content="Scores\n")]
+    _, note = check_damage.live_receipt_and_reminder(messages, "T067")
+    assert bool(note) is expected
+    assert not check_damage.live_receipt_and_reminder([], "T067")[1]
+    packet["told"] = True
+    assert not check_damage.live_receipt_and_reminder(messages, "T067")[1]
 
 
 def test_leaving_the_place_and_a_fight_end_a_won_check(won_world):
@@ -11139,7 +11237,7 @@ def _forge_advice(*levels, guards=("Slag Hound",), place="B01"):
                               levelGuidance=[dict(level=level, guidance="Use %d hound." % level) for level in levels])])
 
 
-def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=(), ways=None, late=None):
+def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, outline=None, sheet=lambda answer: answer, answers=None, party=(), ways=None, late=None, bind=None):
     """(the finished build, {task: its requests}): the whole story-first pipeline on the three smithies; T102 gives ``advice``, one after the other.
     With ``answers`` T026 is asked by the game itself: each takes what the rooms' call would answer, and changes or returns it, or raises.
     With ``late`` the steps after the rooms go through the game's own gateway: late(schema name, answer) sees what the line would bring."""
@@ -11170,6 +11268,8 @@ def _forge_pipeline(tmp_path, monkeypatch, *advice, rooms=lambda rooms: None, ou
             for area, name, level, places in (("AR001", "Upper Town", 1, ("Town Gate", "North Smithy", "South Smithy")), ("AR002", "Low Road", 2, ("Old Smithy", "Slag Heap", "Ash Yard")))],
         crossAreaLinks=[dict(fromAreaRoleId="AR001", fromRoleKey="L03", toAreaRoleId="AR002", toRoleKey="L01", narrativeReason="The road leads down to it.")],
         beatAnchors=[dict(beatId=beat, areaRoleId=area, roleKey=key) for area, row in beats.items() for key, own in row.items() for beat in own])
+    if bind:
+        bind(binding)
     story = dict(plotTitle="Three Cold Smithies", mainObjective="Light the hearths again.", plotPoints=[dict(title="Step %d" % n, description="A smithy waits for help.", plotImpact="") for n in (1, 2, 3)])
     left, sent = list(advice), {}
 
@@ -11310,34 +11410,50 @@ def _asked_at(*ways, home="Tolm Ash asks for his hammer here.", scale="site", ho
 _BESIDE = ((1, 2), (1, 5), (2, 3), (2, 4), (4, 6))
 
 
-@pytest.mark.parametrize("more, moved", [
-    ({}, "L05 between L01 and L02"),
-    (dict(home="A cold smithy.", name="Tolm Ash's Lean-to"), "L05 between L01 and L02"),  # a home that is called after them
-    (dict(beats=("L02", "L01"), beat=2), "L05 between L01 and L02"),
-    (dict(scale="confined"), None),  # nobody walks through a closet
-    (dict(home="A cold smithy."), None),  # nobody says where the smith is
-    (dict(hook="The old forge has lost its hammer."), None),  # nobody asks
-    (dict(hook="The Slag Hound lies on it.", home="The Slag Hound sleeps here."), None),  # the villain asks for nothing
-    (dict(hook="Upper Town waits.", home="All of Upper Town meets here."), None),
-    (dict(hook="The Smithies wait.", home="The Smithies are seen from here."), None),
-    (dict(hook="Somebody has lost it.", home="Nobody has lost it."), None),
-    (dict(beats=("L01", "L05")), None),  # the road ends there already
+@pytest.mark.parametrize("more", [
+    {}, dict(home="A cold smithy.", name="Tolm Ash's Lean-to"),
+    dict(beats=("L02", "L01"), beat=2), dict(hook="tolm ash asks for a hammer."),
+    dict(hook="Wena Holt asks about Tolm Ash.", home="Tolm Ash comes by."),
+    dict(hook="The Slag Hound lies on it.", home="The Slag Hound sleeps here."),
+    dict(hook="Upper Town waits.", home="All of Upper Town meets here."),
 ])
-def test_the_road_goes_by_the_place_of_the_one_who_asks(more, moved):
+def test_no_road_changes_on_the_words_of_a_hook_or_a_place(more):
     import copy
 
     from core.generators.story_first import compilers
 
     binding, outline = _asked_at(*_BESIDE, **more)
     before = copy.deepcopy(binding)
-    after, places = compilers.askers_on_the_road(binding, outline)
+    assert compilers.askers_on_the_road(binding, outline) == (before, {})
+    assert binding == before
+
+
+def _with_asker(binding, outline, role="L05", area="AR001"):
+    from core.generators.story_first import compilers
+
+    return compilers.askers_on_the_road(binding, outline, homes={"S001": (area, role)})
+
+
+@pytest.mark.parametrize("more, moved", [
+    ({}, "L05 between L01 and L02"),
+    (dict(hook="The old forge is cold.", home="A cold smithy."), "L05 between L01 and L02"),
+    (dict(beats=("L02", "L01"), beat=2), "L05 between L01 and L02"),
+    (dict(scale="confined"), None),
+    (dict(beats=("L01", "L05")), None),
+])
+def test_the_road_goes_by_the_place_of_the_one_who_asks(more, moved):
+    import copy
+
+    binding, outline = _asked_at(*_BESIDE, **more)
+    before = copy.deepcopy(binding)
+    after, places = _with_asker(binding, outline)
     assert binding == before and places == (dict(S001=moved) if moved else {})
     if not moved:
         assert after == before
         return
     ways = {role["roleKey"]: set(role["connections"]) for role in after["areas"][0]["locationRoles"]}
     assert ways == dict(L01={"L05"}, L05={"L01", "L02"}, L02={"L05", "L03", "L04"}, L03={"L02"}, L04={"L02", "L06"}, L06={"L04"})
-    assert compilers.askers_on_the_road(after, outline) == (after, {})  # a build that is taken up again changes nothing
+    assert _with_asker(after, outline) == (after, {})  # a build that is taken up again changes nothing
 
 
 @pytest.mark.parametrize("ways, beats", [
@@ -11346,43 +11462,38 @@ def test_the_road_goes_by_the_place_of_the_one_who_asks(more, moved):
     (((1, 2), (1, 3), (1, 4), (4, 6), (4, 5)), ("L01", "L02")),  # too far from the road
 ])
 def test_the_road_stays_where_the_area_would_lose_more(ways, beats):
-    from core.generators.story_first import compilers
-
     binding, outline = _asked_at(*ways, beats=beats)
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline, role="L99") == (binding, {})
 
 
 def test_two_who_ask_are_both_on_the_road():
     """At one place both are met; at two places the second change must not take the road away from the first."""
     from core.generators.story_first import compilers
 
-    def ask(ways, **homes):
+    def ask(ways, second):
         binding, outline = _asked_at(*ways)
         outline["sideThreads"].append(dict(outline["sideThreads"][0], id="S002", hook="Wena Holt asks for a cart."))
-        for role in binding["areas"][0]["locationRoles"]:
-            role["storyPurpose"] = homes.get(role["roleKey"], "A cold smithy.")
-        after, places = compilers.askers_on_the_road(binding, outline)
+        homes = {"S001": ("AR001", "L05"), "S002": ("AR001", second)}
+        after, places = compilers.askers_on_the_road(binding, outline, homes=homes)
         roles = [(row["areaRoleId"], row["roleKey"]) for row in after["beatAnchors"]]
         ways = {("AR001", role["roleKey"]): {("AR001", key) for key in role["connections"]} for role in after["areas"][0]["locationRoles"]}
         return places, [key for _, key in compilers._the_road(ways, roles)]
 
-    assert ask(_BESIDE, L05="Tolm Ash and Wena Holt ask here.") == (dict(S001="L05 between L01 and L02"), ["L01", "L05", "L02"])
-    places, road = ask(((1, 2), (1, 5), (2, 3), (2, 4), (2, 6)), L05="Tolm Ash asks here.", L03="Wena Holt asks here.")
+    assert ask(_BESIDE, "L05") == (dict(S001="L05 between L01 and L02"), ["L01", "L05", "L02"])
+    places, road = ask(((1, 2), (1, 5), (2, 3), (2, 4), (2, 6)), "L03")
     assert places == dict(S001="L05 between L01 and L02", S002="L03 between L02 and L05") and road == ["L01", "L05", "L03", "L02"]
 
 
 def test_the_road_turns_off_after_the_step_that_the_quest_hangs_on():
-    from core.generators.story_first import compilers
-
     ways, beats = ((1, 2), (2, 3), (2, 5), (3, 4), (3, 6)), ("L01", "L02", "L03")
     for beat, between in ((1, "L05 between L02 and L01"), (2, "L05 between L02 and L03"), (3, "L05 between L02 and L03")):
-        assert compilers.askers_on_the_road(*_asked_at(*ways, beats=beats, beat=beat))[1] == dict(S001=between)
+        assert _with_asker(*_asked_at(*ways, beats=beats, beat=beat))[1] == dict(S001=between)
     binding, outline = _asked_at(*ways, beats=beats)
-    binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash comes by."  # they are met there already
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline, role="L03") == (binding, {})
     binding, outline = _asked_at(*_BESIDE)
     outline["beats"][1].update(optionalTerminal=True, isCrescendo=False)  # no step of the main story leads to L02
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline) == (binding, {})
 
 
 def _more_areas(binding, *links, home=None):
@@ -11396,13 +11507,11 @@ def _more_areas(binding, *links, home=None):
 
 
 def test_only_the_ways_inside_the_area_of_the_quest_change():
-    from core.generators.story_first import compilers
-
     # The next step lies in the next area, beyond the way out at L01.
     binding, outline = _asked_at((1, 5), (1, 3), (3, 4), (3, 2), (4, 6))
     _more_areas(binding, (1, 1, 2, 1), (2, 2, 3, 1))
     binding["beatAnchors"][1].update(areaRoleId="AR002", roleKey="L01")
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline) == (binding, {})
     # They sleep in another area, beside its road; the quest is of this one.
     binding, outline = _asked_at((1, 2), (2, 3), (2, 4), (4, 6), (3, 5), home="A cold smithy.")
     _more_areas(binding, (1, 2, 2, 1), (2, 1, 3, 1), home=(3, "L02"))
@@ -11412,7 +11521,7 @@ def test_only_the_ways_inside_the_area_of_the_quest_change():
         barns.append(dict(barns[1], roleKey=key, storyPurpose="A barn.", connections=ways))
     outline["beats"].append(dict(outline["beats"][1], id="B003"))
     binding["beatAnchors"].append(dict(beatId="B003", areaRoleId="AR003", roleKey="L03"))
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline, area="AR003", role="L02") == (binding, {})
 
 
 def test_the_new_road_leads_round_no_step_of_the_story():
@@ -11421,7 +11530,7 @@ def test_the_new_road_leads_round_no_step_of_the_story():
 
     ways, beats = ((1, 2), (1, 4), (2, 3), (2, 5), (4, 5)), ("L04", "L02", "L03")
     binding, outline = _asked_at(*ways, beats=beats, rooms=5)
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline) == (binding, {})
     # A step that the story comes back to holds back only what comes after it.
     places = lambda *keys: [("AR001", key) for key in keys]
     row = {("AR001", key): {("AR001", other) for other in own} for key, own in _ways(4).items()}
@@ -11431,34 +11540,30 @@ def test_the_new_road_leads_round_no_step_of_the_story():
 
 def test_the_road_does_not_leave_a_place_that_it_passed():
     """L01 - L02 - L03 - L04 is as long as the way through the two other areas; a place more, and the road goes there."""
-    from core.generators.story_first import compilers
-
     ways, beats = ((1, 2), (2, 3), (3, 4), (4, 5), (3, 6)), ("L01", "L04", "L06")
     binding, outline = _asked_at(*ways, beats=beats, beat=2)
-    assert compilers.askers_on_the_road(binding, outline)[1] == dict(S001="L05 between L04 and L03")
+    assert _with_asker(binding, outline)[1] == dict(S001="L05 between L04 and L03")
     _more_areas(binding, (1, 1, 2, 1), (2, 1, 3, 1), (3, 1, 1, 4))
-    assert compilers.askers_on_the_road(binding, outline) == (binding, {})
+    assert _with_asker(binding, outline) == (binding, {})
 
 
-def test_an_adventure_is_made_with_the_one_who_asks_on_the_road(tmp_path, monkeypatch):
-    """The plot and the rooms are written for the new map, and a build that is taken up again has the same one."""
+def test_an_adventure_keeps_the_authored_roads_without_a_giver_binding(tmp_path, monkeypatch):
+    """A side quest can stay off the main road, also on resuming the build."""
     outline = _forge_outline(1, isCrescendo=True)
     outline["sideThreads"][0].update(hook="Tolm Ash asks: who has seen the hammer of the South Smithy?")
-    from core.generators.story_first.compilers import askers_on_the_road
-
-    asked = []
-    monkeypatch.setattr("core.generators.story_first.stages.area_binding.askers_on_the_road",
-                        lambda binding, story: asked.append(1) or askers_on_the_road(_named(binding), story))
 
     def _named(binding):
         binding["areas"][0]["locationRoles"][2]["storyPurpose"] = "Tolm Ash asks for his hammer here."
         binding["crossAreaLinks"][0]["fromRoleKey"] = "L02"  # else the way to the next area leads by L03
-        return binding
+
+    def smiths(rooms):
+        rooms["A02"]["npcs"], rooms["A03"]["npcs"] = rooms["A03"]["npcs"], rooms["A02"]["npcs"]
 
     # L02 - L01 - L03: no fork is lost, for there is none.
-    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=outline)
+    done, sent = _forge_pipeline(tmp_path, monkeypatch, _forge_advice(1, 2), outline=outline, bind=_named, rooms=smiths)
     rooms = {room["locationId"]: room["connectivity"] for room in done.areas[0]["locations"]}
-    assert asked == [1] and {key: sorted(own) for key, own in rooms.items()} == dict(A01=["A03"], A02=["A03"], A03=["A01", "A02"])
+    assert len(sent["T099"]) == 1 and {key: sorted(own) for key, own in rooms.items()} == dict(A01=["A02", "A03"], A02=["A01"], A03=["A01"])
+    assert done.areas[0]["locations"][2]["npcs"][0]["name"] == "Tolm Ash"
     again, sent = _forge_pipeline(tmp_path, monkeypatch, outline=outline)
     assert not sent and again.areas == done.areas
 
@@ -11712,6 +11817,28 @@ def test_no_file_beside_the_adventure_costs_the_adventure(tmp_path, monkeypatch,
     """The page for people cannot be written, or a strange file lies in the work folder."""
     folder, _, _ = _forge_late(tmp_path, monkeypatch, **{step: _refuses})
     assert (folder / "MODULE_SUMMARY.md").exists() == (step != "summary")
+
+
+def test_the_makers_rebuilt_index_keeps_local_and_cross_area_roads(tmp_path):
+    import json
+
+    from core.validation.validate_module_files import ModuleValidator
+    from utils.module_context import ModuleContext
+
+    folder = _forge_files(tmp_path / "Three_Cold_Forges")
+    area = _forge_read(folder, "areas/R001.json")
+    area["locations"][2]["connectivity"].append("A01")
+    (folder / "areas/R001.json").write_text(json.dumps(area))
+    old = ModuleContext()
+    old.locations["A03"] = {"connections": ["old"]}
+    rebuilt = ModuleContext.from_artifacts(folder, base_context=old)
+    assert rebuilt.locations["A03"]["connections"] == ["A01", "B01"]
+    assert rebuilt.locations["B01"]["connections"] == ["A03"]
+    assert old.locations["A03"]["connections"] == ["old"]
+    rebuilt.save(folder / "module_context.json")
+    validator = ModuleValidator(folder, "schemas")
+    validator.validate_module_context()
+    assert validator.results["module_context"]["passed"] == 1
 
 
 def test_a_context_that_differs_is_made_anew_from_the_finished_files(tmp_path, monkeypatch):

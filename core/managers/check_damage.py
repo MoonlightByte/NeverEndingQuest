@@ -347,18 +347,23 @@ def live_packet():
     return getattr(get_live_turn_scope(), "check_damage_packet", None)
 
 
-def with_live_receipt(messages, task, carrier=None):
-    from utils.capture.live_provider_call import get_live_turn_scope
-
-    scope = get_live_turn_scope()
-    packet = getattr(scope, "check_damage_packet", None)
+def live_receipt_and_reminder(messages, task, carrier=None):
+    """Pair the receipt here, but leave the reminder for the very end of this request."""
+    packet = live_packet()
     if not packet:
-        return messages
+        return messages, None
     if task == "T067":
         carrier = packet.get("turnContent")
     revised = with_receipt(messages, packet, carrier=carrier) if carrier else messages
     packet[task] = revised is not messages
-    return revised
+    if not packet[task] or packet.get("told"):
+        return revised, None
+    reminder = " ".join(
+        f"Engine note: the damage for check result {row['result']} has already been taken "
+        "from the sheet. Do not take it again."
+        for row in packet["rows"] if row["effect"] in ("hurt", "unconscious")
+    )
+    return revised, reminder
 
 
 def publication_receipt_ids():
