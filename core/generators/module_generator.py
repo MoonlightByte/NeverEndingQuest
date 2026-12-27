@@ -858,6 +858,8 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 if valid_item_key(item_key):
                     packet["rewardItemKey"] = item_key
                 else:
+                    # Remember only that a link was requested. Never carry the bad key.
+                    packet["invalidRewardItemKey"] = True
                     _puzzle_item_advisory(area_id, row["id"], "invalid item key")
             advisory = None
             if kind == "hazards":
@@ -1486,6 +1488,36 @@ def unlinked_appearances(folder, module, identity_decisions=(), normalization=()
         unknown = [place for place in loose if (place, name) not in distinct]
         if unknown:
             yield dict(code="unlinkedNpcName", name=name, locations=places, unlinked=unknown)
+
+
+def puzzle_losses(folder, location_declarations, normalization):
+    """Only compare retained T026 records to the final declaration. Room text
+    cannot establish that a second puzzle or a separate bypass was intended."""
+    from utils.roster_conversion import DECLARATION
+
+    path = folder / DECLARATION
+    if not location_declarations or normalization is None or not path.is_file():
+        return
+    final = json.loads(path.read_bytes())
+    puzzles = {(row["id"], row["locationId"]): row for row in final.get("puzzles", [])}
+    links = final.get("puzzleRewardItems", {})
+    for packets in location_declarations.values():
+        for packet in packets:
+            if packet["kind"] != "puzzles":
+                continue
+            row = packet["row"]
+            key, place = row["id"], row["locationId"]
+            for remap in normalization:
+                place = remap.get(place, place)
+            published = puzzles.get((key, place))
+            if published is None:
+                yield dict(code="lostPuzzle", puzzleId=key, locationId=place)
+                continue
+            if packet.get("reward") and not published.get("rewardOccupant"):
+                yield dict(code="lostPuzzleOccupant", puzzleId=key, locationId=place)
+            if packet.get("invalidRewardItemKey") or (
+                    "rewardItemKey" in packet and packet["rewardItemKey"] != links.get(key)):
+                yield dict(code="lostPuzzleItem", puzzleId=key, locationId=place)
 
 
 def trap_hazards(folder, areas):
