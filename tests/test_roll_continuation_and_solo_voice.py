@@ -209,7 +209,7 @@ def test_accepted_roll_is_a_natural_player_reply_once(check_world, monkeypatch, 
 # #2399: a new ask carries none of an earlier ask's keys, and a game roll or an answer is stored
 # only for the ask it was read against (step a, then step d).
 _ACTOR = "cmb-player-sable-1"
-_OLD_ASK = {"dmRequest": "Roll 1d8+1d6 for damage.", "requestedDie": "1d8", "requestedPhase": "damage",
+_OLD_ASK = {"dmRequest": "Roll 1d8+1d6 for damage.", "readySpell": "Guiding Bolt", "requestedDie": "1d8", "requestedPhase": "damage",
             "requestedRoll": "1d8+1d6", "requestedSlotLevel": 2, "requestedDc": 13, "riderReasked": True,
             "riderOffer": {"riders": [{"label": "Mark", "die": "1d6", "damageType": "force"}]},
             "attackBinding": {"kind": "rowless"}}
@@ -4794,6 +4794,96 @@ def test_a_turn_has_the_minutes_until_morning_unless_it_answers_a_roll(tmp_path,
         turn()
 
 
+# #2577: the languages of the creatures here, byte for byte as kits 296 and 300 sent them to the reviewer.
+_LANGUAGES_REVIEW = "Engine note for this review. The languages of the creatures here, by their stat sheets: %s."
+
+
+@pytest.fixture
+def coke_shaft(tmp_path, monkeypatch):
+    """An invented place: put(sheets) lays stat sheets, by their keys; stand(rows) puts occupants there; note() reads."""
+    import json
+    from types import SimpleNamespace as Box
+    from core.nql import occupants
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules" / "The_Winch" / "monsters"
+    folder.mkdir(parents=True)
+    party = dict(module="The Winch", worldConditions=dict(currentLocationId="F06", activeCombatEncounter=""))
+    here = Box(party=party, places={}, reads=[])
+    row = lambda key, **more: dict(dict(id="occ:The_Winch/F06/" + key, name=key, kind="creatures", monsterKey=key), **more)
+
+    def roster(module, *, root=".", busy_raises=None):
+        here.reads.append((module, busy_raises))
+        return here.places
+
+    monkeypatch.setattr(occupants, "module_roster", roster)
+    here.row = row
+    here.put = lambda **sheets: [(folder / (key + ".json")).write_text(
+        sheet if isinstance(sheet, str) else json.dumps(sheet)) for key, sheet in sheets.items()]
+    here.stand = lambda *rows: here.places.update(F06=dict(present=list(rows)))
+    here.note = lambda **world: occupants.languages_note(
+        dict(party, worldConditions=dict(party["worldConditions"], **world)), root=str(tmp_path))
+    return here
+
+
+def test_the_languages_line_of_a_stat_sheet_is_told_word_for_word(coke_shaft):
+    told = lambda words: _LANGUAGES_REVIEW % words
+    mute, speaks = "understands Common but cannot speak", "Common"
+    coke_shaft.stand(coke_shaft.row("soot_grumling", attitude="indifferent"))
+    for line in (mute, speaks, "None"):
+        coke_shaft.put(soot_grumling=dict(name="Soot Grumling", languages=line))
+        assert coke_shaft.note() == told('Soot Grumling: "%s"' % line)
+    # Two kinds, one of them in two groups: each kind once, in the order of the record.
+    coke_shaft.put(ash_hound=dict(name="Ash Hound", languages="-"))
+    coke_shaft.stand(coke_shaft.row("ash_hound"), coke_shaft.row("soot_grumling"), coke_shaft.row("ash_hound", id="other"))
+    assert coke_shaft.note() == told('Ash Hound: "-"; Soot Grumling: "None"')
+    # One sheet that cannot be read takes nothing from the other.
+    for bad in ("{", "[]", dict(name="Ash Hound"), dict(name="Ash Hound", languages=" "), dict(languages="Common"),
+                dict(name="Ash Hound", languages=["Common"])):
+        coke_shaft.put(ash_hound=bad)
+        assert coke_shaft.note() == told('Soot Grumling: "None"'), bad
+
+
+def test_no_languages_are_told_without_a_creature_or_in_a_fight(coke_shaft):
+    from core.nql import occupants
+
+    coke_shaft.put(soot_grumling=dict(name="Soot Grumling", languages="Common"))
+    assert coke_shaft.note() is None  # the place has no record
+    coke_shaft.stand()
+    assert coke_shaft.note() is None
+    coke_shaft.stand(dict(id="occ:The_Winch/F06/mara", name="Mara", kind="person"), coke_shaft.row("no_sheet"))
+    assert coke_shaft.note() is None
+    coke_shaft.stand(coke_shaft.row("soot_grumling"))
+    assert coke_shaft.note() and coke_shaft.note(currentLocationId="F07") is None
+    assert coke_shaft.note(activeCombatEncounter="F06-E1") is None
+    assert occupants.languages_note(None) is None and occupants.languages_note({}) is None
+    coke_shaft.places = None  # the engine gave no answer
+    assert coke_shaft.note() is None
+
+
+def test_a_turn_reads_the_languages_bounded_and_goes_on_without_them(coke_shaft, monkeypatch):
+    import main
+    from core.managers.campaign_manager import TransitionFenceBusy
+    from core.nql import occupants
+    from utils.capture.live_provider_call import LiveProviderSuperseded
+
+    coke_shaft.put(soot_grumling=dict(name="Soot Grumling", languages="Common"))
+    coke_shaft.stand(coke_shaft.row("soot_grumling"))
+    turn = lambda ends=False: main._turn_languages_note(coke_shaft.party, campaign_end=ends)
+    assert turn(True) is None and not coke_shaft.reads
+    assert turn() == _LANGUAGES_REVIEW % 'Soot Grumling: "Common"'
+    assert coke_shaft.reads == [("The_Winch", TransitionFenceBusy)]
+    for error in (TransitionFenceBusy("busy"), OSError("gone"), LiveProviderSuperseded("a load")):
+        def read(*args, **kw):
+            raise error
+        monkeypatch.setattr(occupants, "module_roster", read)
+        if isinstance(error, LiveProviderSuperseded):
+            with pytest.raises(LiveProviderSuperseded):
+                turn()
+        else:
+            assert turn() is None
+
+
 # #2577: the ways on, as replay14 sent them.
 _GROVE = ("Corrupted Entry Cave (5 minutes, the way the party came), Doomed Explorer's Camp (5 minutes) and The Corrupted "
           "Nexus (8 minutes; it may be too hard for the hero yet, say so)")
@@ -5668,7 +5758,7 @@ def reviewed(under_way, monkeypatch):
     game = under_way
     outcome = game.handler.TransitionPrevalidationOutcome
     game.routes, game.astray, game.unread, game.stop_notes, game.facts, game.read = {}, set(), [], [], [], []
-    game.left_notes = []
+    game.left_notes, game.lead_notes = [], []
     game.engine_check = game.handler.pre_validate_transition
 
     def check(parameters, *args, **options):
@@ -5700,6 +5790,7 @@ def reviewed(under_way, monkeypatch):
             game.read.append(main._MOVE_WORDS_LINE if game.unread[-1] else json.loads(text)["narration"])
             game.stop_notes.append(kw.get("stop_note"))
             game.left_notes.append(kw.get("left_note"))
+            game.lead_notes.append(kw.get("lead_note"))
             game.facts.append(kw.get("transition_facts"))
             return (True, text) if answers.pop(0) else (False, "Something is wrong.", category)
 
@@ -6438,7 +6529,11 @@ def test_the_reviewer_is_told_when_nobody_reads_the_words_of_a_move(reviewed, mo
     elif case == "no move":
         draft = [game.clock]
     unread = case == "a plain move"
-    result, accepted, _ = game.run(LiveTurnScope(), [draft, draft], [False, True], player_turn=case != "not the player's turn")
+    scope = LiveTurnScope(languages_note="LR")
+    result, accepted, _ = game.run(scope, [draft, draft], [False, True], player_turn=case != "not the player's turn")
+    # Who can speak is only of use to a reviewer that reads what is said.
+    mine = "LR" if case != "not the player's turn" else None
+    assert game.lead_notes == [None if unread else mine, mine]
     # The same steps again after a refusal: the reviewer reads the draft's own words, and still no player does.
     assert accepted == draft and game.unread == [unread, False] and result["words_unread"] is unread
     if not unread:  # words that the player is shown are read each time, as before
@@ -7993,7 +8088,7 @@ def test_every_draft_and_review_of_one_turn_carries_the_same_frozen_leads(monkey
     from utils.capture.live_provider_call import LiveTurnScope
 
     drafts, reviews = [], []
-    draft = json.dumps(dict(narration="Here.", actions=[]))
+    draft = json.dumps(dict(narration="Here.", actions=[dict(action="updateTime", parameters=dict(timeEstimate=5))]))
     monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
     monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
     monkeypatch.setattr(main, "_get_live_ai_response", lambda history, **kw: drafts.append(kw) or draft)
@@ -8006,8 +8101,8 @@ def test_every_draft_and_review_of_one_turn_carries_the_same_frozen_leads(monkey
 
     monkeypatch.setattr(main, "validate_ai_response", review)
     scope = LiveTurnScope()
-    assert scope.lead_notes is None
-    scope.lead_notes = ("S", "R")
+    assert scope.lead_notes is None and scope.languages_note is None
+    scope.lead_notes, scope.morning_notes, scope.languages_note = ("S", "R"), ("MS", "MR"), "LR"
     party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
                  worldConditions=dict(currentAreaId="R", currentLocationId="R01"))
     history = [dict(role="user", content="Where to?")]
@@ -8017,7 +8112,8 @@ def test_every_draft_and_review_of_one_turn_carries_the_same_frozen_leads(monkey
         module_snapshot=dict(module_name="Old_World", nodes={}, edges={}, read_errors=[]), campaign_end=False,
         turn_roster={}, player_turn=player_turn)
     assert result["status"] == "accepted" and len(drafts) == len(reviews) == 3
-    want = ("S", "R") if player_turn else (None, None)
+    # The languages are for the reviewer alone, and stand last.
+    want = ("S MS", "R MR LR") if player_turn else (None, None)
     assert {(a.get("lead_note"), b.get("lead_note")) for a, b in zip(drafts, reviews)} == {want}
     assert history == [dict(role="user", content="Where to?")] and '"S"' not in json.dumps(result, default=str)
 
@@ -8049,6 +8145,9 @@ def test_player_turn_freezes_its_leads_before_the_review():
         env["_turn_morning_notes"] = lambda party, **kw: (party, kw)
         exec(compile(ast.Module([block[freeze + 1]], []), "freeze", "exec"), env)
         assert env["live_turn_scope"].morning_notes == ("party", dict(settles_roll=rolls, campaign_end=ends))
+        env["_turn_languages_note"] = lambda party, **kw: (party, kw)
+        exec(compile(ast.Module([block[freeze + 2]], []), "freeze", "exec"), env)
+        assert env["live_turn_scope"].languages_note == ("party", dict(campaign_end=ends))
 
 
 @pytest.fixture
