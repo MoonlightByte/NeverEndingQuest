@@ -1455,6 +1455,29 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     return True
 
 
+def trap_hazards(folder, areas):
+    """Report possible gaps after repairs, id changes and declaration fallback.
+
+    The room has no hazard id. Count possible rows only. Neither a shared
+    DC nor a count authorizes damage or identifies a particular trap.
+    """
+    from core.validation.module_hazards import read_hazards
+
+    # Master and starting copy each need coverage. Never count a trap twice
+    # merely because the same room appears in both files.
+    required = Counter()
+    for area in areas:
+        for room in area.get("locations", ()):
+            if room.get("traps"):
+                required |= Counter((room["locationId"], trap["triggerDC"]) for trap in room["traps"])
+    if not required:
+        return
+    hazards, _ = read_hazards(folder)
+    available = Counter((row["locationId"], row["check"]["dc"]) for row in hazards)
+    for (place, dc), count in sorted((required - available).items()):
+        yield dict(code="missingTrapHazard", locationId=place, triggerDC=dc, missing=count)
+
+
 def _creator_roster(path):
     """Index authored masters only, after checking the IDs cannot collapse."""
     roster = {}

@@ -9803,6 +9803,83 @@ def test_a_fault_leaves_the_levels_as_they_were_written(tmp_path, monkeypatch):
     assert {path: path.read_bytes() for path in folder.rglob("*.json")} == before
 
 
+@pytest.mark.parametrize("case", [
+    "missing", "wrong place", "wrong dc", "invalid", "two traps", "removed", "covered", "pair",
+    "alarm", "other hazard", "no traps", "new report", "broken report", "write failed", "detector failed",
+])
+def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkeypatch, case):
+    import json
+    import shutil
+    import types
+
+    from core.generators import module_builder, module_generator
+    from core.validation.module_hazards import read_hazards
+    from utils.module_refresh_lock import module_refresh_lock
+
+    source, name = _levelled_forges(forge_writer.root / "trapped")
+    trap = dict(name="Hot pipe", description="The hot pipe bursts.", detectDC=10, disableDC=11,
+                triggerDC=13, damage="1d4 fire damage")
+    if case == "alarm":
+        trap.update(name="Alarm", description="A bell rings.", damage="None")
+    for path in (source / "areas").glob("R001*.json"):
+        area = json.loads(path.read_bytes())
+        traps = [trap, dict(trap, name="Hot vent")] if case in ("pair", "two traps") else [trap]
+        area["locations"][1]["traps"] = [] if case == "no traps" else traps
+        path.write_text(json.dumps(area))
+    hazard = dict(id="pipe", label="Pipe", locationId="B01" if case == "wrong place" else "A02",
+                  check=dict(stats=["save:dexterity"], dc=12 if case == "wrong dc" else 13),
+                  failureDamage=dict(count=1, sides=1 if case == "invalid" else 4, damageType="fire"))
+    declaration = source / "module_declaration.json"
+    if case == "other hazard":
+        hazard.update(id="embers", label="Embers")
+    rows = [] if case in ("missing", "alarm", "new report", "broken report", "write failed") else [hazard]
+    if case == "pair":
+        rows.append(dict(hazard, id="vent"))
+    declaration.write_text(json.dumps(dict(json.loads(declaration.read_bytes()), hazards=rows)))
+    if case == "removed":
+        declaration.unlink()
+    builder = types.SimpleNamespace(creator_casting=object(), emit_module_declaration=lambda: False, report_undeclared_repeats=lambda *_: None)
+
+    report = source / "validation_report.json"
+    prior = dict(issues=[], engine=dict(loaded="declared"), questAdvisories=[dict(questId="PP001")])
+    if case != "new report":
+        report.write_text("{" if case == "broken report" else json.dumps(prior))
+    if case == "detector failed":
+        def fail(*args):
+            yield {"code": "partial"}
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(module_generator, "trap_hazards", fail)
+    if case == "write failed":
+        write = module_generator._write_typed_loot
+
+        def fail_report(changes, *args):
+            if any(path.name == report.name for path in changes):
+                raise OSError("full")
+            return write(changes, *args)
+
+        monkeypatch.setattr(module_generator, "_write_typed_loot", fail_report)
+    with module_refresh_lock():
+        same_ids.publishing.publish_module_atomic(
+            name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=same_ids.modules,
+            prepare_registry_fn=module_builder._publication_step(None, dict(builder=builder)))
+
+    final = same_ids.modules / name
+    assert final.is_dir() and read_hazards(final) == read_hazards(source)
+    assert _forge_read(final, "areas/R001.json")["locations"][1]["traps"] == area["locations"][1]["traps"]
+    if case == "detector failed":
+        assert _forge_read(final, report.name) == dict(prior, trapAdvisories=[
+            dict(code="detectorFailed", detector="trap_hazards")])
+    elif case in ("covered", "pair", "other hazard", "no traps", "broken report", "write failed"):
+        assert (final / report.name).read_bytes() == report.read_bytes()
+    else:
+        expected = {} if case == "new report" else prior
+        assert _forge_read(final, report.name) == dict(expected, trapAdvisories=[
+            dict(code="missingTrapHazard", locationId="A02", triggerDC=13, missing=1)])
+    if case in ("write failed", "broken report", "detector failed"):
+        assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
+
+
 def test_the_levels_are_written_when_an_adventure_is_published_and_follow_its_ids(same_ids, forge_writer):
     import json
     import shutil

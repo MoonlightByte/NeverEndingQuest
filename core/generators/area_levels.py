@@ -64,6 +64,24 @@ def write_area_levels(folder, module):
     folder = Path(folder)
     try:
         files = {path: json.loads(path.read_bytes()) for path in sorted((folder / "areas").glob("*.json"))}
+        # Both makers reach this pass even if no declaration was published.
+        try:
+            from core.generators.module_generator import trap_hazards
+
+            notes = list(trap_hazards(folder, files.values()))
+        except Exception:
+            notes = [dict(code="detectorFailed", detector="trap_hazards")]
+        if notes:
+            try:
+                path = folder / "validation_report.json"
+                report = json.loads(path.read_bytes()) if path.exists() else {}
+                report["trapAdvisories"] = notes
+                _write_typed_loot({path: report}, folder, None)
+            except ReadOnlySaveStop:
+                raise
+            except Exception as exc:
+                warning(f"AREA LEVELS: trap report unavailable ({type(exc).__name__})", category="module_creation")
+
         declaration = json.loads((folder / DECLARATION).read_bytes())
         made_for = {area["areaId"]: area["recommendedLevel"] for area in files.values()}
         if not all(type(level) is int and 1 <= level <= 20 for level in made_for.values()):
