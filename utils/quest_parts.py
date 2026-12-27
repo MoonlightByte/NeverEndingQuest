@@ -533,9 +533,45 @@ def _nobody_else(named, stat, seen: Seen, place) -> bool:
     return all(oid in named for oid, kind in here.items() if kind in meant)
 
 
-def journal(module, *, root=".") -> Dict[str, List[Dict[str, str]]]:
-    """{entry id: [{"label", "state"}]} for the player's journal. A single deed is the quest itself."""
-    return {ident: [{"label": row["label"], "state": row["state"]} for row in rows]
+def unseen(own, view, atlas, seen):
+    """Full ids of unreached deeds for a directed quest. None leaves the
+    ordinary journal intact when any evidence for this entry is missing."""
+    visited = atlas.live["map"]["visited"]
+    if not isinstance(visited, list) or not all(isinstance(place, str) and place.startswith("loc:") for place in visited):
+        return None
+    prefix = "loc:%s/" % atlas.module
+    reached = {atlas.here, *(place[len(prefix):] for place in visited if place.startswith(prefix))}
+    for row in atlas.live.get("journal", {}).get("entries", ()):
+        if row["kind"] in ("arrival", "departure") and row["place"].startswith(prefix):
+            reached.add(row["place"][len(prefix):])
+    if not reached <= atlas.nodes.keys():
+        return None
+    hidden = set()
+    for key, part in own.items():
+        places, way = rooms(part), ways(part)
+        if (not places or not places <= atlas.nodes.keys() or places.intersection(atlas.snapshot["invalid_location_ids"])
+                or "locationId" in part and part["locationId"] not in atlas.nodes
+                or part.get("done", {}) != way):
+            return None
+        items = set(way.get("found", ()))
+        items.update(row["itemKey"] for row in way.get("handedOver", ()))
+        for check in way.get("checks", ()):
+            if NEEDS in check and not things(check):
+                return None
+            items.update(things(check))
+        if any(not seen.things.get(seen.item(item)) for item in items):
+            return None
+        status = view[key]["status"]
+        if status not in ("unstarted", "started", "completed", "failed"):
+            return None
+        if (status != "completed" and places.isdisjoint(reached)) or any(not seen.found(item) for item in items):
+            hidden.add(key)
+    return hidden
+
+
+def journal(module, *, root=".", withheld=()) -> Dict[str, List[Dict[str, str]]]:
+    """The ordinary checklist unless the displayed leads replaced specific deeds."""
+    return {ident: [{"label": row["label"], "state": row["state"]} for row in rows if row["id"] not in withheld]
             for ident, _, rows in standing(module, root=root) if len(rows) > 1}
 
 

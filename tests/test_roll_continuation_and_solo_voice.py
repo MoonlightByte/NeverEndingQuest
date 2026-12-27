@@ -3195,7 +3195,7 @@ def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch,
     monkeypatch.setattr(quest_player_formatter, "load_current_player_quests", lambda m: {"quests": {}})
     monkeypatch.setattr(quest_record, "module_plot", lambda m, **kw: {"plotPoints": []})
 
-    def fake(module, plot):
+    def fake(module, plot, **kwargs):
         assert (module, plot) == ("Old_World", {"plotPoints": []})
         if isinstance(answer, Exception):
             raise answer
@@ -3206,7 +3206,7 @@ def test_journal_answer_carries_leads_only_when_available(tmp_path, monkeypatch,
     rows = [dict(label="Mend the upper forge", state="done"), dict(label="Mend the gate forge", state="open")]
     monkeypatch.setattr(quest_player_formatter, "load_current_player_quests", lambda m: {"quests": {
         "PP001": {"id": "PP001", "sideQuests": {"SQ001": {"id": "SQ001"}, "SQ002": {"id": "SQ002"}}}}})
-    monkeypatch.setattr(quest_parts, "journal", fake if isinstance(answer, Exception) else lambda module: {"SQ001": rows})
+    monkeypatch.setattr(quest_parts, "journal", fake if isinstance(answer, Exception) else lambda module, **kw: {"SQ001": rows})
     sent = []
     env = dict(os=__import__("os"), json=__import__("json"), debug=lambda *a, **kw: None,
                _ui_response=lambda data, body: body, emit=lambda name, body: sent.append((name, body)))
@@ -3389,6 +3389,23 @@ def test_the_screen_line_tells_an_ended_main_step_once_and_the_next(smith_game, 
     assert step_line() == line  # ended again
     game.status["M2"], game.ended["M2"] = "completed", 20
     assert step_line() is None  # the adventure is over: it has its own words
+
+
+def test_the_notice_and_the_journal_keep_the_same_secret(smith_game, step_line, monkeypatch):
+    from utils.quest_parts import Seen
+
+    monkeypatch.setattr(Seen, "item", lambda self, key: "catalog:box" if key == "box" else None)
+    monkeypatch.setattr(Seen, "things", property(lambda self: {"catalog:box": {("lies", "H01")}}))
+    game = smith_game
+    game.steps["M2"]["parts"] = [dict(id="box", label="Take the sealed box", locationId="H01", done=dict(found=["box"]))]
+    game.parts = {"M2.box": "unstarted"}
+    assert step_line() is None
+    game.status, game.ended, game.began = dict(M1="completed", M2="started"), dict(M1=8), dict(M2=9)
+    assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    game.moves = [("S00", "S03", 10), ("S03", "H01", 11)]
+    assert game.ask() == ["Main quest: Take the sealed box. You're at Frozen Spring."]
+    assert all("Take the sealed box" in line for line in game.ask(game.module.notes))
 
 
 def test_the_screen_line_is_silent_after_a_load_and_names_several_steps(smith_game, step_line):
@@ -3594,7 +3611,8 @@ def test_made_lead_goes_to_the_open_parts_of_a_step(smith_game):
                                  dict(id="ore", label="Fetch the ore", done=dict(visited=["S03"])),
                                  dict(id="ash", label="Mend the Ashhand forge", done=mend("S01"))]
     game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]
-    assert game.ask() == ["Main quest: Fetch the ore. Head to Stonebrow Smithy."]
+    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    assert "Fetch the ore" in game.ask(game.module.notes)[0]  # the models still know the job
     game.moves += [("S00", "S01", 30)]
     assert game.ask() == ["Main quest: Mend the Ashhand forge. You're at Ashhand Smithy."]  # something is open here as well
     game.moves += [("S01", "S00", 40), ("S00", "S03", 50)]
@@ -3621,7 +3639,7 @@ def test_a_step_does_not_begin_where_its_deed_waits_for_another_one(smith_game):
     game.start = "S02"
     assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
     game.status, game.began = dict(M1="started"), dict(M1=1)
-    assert game.ask() == ["Main quest: Fetch the ore. Head toward Stonebrow Smithy via Gather Hall."]
+    assert game.ask() == ["Main quest: Fetch the ore. Head toward Stonebrow Smithy via Gather Hall."]  # no catalog
     # The ore was found before anybody asked for it: now the smithy itself is a place to begin at.
     game.status, game.began, game.parts["M1.ore"] = {}, {}, "completed"
     assert game.ask() == [FORGES + " You're at Deepvein Smithy."]
@@ -3643,6 +3661,9 @@ def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smi
     assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
     assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
     game.status["M2"], game.began["M2"] = "started", 10
+    assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
+    assert "Bind Hild, who froze the forges" in game.ask(game.module.notes)[0]
+    game.moves = [("S00", "S03", 11), ("S03", "H01", 12), ("H01", "S03", 13), ("S03", "S00", 14)]
     assert game.ask() == ["Main quest: Bind Hild, who froze the forges. Head toward Frozen Spring via Stonebrow Smithy."]
     # The forge waits for its coal; its chimney does not. Both are at the first smithy.
     mend = lambda dc: dict(checks=[dict(locationId="S01", stat="skill:athletics", dc=dc)])  # noqa: E731
@@ -3651,15 +3672,19 @@ def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smi
                                  dict(id="sweep", label="Sweep the Ashhand chimney", done=mend(10)),
                                  dict(id="coal", label="Fetch the coal", locationId="S03")]
     game.parts = {"M1.light": "unstarted", "M1.sweep": "unstarted", "M1.coal": "unstarted"}
+    game.moves = [("S00", "S01", 2), ("S01", "S00", 3)]
     assert game.ask() == ["Main quest: Light the Ashhand forge. Head to Ashhand Smithy."]  # no typed deed brings the coal
     game.steps["M1"]["parts"][2]["done"] = dict(found=["coal"])
     assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Ashhand Smithy."]
     # A deed whose ways have places of their own is done there, not at the place its author wrote beside them.
     sweep = game.steps["M1"]["parts"][1]
     game.steps["M1"]["parts"][1] = dict(sweep, locationId="S01", done=dict(checks=[dict(sweep["done"]["checks"][0], locationId="S02")]))
+    assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Deepvein Smithy."]  # unknown coal key
+    game.moves += [("S00", "S02", 4), ("S02", "S00", 5)]
     assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Deepvein Smithy."]
     game.parts["M1.sweep"] = "completed"
     assert game.ask() == ["Main quest: Fetch the coal. Head to Stonebrow Smithy."]
+    assert "Fetch the coal" in game.ask(game.module.notes)[0]
     # A side quest in progress whose deeds are listed has a signpost too; not begun, only its author sends the party.
     main = game.ask()
     game.side = dict(parts=[dict(id="mallet", label="Bring the mallet back", locationId="S02")])
@@ -3681,7 +3706,7 @@ def search_game(smith_game):
     game = smith_game
     person = lambda room, slug: dict(id="occ:Cold_Forges/%s/%s" % (room, slug), kind="person", count=1,  # noqa: E731
                                      location="loc:Cold_Forges/" + room)
-    game.bram, game.goal = person("S02", "bram_coalhand"), "Main quest: Free Tolm Ash. Head toward Frost Cellar via %s."
+    game.bram, game.goal = person("S02", "bram_coalhand"), SEARCH + " Head toward Frost Cellar via %s."
     game.live["occupants"] = [game.bram, person("H02", "tolm_ash")]
     search = dict(title="Find the Third Smith", location="V001", tells=["S02", "S03"], parts=[
         dict(id="free", label="Free Tolm Ash", done=dict(resolved=[dict(locationId="H02", occupant="tolm_ash")]))])
@@ -3733,11 +3758,12 @@ def test_a_search_never_waits_for_somebody_who_cannot_tell(search_game, change, 
         step["tells"] = ["S02"]
     if change == "behind the goal":
         step["tells"], step["parts"][0]["done"] = ["H02"], dict(visited=["H01"])
-        line = "Main quest: Free Tolm Ash. Head toward Frozen Spring via Stonebrow Smithy."
+        line = SEARCH + " Head toward Frozen Spring via Stonebrow Smithy."
     if change in ("noted", "noted before"):
         game.noted = dict(M1=9 if change == "noted" else 4)
     if change == "been to the goal":
         game.moves = [("S00", "H02", 1), ("H02", "S00", 2)]
+        line = "Main quest: Free Tolm Ash. Head toward Frost Cellar via Stonebrow Smithy."
     if change in ("no tells", "odd tells"):
         step["tells"] = [] if change == "no tells" else ["S02", 3]
     if change.startswith("the goal tells"):  # the module check reports it
@@ -3766,7 +3792,8 @@ def test_a_side_quest_that_is_a_search_leads_to_a_teller_as_well(search_game):
     game.moves = [("S00", "S02", 10), ("S02", "S00", 20)]  # before it was asked for
     assert game.ask()[1:] == ["Side quest: The Lost Hammer. Head to Deepvein Smithy."]
     game.moves += [("S00", "S02", 40)]
-    assert game.ask()[1:] == ["Side quest: Bring back the hammer. Head toward Frost Cellar via Gather Hall."]
+    assert game.ask()[1:] == ["Side quest: The Lost Hammer. Head toward Frost Cellar via Gather Hall."]
+    assert "Bring back the hammer" in game.ask(game.module.notes)[0]
     # The last step of the adventure is a search as well, and the party has been to its end: back there, and the side
     # quest still asks its way.
     last = dict(title="Hear the Spring", location="H001", tells=["S03"], completion=game.visit("H01"))
