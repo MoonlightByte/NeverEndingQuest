@@ -270,16 +270,6 @@ def leave_out_undrawable_ways(binding: Dict[str, Any]) -> Tuple[Dict[str, Any], 
 Place = Tuple[str, str]  # (areaRoleId, roleKey)
 
 
-def _asker_names(thread: Mapping[str, Any], known: Iterable[str]) -> List[str]:
-    """The names in a side thread's hook that may be the one who asks: two capitalised words in a row, once the
-    names of creatures, areas and places (``known``) are cut out of it."""
-    hook = str(thread["hook"])
-    for name in sorted(filter(None, map(str.strip, known)), key=len, reverse=True):
-        hook = re.sub(rf"\b{re.escape(name)}(?!\w)", ".", hook, flags=re.IGNORECASE)
-    words = [word for word in re.findall(r"[A-Za-z][A-Za-z-]*|[.!?;:,]", re.sub(r"'s\b", "", hook)) if word not in ("The", "A", "An")]
-    return list(dict.fromkeys(f"{one} {two}" for one, two in zip(words, words[1:]) if one[0].isupper() and two[0].isupper()))
-
-
 def _the_road(ways: Mapping[Place, Set[Place]], stops: Iterable[Place]) -> List[Place]:
     """Every place that the party passes when it goes from stop to stop by the shortest way, as the game leads it."""
     stops = list(stops)
@@ -311,7 +301,8 @@ def _held_back(ways: Mapping[Place, Set[Place]], stops: List[Place]) -> Set[Tupl
     return pairs
 
 
-def askers_on_the_road(binding: Mapping[str, Any], outline: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+def askers_on_the_road(binding: Mapping[str, Any], outline: Mapping[str, Any], *,
+                       homes: Optional[Mapping[str, Place]] = None) -> Tuple[Dict[str, Any], Dict[str, str]]:
     """(the binding, {side thread: the place that the road now passes}). The one who asks for a side quest often got a
     place at the end of a way that no main step uses, and no player ever heard of the quest (#2577). The road between
     two main steps then goes by that place: R - S with H beside R becomes R - H - S. This comes before the plot and the
@@ -321,6 +312,10 @@ def askers_on_the_road(binding: Mapping[str, Any], outline: Mapping[str, Any]) -
     any more, when the area would lose its last fork (the party is to have a choice of ways), when the road would then
     miss a place that it passed, or when a new way would lead round a step that the later ones lay behind."""
     settled = copy.deepcopy(dict(binding))
+    # Only an explicit thread id -> (areaRoleId, roleKey) can locate a giver.
+    # Today's outline anchors the story beat alone.
+    if not homes:
+        return settled, {}
     roles = {(area["areaRoleId"], role["roleKey"]): role for area in settled["areas"] for role in area["locationRoles"]}
     ways = {place: {(place[0], key) for key in role["connections"]} for place, role in roles.items()}
     for link in settled["crossAreaLinks"]:
@@ -329,8 +324,6 @@ def askers_on_the_road(binding: Mapping[str, Any], outline: Mapping[str, Any]) -
         ways[two].add(one)
     at = {row["beatId"]: (row["areaRoleId"], row["roleKey"]) for row in settled["beatAnchors"]}
     stops = [at[beat["id"]] for beat in outline["beats"] if not _may_be_left_out(beat)]
-    known = [outline["opposition"]["name"], *(brief["name"] for brief in outline["creatureBriefs"]),
-             *(area["areaName"] for area in settled["areas"]), *(role["name"] for role in roles.values())]
 
     def fork(graph: Mapping[Place, Set[Place]], area: str) -> bool:
         return any(len(others) > 2 for place, others in graph.items() if place[0] == area)
@@ -346,17 +339,17 @@ def askers_on_the_road(binding: Mapping[str, Any], outline: Mapping[str, Any]) -
     moved: Dict[str, str] = {}
     for thread in outline["sideThreads"]:
         host = at[thread["anchorBeatId"]]
-        homes = [place for place, role in roles.items() if place[0] == host[0] and any(
-            re.search(rf"\b{re.escape(name)}\b", f"{role['name']} | {role['storyPurpose']}")
-            for name in _asker_names(thread, known))]
+        home = homes.get(thread["id"])
+        if home not in roles or home[0] != host[0]:
+            continue
         road = _the_road(ways, stops)
-        if any(place in road for place in homes):
+        if home in road:
             continue
         steps = list(zip(road, road[1:]))
         start = road.index(host) if host in road else 0
         # First what is walked from the thread's own step on, then what lies before it, the nearest first.
         for one, two in steps[start:] + steps[:start][::-1]:
-            for home, near, far in ((home, *pair) for home in homes for pair in ((one, two), (two, one))):
+            for near, far in ((one, two), (two, one)):
                 if (near[0] != home[0] or far[0] != home[0] or near not in ways[home]
                         or roles[home]["sceneScale"] == "confined"):
                     continue
