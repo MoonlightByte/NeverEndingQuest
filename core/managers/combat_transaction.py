@@ -2692,4 +2692,7 @@ def apply_combat_rewards(
         }
         completion["pendingRewards"] = None
         _write_object(encounter_path, encounter, "combat reward receipt")
-        return deepcopy(encounter)
+
+    from utils import xp_notice
+    xp_notice.fight(encounter, completion["appliedRewards"])
+    return deepcopy(encounter)
