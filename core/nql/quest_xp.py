@@ -88,12 +88,20 @@ def _settle_locked(root, holding):
                if ident not in book["closed"][module] and _key(module, ident) not in ledger["subjects"]]
         if not share or not due:
             continue
-        titles = _journal_titles(root, module, live) if module == current else {}
+        titles = None if module == current else {}
         for ident, price in _prices(root, module, due):
             try:
                 each = _pay(coordinator, root, module, ident, price, share, live)
                 if each:
                     paid = True
+                    if titles is None:
+                        # Consult the played journal only after the first committed share.
+                        try:
+                            titles = _journal_titles(root, module, live)
+                        except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
+                            raise
+                        except Exception:
+                            titles = {}  # Only the label is optional, never the authored price.
                     reason = titles.get(ident, "a side quest completed")
                     xp_notice.shared(tracker, share, each, reason, quest=(module, ident))
             except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
@@ -182,19 +190,16 @@ def _journal_titles(root, module, live):
     """Project the played plot with the statuses in this payment's snapshot.
     Never refresh the journal or acquire another lock just to name a reward.
     """
-    try:
-        from utils.quest_player_formatter import _begun, _player_entries
+    from utils.quest_player_formatter import _begun, _player_entries
 
-        plot = quest_record.played_plot(root, module)
-        statuses = {row["id"]: row.get("status") for row in live["quests"]}
-        for ident, _, row in quest_record.entries(plot):
-            status = statuses.get(quest_record.quest_id(module, ident))
-            row["status"] = quest_record.ENGINE_STATUS.get(status, quest_record.NOT_STARTED)
-        journal = _player_entries(plot, dict.fromkeys(_begun(plot), ""))
-        return {ident: side["title"] for point in journal.values() for ident, side in point["sideQuests"].items()
-                if isinstance(side["title"], str) and side["title"].strip()}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return {}  # Missing or damaged played data must not block a payment.
+    plot = quest_record.played_plot(root, module)
+    statuses = {row["id"]: row.get("status") for row in live["quests"]}
+    for ident, _, row in quest_record.entries(plot):
+        status = statuses.get(quest_record.quest_id(module, ident))
+        row["status"] = quest_record.ENGINE_STATUS.get(status, quest_record.NOT_STARTED)
+    journal = _player_entries(plot, dict.fromkeys(_begun(plot), ""))
+    return {ident: side["title"] for point in journal.values() for ident, side in point["sideQuests"].items()
+            if isinstance(side["title"], str) and side["title"].strip()}
 
 
 def _prices(root, module, idents):

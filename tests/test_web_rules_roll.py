@@ -5580,6 +5580,33 @@ def test_xp_notice_precedes_the_first_fight_prompt_even_on_quit(quest_game, play
         assert player_lines == first + [("system", "You gain 8 experience: the fight.")]
 
 
+@pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW06")], indirect=True)
+def test_xp_notice_damaged_journal_cannot_block_payment_before_save(quest_game, player_lines):
+    import json
+    import main
+
+    g = quest_game
+    played = _play_quest_plot(g)
+    g.record("complete", "PP001")
+    g.record("start", "PP002")
+    assert not g.quests.settle()
+    g.record("complete", "SQ004")
+    # Only the journal is unreadable. The authored price is intact.
+    played.write_bytes(played.read_bytes().rstrip()[:-1] + b',"extra":' + b"[" * 3000 + b"0" + b"]" * 3000 + b"}")
+    reply = json.dumps({"narration": "", "actions": [{"action": "saveGame", "parameters": {}}]})
+    for attempt in (1, 2):
+        history = [{"role": "user", "content": "Player: Save."}]
+        main.process_ai_response(reply, g.party, {}, history, player_input="Save.")
+        assert player_lines.count(("system", "Game saved.")) == attempt
+        assert g.xp_of() == [50, 50]
+        saves = list(played.parent.glob("saved_games/save_*/characters"))
+        assert saves
+        for folder in saves:
+            for name in ("mara.json", "hilda.json"):
+                assert json.loads((folder / name).read_bytes())["experience_points"] == 50
+        assert player_lines.count(("system", "Each of you gains 50 experience: a side quest completed.")) == 1
+
+
 @SMITHS
 @pytest.mark.parametrize("visible", [False, True])
 def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_game, game, monkeypatch, visible):
