@@ -56,7 +56,7 @@ def _levels(order, paid, first, last):
     return levels
 
 
-def write_area_levels(folder, module):
+def write_area_levels(folder, module, identity_decisions=(), normalization=()):
     """Put the levels into the finished files of ``module`` in ``folder``. {areaId: level}, or {} when all stays as it is."""
     from core.generators.module_generator import _write_typed_loot
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -74,7 +74,7 @@ def write_area_levels(folder, module):
         try:
             from core.generators.module_generator import unlinked_appearances
 
-            repeats = list(unlinked_appearances(folder, module))
+            repeats = list(unlinked_appearances(folder, module, identity_decisions, normalization))
         except Exception:
             repeats = [dict(code="detectorFailed", detector="unlinked_appearances")]
         if notes or repeats:

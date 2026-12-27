@@ -9827,6 +9827,65 @@ def test_the_maker_reports_unjoined_names_without_deciding_identity(tmp_path, mo
     assert json.loads(report.read_bytes()) == prior
 
 
+@pytest.mark.parametrize("case", ["distinct", "unknown", "extra", "stale", "wrong room", "renamed", "ambiguous"])
+def test_only_matching_distinct_namesakes_are_exempt_at_publication(same_ids, forge_writer, case):
+    import json
+    import shutil
+
+    from core.generators import module_builder, npc_coherence
+    from utils.module_refresh_lock import module_refresh_lock
+
+    same_ids.install("First")  # Force both area and room IDs to change at publication.
+    source, name = _levelled_forges(forge_writer.root / "namesakes")
+    areas = {key: _forge_read(source, "areas/%s.json" % key) for key in ("R001", "K001")}
+    for area in areas.values():
+        area["locations"][0]["npcs"] = [dict(name="Ember", disposition="friendly")]
+    packet = npc_coherence.build_coherence_packet(areas)
+    ids = packet["groups"][0]["occurrenceIds"]
+    answer = dict(decisions=[dict(canonicalName="Ember", classification="distinct_people_same_label",
+                                  primaryOccurrenceId=ids[0], continuityReason="Two smiths.",
+                                  repairs=[dict(occurrenceId=key, keepInRoster=True, description="",
+                                                attitude="", dmInstructions="") for key in ids])])
+    assert npc_coherence.validate_coherence_response(answer, packet) == (True, [])
+    builder = module_builder.ModuleBuilder(module_builder.BuilderConfig(module_name=name, output_directory=str(source)))
+    builder.creator_casting = object()
+    builder.emit_module_declaration = lambda: False
+    log = []
+    builder.log = log.append
+    if case != "unknown":
+        builder.npc_identity_decisions = builder._identity_positions(answer, packet, areas)
+    if case == "extra":
+        areas["R001"]["locations"][1]["npcs"] = [dict(name="Ember", disposition="friendly")]
+    if case == "stale":
+        builder.npc_identity_decisions[0]["occurrences"][0]["locationIndex"] = 2
+    if case == "wrong room":
+        builder.npc_identity_decisions[0]["occurrences"][0]["locationId"] = "A02"
+    if case == "renamed":
+        for area in areas.values():
+            area["locations"][0]["npcs"][0]["name"] = "Ash"
+    if case == "ambiguous":
+        areas["R001"]["locations"][0]["npcs"] *= 2
+    for key, area in areas.items():
+        for suffix in (".json", "_BU.json"):
+            (source / "areas" / (key + suffix)).write_text(json.dumps(area))
+    with module_refresh_lock():
+        same_ids.publishing.publish_module_atomic(
+            name, lambda candidate, final: shutil.copytree(source, candidate, dirs_exist_ok=True), modules_dir=same_ids.modules,
+            prepare_registry_fn=module_builder._publication_step(same_ids.stitcher.ModuleStitcher().build_publication_registry_bytes, dict(builder=builder)))
+
+    first, a, extra, _, second, b = same_ids.rooms(name)
+    assert not {first, a, extra, second, b} & {"R001", "A01", "A02", "K001", "B01"}
+    final = same_ids.modules / name
+    assert _forge_read(final, "module_declaration.json")["beings"] == []
+    report = final / "validation_report.json"
+    rows = json.loads(report.read_bytes()).get("npcAdvisories", []) if report.exists() else []
+    expected = {"distinct": [], "unknown": [a, b], "renamed": [a, b], "extra": [extra]}.get(case, [a])
+    assert len(log) == len(rows) == int(bool(expected))
+    if rows:
+        assert rows[0]["code"] == "unlinkedNpcName"
+        assert sorted(rows[0]["unlinked"]) == sorted(expected)
+
+
 def test_the_levels_are_written_when_an_adventure_is_published_and_follow_its_ids(same_ids, forge_writer):
     import json
     import shutil

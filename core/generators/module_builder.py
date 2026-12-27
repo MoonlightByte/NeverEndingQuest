@@ -302,7 +302,7 @@ def _publication_step(prepare_candidate, builder_holder):
             if boss_occurrence is not None:
                 builder._warn_published_boss_floor()
         if builder is not None:
-            builder.report_undeclared_repeats(candidate_path)
+            builder.report_undeclared_repeats(candidate_path, normalization)
 
         from core.validation.module_hazards import read_hazards
 
@@ -315,7 +315,7 @@ def _publication_step(prepare_candidate, builder_holder):
             prepare_candidate.__self__.rename_ids_in_texts(candidate_path, normalization)
         from core.generators.area_levels import write_area_levels
 
-        write_area_levels(candidate_path, final_name)  # everything else is finished, and stays as it is
+        write_area_levels(candidate_path, final_name, getattr(builder, "npc_identity_decisions", ()), normalization)
         return registry_bytes
 
     return step
@@ -796,22 +796,18 @@ class ModuleBuilder:
     # Classifications whose occurrences are one being (owner ruling Q3).
     ONE_BEING = ("same_mobile_person", "deliberate_attitude_change")
 
-    def report_undeclared_repeats(self, module_path) -> None:
-        """#2150 (D-MECH-34), report only: after the module declaration, one
-        build log line per exact NPC name written at two or more places that
-        no declared being joins (each such place is its own person in play).
-        Changes nothing and never raises."""
+    def report_undeclared_repeats(self, module_path, normalization=()) -> None:
+        """#2150: log repeated names whose identity the maker could not establish."""
         try:
-            from utils import roster_conversion
+            from core.generators.module_generator import unlinked_appearances
 
-            path = os.fspath(module_path)
-            module = os.path.basename(path.rstrip(os.sep))
-            game = roster_conversion.Game(path, [module], paths={module: path}, tracker={})
-            for name, held, loose in roster_conversion.undeclared_repeats(game, module):
+            module = Path(module_path).name
+            for row in unlinked_appearances(module_path, module, self.npc_identity_decisions, normalization):
+                name, held, loose = row["name"], row["locations"], row["unlinked"]
                 self.log(f"NPC repeats: '{name}' is written at {len(held)} places ({', '.join(held)}); "
                          f"not joined by a declared being: {', '.join(loose)}")
         except Exception as exc:
-            self.log(f"NPC repeats: report skipped ({exc})")
+            self.log(f"NPC repeats: report skipped ({type(exc).__name__})")
 
     def _published_boss_seed(self, declaration):
         """Prove the selected occurrence survived normalization and declaration."""
@@ -3143,6 +3139,7 @@ Generated on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
                 occurrences.append({
                     "occurrenceId": repair["occurrenceId"],
                     "areaId": occ["area_id"],
+                    "locationId": occ["location_id"],
                     "locationIndex": positions[0],
                     "name": (occ["npc"].get("name") or "").strip(),
                 })
