@@ -4,13 +4,15 @@ import { HydrationCoordinator } from './hydration'
 
 describe('client event arity contract', () => {
   it('is exhaustive and preserves the legacy zero-argument hydration packets', () => {
-    expect(Object.keys(CLIENT_EVENT_ARITY)).toHaveLength(38)
+    expect(Object.keys(CLIENT_EVENT_ARITY)).toHaveLength(39)
+    expect(CLIENT_EVENT_ARITY.confirm_hero_yield).toBe(1)
     expect(CLIENT_EVENT_ARITY.set_build_art).toBe(1)
     expect(CLIENT_EVENT_ARITY.get_claude_key).toBe(0)
     expect(CLIENT_EVENT_ARITY.set_claude_key).toBe(1)
     expect(CLIENT_EVENT_ARITY.get_companion_voices).toBe(0)
     expect(CLIENT_EVENT_ARITY.set_companion_voices).toBe(1)
     expect(CLIENT_EVENT_ARITY.request_location_data).toBe(0)
+    expect(CLIENT_EVENT_ARITY.request_map_data).toBe(0)
     expect(CLIENT_EVENT_ARITY.request_party_data).toBe(0)
     expect(CLIENT_EVENT_ARITY.request_initiative_data).toBe(0)
     expect(CLIENT_EVENT_ARITY.request_plot_data).toBe(0)
