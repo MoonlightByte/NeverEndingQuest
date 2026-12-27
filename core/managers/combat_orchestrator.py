@@ -611,6 +611,24 @@ def _asked_slot_level(encounter, batch, actor_id, request):
     return level if type(level) is int and 1 <= level <= 9 else None
 
 
+def _asked_ready_spell(encounter, characters, batch, actor_id, request):
+    """The spell the planner's own question stands in the way of: the player's
+    cast came back as a question of kind choice, while their sheet has the
+    spell ready with a slot left (its name), else None. Typed fields only: the
+    question may be right for another reason, so it is never taken back."""
+    from core.combat.listed_casts import ready_with_a_slot
+
+    actor = combatant_by_id(encounter, actor_id) if isinstance(actor_id, str) else None
+    intents = batch.get("intents") if isinstance(batch, dict) else None
+    intent = next((item for item in intents or []
+                   if isinstance(item, dict) and item.get("actorId") == actor_id), None)
+    if (actor is None or intent is None or not _is_human_controlled(encounter, actor)
+            or not isinstance(request, dict) or request.get("kind") != "choice"
+            or request != intent.get("requiresPlayerInput")):
+        return None
+    return ready_with_a_slot((characters or {}).get(actor.get("name")), intent)
+
+
 def _asked_save_dc(request):
     """Item 10 (r2): the typed dc of a player save request, or None."""
     if not isinstance(request, dict) or str(request.get("phase") or "").strip().lower() != "save":
@@ -1485,6 +1503,9 @@ _OFFERED_ACTION_NOTE = (
 )
 
 
+_READY_SPELL_LINE = "By your sheet, %s is ready and you have a spell slot left for it."
+
+
 def _composed_player_input(pending, fallback):
     """Render the complete retained action/clarification chain for T096."""
     exchanges = pending.get("playerExchanges") if isinstance(pending, dict) else None
@@ -1526,6 +1547,9 @@ def _composed_player_input(pending, fallback):
             asked_dc = exchange.get("requestedDc")
             if type(asked_dc) is int and asked_dc > 0:
                 request_text = "%s (save DC %d)" % (request_text, asked_dc)
+            if isinstance(exchange.get("readySpell"), str):
+                # A question that denied the slot against the sheet was repeated from this record.
+                request_text = _join_ask(request_text, _READY_SPELL_LINE % exchange["readySpell"])
             lines.append("DM requested: %s" % request_text)
         live_seen = live_seen or bool(player_text or request_text)
     return "\n".join(lines) or str(fallback or "")
@@ -5783,6 +5807,7 @@ def execute_agentic_turn(
                            and request.get("kind") == "choice")
             weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
             offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request, weapon_roll)
+            ready_spell = _asked_ready_spell(encounter, characters, batch, exc.actor_id, request)
             shown = player_message
             if offer:
                 extra = _rider_sentence(offer, _roll_die_terms(typed_roll))
@@ -5798,6 +5823,7 @@ def execute_agentic_turn(
                 requested_check=request if typed_roll else None,
                 requested_slot_level=_asked_slot_level(encounter, batch, exc.actor_id, request),
                 requested_dc=_asked_save_dc(request),
+                ready_spell=ready_spell,
                 rider_offer=offer,
                 weapon_roll=weapon_roll,
                 verified_faces=accepted_faces.get(len(pending.get("playerExchanges") or []) - 1),

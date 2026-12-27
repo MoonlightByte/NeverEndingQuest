@@ -1522,6 +1522,7 @@ def marking(tmp_path, monkeypatch):
 
             def scripted(encounter, characters, pending, player_input, **kwargs):
                 self.corrections.append((kwargs["correction"] or {}).get("error"))
+                self.heard = player_input
                 answer = {"actorId": "p", "mode": "adjudicated", "action": "cast", "ability": "Eldritch Blast",
                           "targetId": "g0", "targets": [], "resources": [], **deepcopy(answers[len(self.corrections) - 1])}
                 return {"stateVersion": encounter["combatState"]["revision"], "intents": [answer] + [
@@ -4721,6 +4722,74 @@ def test_the_heros_spell_ends_alike_under_either_label(marking, answers):
         assert ends[1][2][0] == 0  # the slot is taken
     elif len(answers) == 1 and "requiresPlayerInput" not in answers[0]:
         assert "d20" in ends[1][0]
+
+
+SHEET_SAYS = "By your sheet, %s is ready and you have a spell slot left for it."
+
+
+@pytest.mark.parametrize("plan,slots,named", [
+    ({"ability": "Cure Wounds", "targetId": "p"}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "Cure Wounds", "targetId": "p", "action": "adjudicated"}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "cure  WOUNDS", "targetId": None}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "Guiding Bolt"}, {"level1": (0, 2), "level2": (1, 1)}, "Guiding Bolt"),  # a higher slot fits
+    ({"ability": "Guiding Bolt"}, {"level1": (0, 2)}, None),                    # it is true: no slot is left
+    ({"ability": "Scorching Ray"}, {"level1": (2, 2), "level2": (0, 1)}, None),  # what is left does not fit
+    ({"ability": "Cure Wounds", "slotLevel": 2}, {"level1": (1, 2), "level2": (1, 1)}, "Cure Wounds"),
+    ({"ability": "Cure Wounds", "slotLevel": 3}, {"level1": (1, 2), "level3": (0, 1)}, None),  # the named slot is gone
+    ({"ability": "Cure Wounds", "resources": [{"owner": "Mira", "kind": "spellSlot", "name": "level3", "delta": -1}]},
+     {"level1": (1, 2), "level3": (0, 1)}, None),
+    ({"ability": "Healing Word"}, {"level1": (1, 2)}, "Healing Word"),          # a Bonus Action
+    ({"ability": "Detect Magic"}, {"level1": (1, 2)}, "Detect Magic"),          # an Action or a Ritual
+    ({"ability": "Shield"}, {"level1": (1, 2)}, None),                          # a reaction
+    ({"ability": "Prayer of Healing"}, {"level2": (1, 1)}, None),               # takes ten minutes
+    ({"ability": "Magic Missile"}, {"level1": (1, 2)}, None),                   # not on the sheet
+    ({"ability": "Eldritch Blast"}, {"level1": (1, 2)}, None),                  # needs no slot
+    ({"ability": "Wave the lantern"}, {"level1": (1, 2)}, None),
+    ({"ability": "Cure Wounds", "action": "defend"}, {"level1": (1, 2)}, None),  # no cast
+])
+def test_a_question_instead_of_a_ready_cast_goes_on_with_what_the_sheet_says(marking, plan, slots, named):
+    path = next(path for path, _text in marking.files if path.name == "mira.json")
+    fight = next(path for path, _text in marking.files if path.name == "fight.json")
+    sheet = marking.sheet()
+    sheet["spellcasting"].update(
+        spells={"cantrips": ["Eldritch Blast"], "level1": ["Guiding Bolt", "Cure Wounds", "Healing Word", "Detect Magic", "Shield"],
+                "level2": ["Scorching Ray", "Prayer of Healing"]},
+        spellSlots={level: {"current": left, "max": most} for level, (left, most) in slots.items()})
+    path.write_text(json.dumps(sheet))
+    assert marking.turn("I cast it.", {**plan, **CHOICE}) == "What instead?" and marking.corrections == [None]
+    asked = json.loads(fight.read_text())["combatState"]["pendingTurn"]["playerExchanges"][-1]
+    assert (asked["dmRequest"], asked.get("readySpell")) == ("What instead?", named)
+    line = " " + SHEET_SAYS % named if named else ""
+    # The next request has it behind that question; a later question of another kind has none.
+    assert marking.turn("I cast it again.", {"action": "defend", **CHOICE}) == "What instead?"
+    assert marking.heard == ("Original player action: I cast it.\nDM requested: What instead?%s\n"
+                             "Player follow-up: I cast it again." % line)
+    assert marking.turn("Then I wait.", {"action": "defend"}) == "turn played"
+    assert marking.heard.endswith("again.\nDM requested: What instead?\nPlayer follow-up: Then I wait.")
+    assert marking.heard.count("By your sheet") == bool(named)
+    # The storyteller gets the question as before.
+    assert "readySpell" not in json.dumps(json.loads(fight.read_text())["combatState"].get("pendingDelivery"))
+    assert marking.sheet()["spellcasting"]["spellSlots"] == sheet["spellcasting"]["spellSlots"]
+
+
+def test_only_the_planners_own_question_about_the_players_cast_gets_the_line():
+    from core.managers.combat_orchestrator import _asked_ready_spell
+
+    encounter, sheets = world()
+    asked = CHOICE["requiresPlayerInput"]
+    intent = {"actorId": "p", "action": "cast", "ability": "Magic Missile", "requiresPlayerInput": asked}
+
+    def spell(request=asked, actor="p", batch=None, characters=sheets):
+        return _asked_ready_spell(encounter, characters, {"intents": [intent]} if batch is None else batch, actor, request)
+
+    assert spell() == "Magic Missile"
+    # A question that code wrote, a roll, somebody else's cast, and nothing to read.
+    assert spell({"kind": "choice", "prompt": "Which of the two?"}) is None and spell({"kind": "choice"}) is None
+    roll = {"kind": "roll", "prompt": "Roll.", "die": "1d20"}
+    assert spell(roll, batch={"intents": [dict(intent, requiresPlayerInput=roll)]}) is None
+    assert spell(actor="g", batch={"intents": [dict(intent, actorId="g")]}, characters={"Gorvek": sheets["Mira"]}) is None
+    assert spell(actor=None) is None and spell(batch={"intents": [None]}) is None and spell(None) is None
+    assert spell(characters=None) is None and spell(characters={"Mira": {"spellcasting": None}}) is None
 
 
 def _read_as(sheet, intent, kind="player"):

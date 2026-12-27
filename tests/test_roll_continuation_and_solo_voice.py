@@ -209,7 +209,7 @@ def test_accepted_roll_is_a_natural_player_reply_once(check_world, monkeypatch, 
 # #2399: a new ask carries none of an earlier ask's keys, and a game roll or an answer is stored
 # only for the ask it was read against (step a, then step d).
 _ACTOR = "cmb-player-sable-1"
-_OLD_ASK = {"dmRequest": "Roll 1d8+1d6 for damage.", "requestedDie": "1d8", "requestedPhase": "damage",
+_OLD_ASK = {"dmRequest": "Roll 1d8+1d6 for damage.", "readySpell": "Guiding Bolt", "requestedDie": "1d8", "requestedPhase": "damage",
             "requestedRoll": "1d8+1d6", "requestedSlotLevel": 2, "requestedDc": 13, "riderReasked": True,
             "riderOffer": {"riders": [{"label": "Mark", "die": "1d6", "damageType": "force"}]},
             "attackBinding": {"kind": "rowless"}}

@@ -1370,7 +1370,7 @@ def _recheck_bound_attack(encounter_path, encounter, pending, proof, character_p
 # answer's own keys (playerInput, rolledBy, rolledFaces, ...) stay.
 _ASK_FIELDS = ("dmRequest", "requestedDie", "requestedPhase", "requestedRoll", "requestedSlotLevel",
                "requestedDc", "riderOffer", "riderReasked", "attackBinding", "weaponRoll", "weaponRowRequiredFor",
-               "requestedCheck", "rollLead")
+               "requestedCheck", "rollLead", "readySpell")
 
 
 def check_identity(fields):
@@ -1422,13 +1422,15 @@ def record_pending_player_request(
     weapon_row_required_for=None,
     requested_check=None,
     dice_refused=False,
+    ready_spell=None,
 ):
     """Persist the DM's complete question beside the action it clarifies,
     with the typed die and (#853) the typed phase of a roll request,
     (#877) its full typed dice, (#942) the slot level its dice are
     asked at, (r2 item 10) the DC a save is asked at, and (#1666) the
     rider dice code asks beside it, which stay out of the request's own
-    fields because T096 reads those."""
+    fields because T096 reads those. ``ready_spell`` is the spell the
+    question stands in the way of, when the sheet has it ready with a slot."""
     rendered = _player_text(player_message)
     with _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim,
                                    expected_pending, character_paths):
@@ -1467,6 +1469,8 @@ def record_pending_player_request(
             exchanges[-1]["requestedSlotLevel"] = requested_slot_level
         if type(requested_dc) is int and requested_dc > 0:
             exchanges[-1]["requestedDc"] = requested_dc
+        if isinstance(ready_spell, str) and ready_spell:
+            exchanges[-1]["readySpell"] = ready_spell
         if weapon_roll:
             exchanges[-1]["weaponRoll"] = deepcopy(weapon_roll)
         if weapon_row_required_for:
