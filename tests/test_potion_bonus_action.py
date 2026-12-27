@@ -4756,10 +4756,11 @@ def test_a_question_instead_of_a_ready_cast_goes_on_with_what_the_sheet_says(mar
                 "level2": ["Scorching Ray", "Prayer of Healing"]},
         spellSlots={level: {"current": left, "max": most} for level, (left, most) in slots.items()})
     path.write_text(json.dumps(sheet))
-    assert marking.turn("I cast it.", {**plan, **CHOICE}) == "What instead?" and marking.corrections == [None]
+    line = " " + SHEET_SAYS % named if named else ""
+    # The player reads it behind the question; the record keeps the question alone.
+    assert marking.turn("I cast it.", {**plan, **CHOICE}) == "What instead?" + line and marking.corrections == [None]
     asked = json.loads(fight.read_text())["combatState"]["pendingTurn"]["playerExchanges"][-1]
     assert (asked["dmRequest"], asked.get("readySpell")) == ("What instead?", named)
-    line = " " + SHEET_SAYS % named if named else ""
     # The next request has it behind that question; a later question of another kind has none.
     assert marking.turn("I cast it again.", {"action": "defend", **CHOICE}) == "What instead?"
     assert marking.heard == ("Original player action: I cast it.\nDM requested: What instead?%s\n"

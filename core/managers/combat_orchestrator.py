@@ -5812,6 +5812,8 @@ def execute_agentic_turn(
             if offer:
                 extra = _rider_sentence(offer, _roll_die_terms(typed_roll))
                 shown = extra if offer["riders"][0].get("sneakAttack") else _join_ask(player_message, extra)
+            if ready_spell:
+                shown = _join_ask(shown, _READY_SPELL_LINE % ready_spell)
             record_pending_player_request(
                 encounter_path,
                 pending.get("turnId"),
