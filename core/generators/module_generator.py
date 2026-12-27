@@ -1455,6 +1455,39 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     return True
 
 
+def _distinct_appearances(folder, identity_decisions, normalization):
+    """Bind validated T104 namesakes to individual master slots after ID changes."""
+    final = None
+    for decision in identity_decisions:
+        if decision["classification"] != "distinct_people_same_label":
+            continue
+        if final is None:
+            final = _creator_roster(folder)
+        for row in decision["occurrences"]:
+            area, place = row["areaId"], row["locationId"]
+            for remap in normalization or ():
+                area, place = remap.get(area, area), remap.get(place, place)
+            rooms = final.get(area, ())
+            index = row["locationIndex"]
+            if not 0 <= index < len(rooms) or rooms[index]["locationId"] != place:
+                continue
+            names = [(npc.get("name") or "").strip() for npc in rooms[index].get("npcs") or ()]
+            if names.count(row["name"]) == 1:
+                yield place, row["name"]
+
+
+def unlinked_appearances(folder, module, identity_decisions=(), normalization=()):
+    """Report only the occurrences neither joined nor known to be distinct."""
+    from utils import roster_conversion
+
+    game = roster_conversion.Game(folder, [module], paths={module: folder}, tracker={})
+    distinct = set(_distinct_appearances(folder, identity_decisions, normalization))
+    for name, places, loose in roster_conversion.undeclared_repeats(game, module):
+        unknown = [place for place in loose if (place, name) not in distinct]
+        if unknown:
+            yield dict(code="unlinkedNpcName", name=name, locations=places, unlinked=unknown)
+
+
 def trap_hazards(folder, areas):
     """Report possible gaps after repairs, id changes and declaration fallback.
 
