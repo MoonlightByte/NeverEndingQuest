@@ -3101,6 +3101,34 @@ def test_leads_use_a_locked_road_only_after_walking_it(leads_game):
     assert game.lines() == [MAIN_LEAD + " Head toward Old Gate via Ford."]
 
 
+def test_rewinding_the_journal_does_not_keep_an_ending_or_reveal_the_plot(leads_game, monkeypatch):
+    from utils import quest_player_formatter as journal, quest_record
+
+    leads_game.lines()
+    step = dict(id="P", status="in progress", title="Repair the forges", description="SECRET",
+                sideQuests=[dict(id="S", title="The bell", status="in progress", description="SECRET")])
+    plot = dict(plotPoints=[step, dict(id="Q", title="Arrival", status="completed")])
+    old = dict(quests=dict(P=dict(status="completed", playerDescription="All three forges work.",
+                                  sideQuests=dict(S=dict(status="failed", playerDescription="Lost."))),
+                           Q=dict(status="completed", playerDescription="You arrived.")))
+    monkeypatch.setattr(quest_record, "module_plot", lambda module: plot)
+    monkeypatch.setattr(quest_record, "quest_view", lambda module: {})
+    now = journal._as_of_now("Old_World", old)["quests"]
+    assert now["P"]["status"] == "in progress" and now["P"]["playerDescription"] == ""
+    assert now["P"]["sideQuests"]["S"]["playerDescription"] == ""
+    assert now["Q"]["playerDescription"] == "You arrived."
+
+    # An older file with no words has no ending to suppress. Keep the
+    # author's fallback for both a blank main entry and an empty side entry.
+    old["quests"]["P"]["playerDescription"] = " \t"
+    old["quests"]["P"]["sideQuests"]["S"]["playerDescription"] = ""
+    step["description"] = "Repair the forges."
+    step["sideQuests"][0]["description"] = "Find the bell."
+    now = journal._as_of_now("Old_World", old)["quests"]
+    assert now["P"]["playerDescription"] == "Repair the forges."
+    assert now["P"]["sideQuests"]["S"]["playerDescription"] == "Find the bell."
+
+
 def test_leads_rows_never_reveal_or_guess(leads_game):
     game = leads_game
     game.status.update(S1="started", S2="started", S3="started", S4="failed")
@@ -4425,7 +4453,7 @@ def test_helper_tag_is_dropped_at_the_commit_and_before_travel(helper_game):
     assert handler.prepare_party_npc_update(game.add("marcus"), "op")["npc_status"] == "dropped"  # as before
 
 
-# #2577: the notes sent in the two replays (replay7 K1; replay8 R4b), byte for byte.
+# #2577: replay7 K1 and replay8 R4b with the reviewer's road limited to the storyteller's stops.
 _STORY_K1 = (
     "Engine note for the storyteller. Leads this party may be told, from the game's own records: "
     "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail (this is beyond the hero's strength for now, "
@@ -4440,7 +4468,7 @@ _REVIEW_R4B = (
     "(1) Scout the Bandit Trail beyond the Ambush Site at Bandit Trail. The road from here: Ambush Site, then Bandit Trail. "
     "The storyteller was also told this is beyond the hero's strength for now, so a character may warn that it may be too "
     "hard for them yet. (2) Get the East Tower's bell ringing again at Scout's Watch at the East Tower. The road from here: "
-    "Trader's Rest, then Rangers' Command Post, then Scout's Watch at the East Tower. A character may tell the player any of "
+    "Trader's Rest, then Rangers' Command Post. A character may tell the player any of "
     "them, with the places and roads as listed, without a check and without having been shown learning them. Do not reject a "
     "draft for that. The leads prove nothing else: no check passed, no hidden clue found, no travel made, no task finished, "
     "no fight safe. Judge every other place, road or claim by the usual rules. A draft that leaves the leads out is not "
@@ -4539,8 +4567,7 @@ def test_lead_notes_are_the_replayed_texts_for_the_replayed_states(tmp_path, mon
     moves = list(zip(road, road[1:]))
     told, reviewed = (_told(note) for note in stand("RO01", walked, moves))
     assert told == "%s. (2) %s%s" % (grove, *ask[:2])
-    assert reviewed == ("%s, then Ambush Site, then Bandit Trail, then Bandit Stronghold, then Corrupted Entry Cave, then "
-                        "Blighted Thornbriar Grove, then The Corrupted Nexus. (2) %s%s" % (grove, *ask[:2]))
+    assert reviewed == told
     assert _told(stand("RO03", walked)[0]).endswith("(2) " + ask[0] + ask[2])
     status["SQ002"] = "started"
     for here in ("RO01", "RO03"):
@@ -4747,11 +4774,11 @@ def test_lead_notes_follow_the_journal_rows(waypoint_game, monkeypatch):
     game.status.update(S1="started", S2="started")
     Path("characters").mkdir()
     Path("characters/hilda.json").write_text(json.dumps(dict(level=1)))
-    story, review = notes()  # one main and one side; the reviewer's road has every stop
+    story, review = notes()  # one main and one side, with identical roads
     side = "(2) Mend the ford's old marker at Ford. The road from here: Ford."
     assert story == ("(1) Look into the crypt at Secret Crypt (this is beyond the hero's strength for now, so say it may be "
                      "too hard for them yet" + _GOES + ". The road from here: Ford, then Old Gate. " + side)
-    assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate, then Secret Crypt. "
+    assert review == ("(1) Look into the crypt at Secret Crypt. The road from here: Ford, then Old Gate. "
                       "The storyteller was also told this is beyond the hero's strength for now, so a character may warn "
                       "that it may be too hard for them yet. " + side)
     game.live["map"]["closed"] = [dict(any="record")]

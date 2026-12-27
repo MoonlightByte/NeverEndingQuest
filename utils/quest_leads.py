@@ -782,19 +782,17 @@ def _secret_door(node):
 
 
 def _told(way, atlas, level, warning) -> Optional[Tuple[str, str]]:
-    """One lead as the storyteller and as the reviewer read it. The reviewer's road
-    has every stop, so it ends at the place; the storyteller's has the first two."""
+    """Give the reviewer the same first two stops as the storyteller."""
     place, stops, here = atlas.waypoint(way)
     if not place:
         return None
     hard = _too_hard(way, level)
     at = (_HEARD if "heard" in way else "%s at %s") % (way["label"], place)
     if here:
-        roads = [" The party is there now."] * 2
+        road = " The party is there now."
     else:
-        known = stops and None not in stops
-        roads = [" The road from here: %s." % ", then ".join(part) if known else "" for part in (stops[:2], stops)]
-    return "%s%s.%s" % (at, warning if hard else "", roads[0]), "%s.%s%s" % (at, roads[1], _HARD_TOLD if hard else "")
+        road = " The road from here: %s." % ", then ".join(stops[:2]) if stops and None not in stops else ""
+    return "%s%s.%s" % (at, warning if hard else "", road), "%s.%s%s" % (at, road, _HARD_TOLD if hard else "")
 
 
 def _too_hard(way, level):
