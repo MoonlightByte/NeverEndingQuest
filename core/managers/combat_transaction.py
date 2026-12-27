@@ -1319,9 +1319,13 @@ def _check_pending_attack_snapshot(pending, expected):
 
 def keep_retry_faces(encounter_path, expected, faces, invocation_claim, character_paths):
     """Save only a checked answer, never effects or spending from the refused plan."""
+    from core.managers.combat_orchestrator import _checked_retry_faces
+
     answer = expected["playerExchanges"][-1]
+    exchanges = live_exchanges(expected)
     if (expected.get("stage") != "intent_pending" or answer.get("dmRequest") or answer.get("withdrawn")
-            or answer.get("rolledBy") or answer.get("verifiedWeaponFaces") or answer.get("retryFaces")):
+            or answer.get("rolledBy") or answer.get("verifiedWeaponFaces") or len(exchanges) < 2
+            or _checked_retry_faces(exchanges[-2], answer)):
         return
     with _player_attack_write_lock(encounter_path, None, invocation_claim, expected, character_paths):
         encounter = _load_object(encounter_path, "encounter")

@@ -691,6 +691,22 @@ def _ask_again_for_each_die(pending, text):
                                player_message=_each_die_ask(asked, terms))
 
 
+def _checked_retry_faces(request, answer):
+    """A stopped answer can retain only the exact dice its live ask requested."""
+    faces = answer.get("retryFaces")
+    if (not isinstance(faces, list) or not faces or not request.get("dmRequest")
+            or answer.get("dmRequest") or answer.get("rolledBy") or answer.get("verifiedWeaponFaces")):
+        return None
+    terms = _roll_die_terms(request.get("requestedRoll"))
+    if terms and len(faces) == len(terms) and all(
+        isinstance(group, list) and len(group) == count and count > 0
+        and all(type(face) is int and 1 <= face <= sides for face in group)
+        for group, (count, sides) in zip(faces, terms)
+    ):
+        return faces
+    return None
+
+
 def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_intents=None, reply=None,
                                 correction=None):
     """3b (D-KW-8): the faces of the roll the player just answered are a typed
@@ -711,6 +727,7 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
     last = exchanges[-1] if exchanges and isinstance(exchanges[-1], dict) else {}
     terms = (_roll_die_terms(previous.get("requestedRoll"))
              if previous.get("dmRequest") and not last.get("dmRequest") else None)
+    retry_faces = _checked_retry_faces(previous, last)
     phase = previous.get("requestedPhase")
     phase = phase.strip().lower() if isinstance(phase, str) else None
     for intent in (batch.get("intents") if isinstance(batch, dict) else None) or []:
@@ -722,9 +739,8 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
             continue
         if last.get("verifiedWeaponFaces") and previous.get("weaponRoll"):
             intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["verifiedWeaponFaces"])}
-        elif last.get("retryFaces"):
-            # Recheck the saved faces against this ask, even if the plan dropped or changed them.
-            intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["retryFaces"])}
+        elif retry_faces:
+            intent["playerRoll"] = {"phase": phase, "faces": deepcopy(retry_faces)}
         elif last.get("rolledBy") == "game" and isinstance(last.get("rolledFaces"), list):
             intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["rolledFaces"])}
         roll = intent.get("playerRoll")
@@ -876,7 +892,7 @@ def _answered_rolls(pending, kept=None):
             continue
         if request.get("withdrawn") is True or answer.get("withdrawn") is True or not request.get("dmRequest"):
             continue
-        if answer.get("retryFaces") and not answer.get("dmRequest") and index < len(exchanges) - 1:
+        if index < len(exchanges) - 1 and _checked_retry_faces(request, answer):
             # A different action followed the stop. Even a bare numeric answer is no longer owed.
             continue
         terms = _roll_die_terms(request.get("requestedRoll"))
@@ -5099,8 +5115,8 @@ def execute_agentic_turn(
             and _saved_attack_binding(exchanges[-2]).get("kind") == "weapon"
         )
         from core.combat.down_scene import is_go_on
-        retrying_faces = (exchanges and exchanges[-1].get("retryFaces")
-                          and not exchanges[-1].get("dmRequest") and is_go_on(player_input))
+        retrying_faces = (len(exchanges) >= 2 and is_go_on(player_input)
+                          and _checked_retry_faces(exchanges[-2], exchanges[-1]))
         if (not weapon_answered and not retrying_bound_answer and not retrying_faces
                 and not _all_non_player(encounter, pending.get("actorIds", []))):
             if exchanges and "attackBinding" in exchanges[-1]:

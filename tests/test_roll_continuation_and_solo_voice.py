@@ -8563,6 +8563,59 @@ def test_stopped_healing_keeps_only_the_same_answers_dice(tmp_path, answer, retr
     assert len(calls) == 8
 
 
+@pytest.mark.parametrize("damaged", [
+    {}, {"retryFaces": None}, {"retryFaces": "wrong"}, {"retryFaces": True},
+    {"retryFaces": []}, {"retryFaces": [2, 3]}, {"retryFaces": [[2], [3]]},
+    {"retryFaces": [[2]]}, {"retryFaces": [[2, 3, 4]]}, {"retryFaces": [[0, 3]]},
+    {"retryFaces": [[2, 9]]}, {"retryFaces": [[True, 3]]}, {"retryFaces": [[2.0, 3]]},
+])
+def test_missing_or_damaged_retry_faces_allow_the_planners_checked_answer(tmp_path, damaged):
+    import json
+    from core.managers.combat_orchestrator import CombatTurnPaused
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    calls = []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        cast = dict(actorId="a", mode="adjudicated", action="cast", ability="Cure Wounds", targetId="a",
+                    resources=[dict(owner="Oda Ironhand", kind="spellSlot", name="level1", delta=-1)])
+        if len(calls) == 1:
+            cast.update(targets=[], requiresPlayerInput=dict(kind="roll", phase="healing", die="2d8",
+                        spellName="Cure Wounds", slotLevel=1, prompt="Roll the healing dice."))
+        else:
+            cast.update(playerRoll=dict(phase="healing", faces=[[2, 3]]),
+                        targets=[dict(combatantId="missing" if len(calls) <= 3 else "a", hpDelta=6)])
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            cast, *(dict(actorId=other, mode="known", action="defend") for other in "cb")]}
+
+    play, fight, hero, sheet = _smithy_turn(tmp_path, scripted)
+    with pytest.raises(CombatTurnPaused):
+        play("I heal myself.")
+    line = "I rolled 2 and 3."
+    with pytest.raises(LiveProviderCompletedError):
+        play(line)
+    saved = json.loads(fight.read_text())
+    answer = saved["combatState"]["pendingTurn"]["playerExchanges"][-1]
+    assert answer.pop("retryFaces") == [[2, 3]]
+    answer.update(damaged)
+    fight.write_text(json.dumps(saved))
+    assert play(line)["events"][0]["intent"]["playerRoll"]["faces"] == [[2, 3]]
+    assert len(calls) == 4 and json.loads(hero.read_text())["hitPoints"] == sheet["hitPoints"] + 6
+
+
+def test_a_new_stop_can_replace_only_damaged_retry_faces(tmp_path):
+    import json
+    from core.managers import combat_transaction as ct
+
+    ask = dict(playerInput="Heal.", dmRequest="Roll.", requestedRoll="1d8+1d4", requestedPhase="healing")
+    fight = _pending_file(tmp_path, [ask, {"playerInput": "5 2", "retryFaces": [[5], [5]]}])
+    for faces in ([[5], [2]], [[3], [4]]):
+        pending = json.loads(fight.read_text())["combatState"]["pendingTurn"]
+        ct.keep_retry_faces(str(fight), pending, faces, None, {})
+        assert _exchanges(fight)[-1]["retryFaces"] == [[5], [2]]
+
+
 @pytest.mark.parametrize("fault", ["targets", "resources", "named"])
 def test_other_actors_refusals_do_not_spend_the_players_six(tmp_path, fault):
     calls = []
