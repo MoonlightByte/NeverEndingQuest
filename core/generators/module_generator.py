@@ -1473,6 +1473,26 @@ def _creator_roster(path):
     return roster
 
 
+def unreachable_appearances(path, declaration, rooms, reached):
+    """A suppressed local copy can still arrive under the home id that quest_parts.met credits.
+    moveOccupant accepts any declared destination, not just the next stop of an escort."""
+    from types import SimpleNamespace
+    from utils import roster_conversion as roster
+
+    if not declaration.get("beings"):
+        return set()
+    module = Path(path).name
+    game = SimpleNamespace(modules=[module], paths={module: path}, declarations={module: declaration},
+                           masters={module: {place: (None, room) for place, room in rooms.items()}})
+    _, elsewhere, _ = roster.declared_beings(game, module, [])
+    homes = roster.declared_homes(declaration["beings"], module)
+    available = {seed.id for seed in roster.seeds(game, []) if seed.kind == "person" and seed.loc in reached}
+    return {(place, slot) for place, room in rooms.items()
+            for field, index, slot in roster.occupant_slots(room)
+            if field == "npcs" and (place, room[field][index]["name"].strip()) in elsewhere
+            and homes.get((place, slot)) not in available}
+
+
 def _creator_levels(path):
     """{place: the recommended level of its area}, for a path that _creator_roster has read."""
     areas = [json.loads(file.read_bytes()) for file in sorted((Path(path) / "areas").glob("*_BU.json"))]

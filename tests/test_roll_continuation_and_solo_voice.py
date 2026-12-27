@@ -9963,6 +9963,165 @@ def test_a_search_says_where_the_party_can_hear_of_its_goal(forge_writer, search
     assert "tells" not in first and "tells" not in first["sideQuests"][0]
 
 
+@pytest.mark.parametrize("omitted", [True, False])
+def test_a_repaired_check_collision_is_only_reported(forge_writer, omitted):
+    it, first, repair = forge_writer, _forge_answer(), _forge_answer()
+    # A later answer supplies the same check as a quest that was already present.
+    for answer in (first, repair):
+        answer["PP002"]["deeds"].insert(0, _forge_deed(
+            "bell", "Strike the bell", "B01", newCheck=dict(stat="check:strength", dc=14, does="Strike it.")))
+    if omitted:
+        first.pop("PP001")
+    else:
+        first["PP001"]["deeds"] = []
+    assert it.plan(first, repair)
+    assert len(it.sent) == 2
+    folder, written = it.publish()
+    assert len(written) == 3
+    first, last = _forge_read(folder, "module_plot_BU.json")["plotPoints"]
+
+    def dc(point, index):
+        return point["parts"][index]["done"]["checks"][0]["dc"]
+
+    assert dc(first, 2) == 14 and dc(last, 0) != 14
+    codes = {row["code"] for row in _forge_read(folder, "validation_report.json")["questAdvisories"]}
+    assert "proposedCheckCollision" in codes and "collidingCheck" not in codes
+
+
+def test_a_shared_visit_is_reported_without_changing_either_step(forge_writer):
+    it, answer = forge_writer, _forge_answer()
+    for key in ("PP001", "PP002"):
+        answer[key]["deeds"].insert(0, _forge_deed("reach", "Reach the old hearth", "B01", beingThere=True))
+    assert it.plan(answer) and len(it.sent) == 1
+    folder, _ = it.publish()
+    assert all(q["parts"][0]["done"]["visited"] == ["B01"]
+               for q in _forge_read(folder, "module_plot_BU.json")["plotPoints"])
+    assert dict(code="sharedVisit", questId="PP002", earlier="PP001", locationId="B01") in (
+        _forge_read(folder, "validation_report.json")["questAdvisories"])
+
+
+def test_the_report_records_what_the_ordinary_repair_removed(forge_writer):
+    it, first, second = forge_writer, _forge_answer(), _forge_answer()
+    first["PP001"].update(search=True, tells=[])
+    second["PP001"]["deeds"].pop()
+    assert it.plan(first, second) and len(it.sent) == 2
+    folder, _ = it.publish()
+    assert len(_forge_read(folder, "module_plot.json")["plotPoints"][0]["parts"]) == 2
+    codes = {row["code"] for row in _forge_read(folder, "validation_report.json")["questAdvisories"]}
+    assert {"lostDeed", "changedCheck", "blockedSearchClue"} <= codes
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_only_an_unreachable_home_gets_an_absent_target_advisory(forge_writer, reachable):
+    import json
+    import types
+    from utils import quest_parts, quest_record, roster_conversion
+
+    it, first = forge_writer, _forge_answer()
+    declared = it.builder.declared_facts(it.folder)
+    declared["beings"] = [dict(name="Wena Holt", appearances=["A01", "A02"], home="A01", names=dict(A02="Tolm Ash"))]
+    it.builder.declared_facts = lambda folder: declared
+    if not reachable:
+        for name in ("areas/R001.json", "areas/R001_BU.json"):
+            town = _forge_read(it.folder, name)
+            town["locations"].append(dict(town["locations"][0], locationId="A04", connectivity=[]))
+            (it.folder / name).write_text(json.dumps(town))
+        declared["beings"][0].update(appearances=["A04", "A02"], home="A04")
+    first["PP001"]["deeds"][0].update(checks=[], gone=["A02/tolm_ash"])
+    assert it.plan(first, first) and len(it.sent) == 1
+    folder, written = it.publish()
+    plot = _forge_read(folder, "module_plot_BU.json")
+    assert written == ["PP001", "SQ001", "PP002"]
+    assert len(plot["plotPoints"][0]["parts"]) == 3
+    if not reachable:
+        assert _forge_read(folder, "validation_report.json")["questAdvisories"] == [
+            dict(questId="PP001", code="absentTarget", locationId="A02", occupant="tolm_ash")]
+        return
+    assert not (folder / "validation_report.json").exists()
+    module = folder.name
+    seen = types.SimpleNamespace(people=roster_conversion.declared_homes(declared["beings"], module),
+                                 places={}, module=module, root=None)
+    seen.places["loc:%s/A02" % module] = dict(resolved=[dict(id="occ:%s/A01/wena_holt" % module,
+                                                           tally=[dict(outcome="departed", count=1)])])
+    assert quest_parts.met(plot["plotPoints"][0]["parts"][0], seen, quest_record._completion_met) == -1
+
+
+@pytest.mark.parametrize("broken_report", [False, True])
+def test_a_hidden_clue_costs_neither_a_call_nor_a_deed(forge_writer, broken_report):
+    it, answer = forge_writer, _forge_answer()
+    # One of the two supposed clues is behind a hidden way.
+    declared = it.builder.declared_facts(it.folder)
+    declared["hiddenWays"] = [{"from": "A01", "to": "A02"}]
+    it.builder.declared_facts = lambda folder: declared
+    answer["PP002"].update(search=True, tells=[dict(locationId=place, line="Try the old smithy.")
+                                               for place in ("A01", "A02")])
+    assert it.plan(answer, answer, answer)
+    assert len(it.sent) == 1
+    if broken_report:
+        (it.folder / "validation_report.json").write_text("{")
+    folder, written = it.publish()
+    assert written == ["PP001", "SQ001", "PP002"]
+    last = _forge_read(folder, "module_plot.json")["plotPoints"][-1]
+    assert last["parts"][0]["done"]["resolved"][0]["occupant"] == "slag_hound"
+    if broken_report:
+        assert (folder / "validation_report.json").read_text() == "{"
+        return
+    assert _forge_read(folder, "validation_report.json")["questAdvisories"] == [
+        {"questId": "PP002", "code": "blockedSearchClue"}]
+
+
+def test_the_author_checks_every_approach_and_every_local_pointer(tmp_path):
+    from core.generators.quest_writer import progression_faults
+
+    adv = _forge_adventure(tmp_path)
+    first, last = adv.steps
+    adv.declaration.update(arrivals=["PP001", "PP002"], hiddenWays=[{"from": "A03", "to": "B01"}])
+    first.update(completion=dict(version=1, visited=["A03"]))
+    last.update(completion=dict(version=1, visited=["B01"]))
+    local = dict(destinationLocationId="A03", label="Examine the hearth", after=dict(visited=["A03"]), until=dict(visited=["B01"]))
+    lead = dict(destinationLocationId="A03", label="Seek the smith", until=dict(visited=["A03"]))
+    goal = dict(destinationLocationId="B01", label="Clear the slag", after=dict(visited=["B01"]))
+    last.update(publicLead=dict(version=1, waypoints=[local, lead, goal]))
+
+    def issues():
+        return list(progression_faults("Forges", adv.plot, adv.rooms, adv.declaration))
+
+    assert issues() == []
+    first["completion"]["visited"].append("B01")
+    assert issues() == [("PP002", "sharedArrival", "PP001", "B01")]
+    first["completion"]["visited"].pop()
+    adv.rooms["A02"]["areaConnectivityId"].append("B01")
+    assert issues() == [("PP002", "bypassedArrival", "PP001", "B01")]
+    adv.rooms["A02"]["areaConnectivityId"].clear()
+    last["publicLead"]["waypoints"].remove(local)
+    assert issues() == [("PP002", "leadGap", "A03")]
+    goal.update(publicRoad=["A03", "B01"])
+    assert ("PP002", "hiddenPublicRoad", "A03", "B01") in issues()
+
+
+def test_an_existing_collision_and_hidden_road_are_only_reported(forge_writer):
+    import json
+
+    it = forge_writer
+    plot = _forge_read(it.folder, "module_plot_BU.json")
+    for point in plot["plotPoints"]:
+        point["parts"] = [dict(id="d1", label="Clear the flue", locationId="A02",
+                               done={"checks": [dict(locationId="A02", stat="skill:athletics", dc=12)]})]
+    plot["plotPoints"][1]["publicLead"] = dict(version=1, waypoints=[
+        dict(destinationLocationId="B01", label="Clear the slag", publicRoad=["A03", "B01"], after=dict(visited=["B01"]))])
+    text = json.dumps(plot)
+    for name in ("module_plot.json", "module_plot_BU.json"):
+        (it.folder / name).write_text(text)
+    declaration = it.builder.declared_facts(it.folder)
+    declaration["hiddenWays"] = [{"from": "A03", "to": "B01"}]
+    it.builder.declared_facts = lambda folder: declaration
+    folder, result = it.publish()
+    assert not result and not it.sent
+    assert all((folder / name).read_text() == text for name in ("module_plot.json", "module_plot_BU.json"))
+    codes = {row["code"] for row in _forge_read(folder, "validation_report.json")["questAdvisories"]}
+    assert {"collidingCheck", "leadGap", "hiddenPublicRoad"} <= codes
+
+
 def test_a_copy_that_cannot_be_deleted_costs_no_deed(forge_writer, monkeypatch):
     """Windows, while a scanner has one of its files open."""
     import os

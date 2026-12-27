@@ -1026,11 +1026,18 @@ class ModuleValidator:
             declared = json.loads((self.module_path / "module_declaration.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             declared = {}
-        if not isinstance(declared, dict) or declared.get("arrivals") or declared.get("bossEncounters"):
+        if not isinstance(declared, dict):
             return []
+        from core.generators.quest_writer import progression_faults
+
+        try:
+            notes = [" ".join(issue) for issue in progression_faults(self.module_path.name, plot, locations, declared)]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            notes = []  # The schema checks report malformed records.
+        if declared.get("arrivals") or declared.get("bossEncounters"):
+            return notes
         beasts = {(place, name) for place, room in locations.items()
                   for field, _, name in occupant_slots(room) if field == "monsters"}
-        notes = []
         for point in plot.get("plotPoints") or [] if isinstance(plot, dict) else []:
             block = point.get("completion") if isinstance(point, dict) else None
             rows = block.get("resolved") if isinstance(block, dict) else None
