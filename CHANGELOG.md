@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When a companion or a foe makes an attack, the game now rolls for them wherever it knows the numbers for it, also where the storyteller's helper had asked you for those dice. Until now that plan was sent back, and the next one could land the attack without a roll (#2577).
+
 ## [1.2.62] - 2026-12-26
 
 ### Fixed

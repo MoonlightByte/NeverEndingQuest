@@ -4383,6 +4383,47 @@ def _listed(cantrips=("Fire Bolt",), level1=("Guiding Bolt", "Ray of Sickness", 
     return change
 
 
+ASKED = {"kind": "roll", "phase": "attack", "die": "1d20", "prompt": "Roll 1d20 for Orrin."}
+
+
+@pytest.mark.parametrize("kind", ["npc", "enemy"])
+@pytest.mark.parametrize("plan", [
+    {"action": "attack", "ability": "Brine Hook"},
+    {"action": "attack", "ability": "Brine Hook", "mode": "known",
+     "abilityRow": {"combatantId": "o", "family": "attacksAndSpellcasting", "index": 0}},
+])
+def test_a_question_for_the_dice_of_anothers_weapon_falls_away(tmp_path, monkeypatch, kind, plan):
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [dict(plan, requiresPlayerInput=ASKED)], kind=kind)
+    assert told == [None]
+    assert (event["outcome"]["hit"], event["outcome"]["damage"]) == (True, 5)
+
+
+@pytest.mark.parametrize("asked", [{"phase": "spell_attack"}, {"phase": "Damage", "die": "4d6"}, {"phase": None},
+                                   {"phase": "spell_attack", "spellName": "Guiding Bolt"}])
+def test_a_question_for_a_spells_dice_falls_away_whatever_its_phase_is_called(tmp_path, monkeypatch, asked):
+    plan = {"action": "cast", "ability": "Guiding Bolt", "requiresPlayerInput": {**ASKED, **asked}}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan], change=_listed())
+    assert told == [None] and event["outcome"]["hit"] is True
+
+
+@pytest.mark.parametrize("plan", [
+    {"action": "cast", "ability": "Cure Wounds", "targetId": "p"},               # a heal: no attack to roll
+    {"action": "cast", "ability": "Guiding Bolt", "targets": [{"combatantId": "g0", "hpDelta": -14}]},
+    {"action": "cast", "ability": "Guiding Bolt", "requiresPlayerInput": {"kind": "choice", "prompt": "Whom?"}},
+    {"action": "cast", "ability": "Guiding Bolt", "targetId": None},
+    {"action": "attack", "ability": "Brine Hook", "effects": [GLOW]},
+    *({"action": action, "ability": ability, "requiresPlayerInput": {**ASKED, **asked}}   # the hero's own roll
+      for action, ability in (("attack", "Brine Hook"), ("cast", "Guiding Bolt"))
+      for asked in ({"phase": "save", "saverId": "p", "dc": 12}, {"phase": "check"})),
+])
+def test_any_other_question_for_a_companion_is_sent_back(tmp_path, monkeypatch, plan):
+    plan = {"requiresPlayerInput": ASKED, **plan}
+    told, event, _facts = _own_row_turn(tmp_path, monkeypatch, [plan, {"action": "defend"}],
+                                        change=_listed(level1=("Guiding Bolt", "Cure Wounds")))
+    assert len(told) == 2 and "Orrin Vashti is not the player" in told[1]
+    assert (event["intent"]["action"], event["resources"]) == ("defend", [])
+
+
 def _paid(level, owner="Orrin Vashti"):
     return [{"owner": owner, "kind": "spellSlot", "name": "level%d" % level, "delta": -1}]
 
@@ -4396,6 +4437,9 @@ def _paid(level, owner="Orrin Vashti"):
     {"effects": [GLOW]},
     {"effects": [dict(GLOW, applyOn="hit")]},
     {"effects": [dict(GLOW, applyOn="always")]},
+    {"requiresPlayerInput": ASKED},  # the dice of a companion are the game's: the question falls away
+    {"requiresPlayerInput": dict(ASKED, phase="damage", die="4d6"), "effects": [GLOW]},
+    {"mode": "known", "requiresPlayerInput": ASKED},
 ])
 def test_a_companions_listed_attack_spell_is_scored_at_the_first_plan(tmp_path, monkeypatch, plan, face, hit):
     plan = {"action": "cast", "ability": "Guiding Bolt", "description": "It never strikes.", **plan}

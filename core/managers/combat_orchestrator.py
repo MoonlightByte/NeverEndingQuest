@@ -1992,8 +1992,35 @@ def _score_own_rows(batch, encounter, characters):
     from core.combat.listed_casts import score_own_row, score_own_spell
 
     for intent in (batch or {}).get("intents", []) or []:
-        if isinstance(intent, dict) and not score_own_row(encounter, characters, intent):
+        if not isinstance(intent, dict):
+            continue
+        _drop_asked_attack_roll(encounter, intent)
+        if not score_own_row(encounter, characters, intent):
             score_own_spell(encounter, characters, intent)
+
+
+def _drop_asked_attack_roll(encounter, intent):
+    """A plan that asks the player for the dice of a companion's or a foe's
+    attack and states no outcome is read as if it had not asked: those dice
+    are the game's. A request on anything else stays and is sent back."""
+    from core.ai.srd_roll_contracts import is_spell_attack
+
+    request = intent.get("requiresPlayerInput")
+    actor = combatant_by_id(encounter, intent.get("actorId"))
+    if (not isinstance(actor, dict) or _is_human_controlled(encounter, actor)
+            or not isinstance(request, dict) or request.get("kind") != "roll"
+            or not intent.get("targetId") or intent.get("save")):
+        return
+    spell = request.get("spellName") or (intent.get("ability") if intent.get("action") == "cast" else None)
+    if request.get("phase") and _roll_request_purpose(dict(request, spellName=spell)) not in ("attack", "damage"):
+        return
+    if intent.get("action") == "attack":
+        unstated = not intent.get("targets") and not intent.get("effects")
+    else:
+        unstated = (intent.get("action") == "cast" and is_spell_attack(intent, on_cast=True)
+                    and not any(isinstance(row, dict) and "hpDelta" in row for row in intent.get("targets") or []))
+    if unstated:
+        del intent["requiresPlayerInput"]
 
 
 def _settle_casts(batch, encounter, characters, pending):
