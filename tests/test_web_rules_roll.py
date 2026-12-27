@@ -5581,9 +5581,11 @@ def test_xp_notice_precedes_the_first_fight_prompt_even_on_quit(quest_game, play
 
 
 @pytest.mark.parametrize("group_game", [("The_Thornwood_Watch", "TW06")], indirect=True)
-def test_xp_notice_damaged_journal_cannot_block_payment_before_save(quest_game, player_lines):
+@pytest.mark.parametrize("damage", ["deep", "oversized"])
+def test_xp_notice_damaged_journal_cannot_block_payment_before_save(quest_game, player_lines, damage):
     import json
     import main
+    from utils import quest_record
 
     g = quest_game
     played = _play_quest_plot(g)
@@ -5591,8 +5593,14 @@ def test_xp_notice_damaged_journal_cannot_block_payment_before_save(quest_game, 
     g.record("start", "PP002")
     assert not g.quests.settle()
     g.record("complete", "SQ004")
-    # Only the journal is unreadable. The authored price is intact.
-    played.write_bytes(played.read_bytes().rstrip()[:-1] + b',"extra":' + b"[" * 3000 + b"0" + b"]" * 3000 + b"}")
+    # Only the played journal is damaged. The authored price is intact.
+    if damage == "deep":
+        played.write_bytes(played.read_bytes().rstrip()[:-1] + b',"extra":' + b"[" * 3000 + b"0" + b"]" * 3000 + b"}")
+    else:
+        plot = json.loads(played.read_bytes())
+        side = next(row for key, _, row in quest_record.entries(plot) if key == "SQ004")
+        side["title"] = "Z" * 1048576
+        played.write_text(json.dumps(plot))
     reply = json.dumps({"narration": "", "actions": [{"action": "saveGame", "parameters": {}}]})
     for attempt in (1, 2):
         history = [{"role": "user", "content": "Player: Save."}]
@@ -5608,8 +5616,11 @@ def test_xp_notice_damaged_journal_cannot_block_payment_before_save(quest_game, 
 
 
 @SMITHS
-@pytest.mark.parametrize("visible", [False, True])
-def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_game, game, monkeypatch, visible):
+@pytest.mark.parametrize("visible,title", [
+    (False, "Save the Smiths"), (True, "Save the Smiths"),
+    (True, "\u00e9" * 256), (True, "\u00e9" * 256 + "x"),
+], ids=["hidden", "renamed", "512-bytes", "513-bytes"])
+def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_game, game, monkeypatch, visible, title):
     import json
     from utils import quest_record
     from web import shared_state
@@ -5618,7 +5629,7 @@ def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_ga
     played = _play_quest_plot(g)
     plot = json.loads(played.read_bytes())
     side = next(row for key, _, row in quest_record.entries(plot) if key == "SQ004")
-    side.update(title="Save the Smiths", xpTier="none")  # the authored price still applies
+    side.update(title=title, xpTier="none")  # the authored price still applies
     played.write_text(json.dumps(plot))
     if visible:
         g.record("complete", "PP001")
@@ -5637,8 +5648,8 @@ def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_ga
         plot = received(client, "plot_data_response")["data"]
         titles = [sq["title"] for point in plot["plotPoints"] if point["status"] != "not started"
                   for sq in point["sideQuests"] if sq["id"] == "SQ004" and sq["status"] != "not started"]
-        assert titles == (["Save the Smiths"] if visible else [])
-        reason = titles[0] if titles else "a side quest completed"
+        assert titles == ([title] if visible else [])
+        reason = title if visible and len(title.encode("utf-8")) <= 512 else "a side quest completed"
         assert lines == [f"Each of you gains 50 experience: {reason}."]
     finally:
         client.disconnect()

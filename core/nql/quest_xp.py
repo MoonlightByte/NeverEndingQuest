@@ -199,7 +199,8 @@ def _journal_titles(root, module, live):
         row["status"] = quest_record.ENGINE_STATUS.get(status, quest_record.NOT_STARTED)
     journal = _player_entries(plot, dict.fromkeys(_begun(plot), ""))
     return {ident: side["title"] for point in journal.values() for ident, side in point["sideQuests"].items()
-            if isinstance(side["title"], str) and side["title"].strip()}
+            if isinstance(side["title"], str) and len(side["title"]) <= quest_record.MAX_TEXT
+            and len(side["title"].encode("utf-8")) <= quest_record.MAX_TEXT and side["title"].strip()}
 
 
 def _prices(root, module, idents):
