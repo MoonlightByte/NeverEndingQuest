@@ -1995,8 +1995,40 @@ def _score_own_rows(batch, encounter, characters):
         if not isinstance(intent, dict):
             continue
         _drop_asked_attack_roll(encounter, intent)
-        if not score_own_row(encounter, characters, intent):
+        ruled = _without_stated_attack(intent)
+        if ruled is not None and (score_own_row(encounter, characters, ruled)
+                                  or score_own_spell(encounter, characters, ruled)):
+            intent.clear()
+            intent.update(ruled)
+        elif not score_own_row(encounter, characters, intent):
             score_own_spell(encounter, characters, intent)
+
+
+def _without_stated_attack(intent):
+    """A copy of an attack spell at one target without the hit points and the
+    save the plan states, or None when it states neither. The copy counts only
+    where the game scores the attack itself, a companion's or a foe's with an
+    attack record; otherwise the plan stands as it is."""
+    from core.ai.srd_roll_contracts import is_spell_attack
+
+    targets = intent.get("targets") or []
+    if (intent.get("mode") != "adjudicated"
+            or not (intent.get("action") == "cast"
+                    or (intent.get("action") == "attack" and intent.get("abilityRow") is None))
+            or not is_spell_attack(intent, on_cast=True)
+            or not isinstance(targets, list) or len(targets) > 1
+            or any(not isinstance(row, dict) for row in targets)):
+        return None
+    stated = any("hpDelta" in row for row in targets)
+    if not stated and not intent.get("save"):
+        return None
+    named = targets[0].get("combatantId") if targets else None
+    if named is not None and intent.get("targetId") not in (None, named):
+        return None
+    ruled = deepcopy(intent)
+    ruled.pop("save", None)
+    ruled.update(targetId=intent.get("targetId") or named, targets=[])
+    return ruled
 
 
 def _drop_asked_attack_roll(encounter, intent):
