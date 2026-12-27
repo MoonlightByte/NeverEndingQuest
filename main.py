@@ -6586,8 +6586,9 @@ def validate_ai_response(
             ),
         }]
     review_feedback_context = validation_messages_to_send[-1]["content"] if review_feedback else None
-    from core.managers.check_damage import with_live_receipt
-    validation_messages_to_send = with_live_receipt(validation_messages_to_send, "T065", carrier=check_context)
+    from core.managers.check_damage import live_receipt_and_reminder
+    validation_messages_to_send, damage_reminder = live_receipt_and_reminder(
+        validation_messages_to_send, "T065", carrier=check_context)
     validation_messages_to_send = party_helpers.model_context(
         party_helpers.private_history(validation_messages_to_send)
     )
@@ -6643,6 +6644,8 @@ def validate_ai_response(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": note},
         )
+    if damage_reminder:
+        validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": damage_reminder}]
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
         try:
@@ -10771,8 +10774,8 @@ def _get_ai_response_impl(
     if not detached_context:
         messages_to_send = party_helpers.model_context(messages_to_send, tell_departures=True)
 
-    from core.managers.check_damage import with_live_receipt
-    messages_to_send = with_live_receipt(messages_to_send, "T067")
+    from core.managers.check_damage import live_receipt_and_reminder
+    messages_to_send, damage_reminder = live_receipt_and_reminder(messages_to_send, "T067")
     if not detached_context:
         from core.managers.check_hazards import with_live_dm_location
         messages_to_send = with_live_dm_location(messages_to_send)
@@ -10867,8 +10870,10 @@ def _get_ai_response_impl(
     if not resume_request:
         messages_to_send = _without_return_notes(messages_to_send)
     if lead_note:
-        # #2577: the last message of this one request; never history.
+        # #2577: request only; never history.
         messages_to_send = [*messages_to_send, {"role": "user", "content": lead_note}]
+    if damage_reminder:
+        messages_to_send = [*messages_to_send, {"role": "system", "content": damage_reminder}]
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
