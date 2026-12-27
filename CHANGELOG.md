@@ -7,20 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.65] - 2026-12-27
+
+### Added
+- When you gain experience, a notice shows your share and what earned it (#2577).
+
+### Fixed
+- For puzzles that say when they are solved, the storyteller and the reviewer are now told what counts, so just reading a diagram or examining the puzzle is much less often taken as solving it. A different way to get the same result still counts (#2577).
+- In combat, a lingering effect can no longer make your next cast free when a levelled spell needs no concentration and lasts exactly one round (#2577).
+- If the game rejects six plans for your turn in a fight, it stops asking and gives you your line back (#2577).
+
 ## [1.2.64] - 2026-12-27
 
 ### Fixed
 - When you talk to a creature that cannot speak by its stat sheet, it is now less likely to answer you in words (#2577).
 - In a fight, the storyteller's helper sometimes says that you have no spell slot left although your sheet shows one. When you then say the cast again, the helper is now told what your sheet shows, and is much more likely to let you cast. Until now it often repeated its mistake (#2577).
 - In a fight, when you cast a spell and are asked a question instead, the game now adds behind the question that the spell is ready and that you have a spell slot left for it, if your sheet shows that (#2577).
-### Fixed
-- For puzzles that say when they are solved, the storyteller and the reviewer are now told what counts, so just reading a diagram or examining the puzzle is much less often taken as solving it. A different way to get the same result still counts (#2577).
-### Fixed
-- In combat, a lingering effect can no longer make your next cast free when a levelled spell needs no concentration and lasts exactly one round (#2577).
-### Added
-- When you gain experience, a notice shows your share and what earned it (#2577).
-### Fixed
-- If the game rejects six plans for your turn in a fight, it stops asking and gives you your line back (#2577).
 
 ## [1.2.63] - 2026-12-26
 
