@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.66] - 2026-12-27
+
+### Changed
+- In combat, the game now rolls separate damage dice when a companion spends a spell slot on a verified single-target saving throw spell against one opponent (#2577).
+
+### Fixed
+- In combat, the game asks you to confirm before your hero surrenders (#2577).
+- Keep of Doom now counts reaching the hidden entrance and entering the keep separately, and treats the scout's echoes as local phenomena (#2577).
+- The shrine in Keep of Doom teaches the clearing's ritual, and the journal gives local leads on the way through the keep (#2577).
+
 ## [1.2.65] - 2026-12-27
 
 ### Added

@@ -10,6 +10,7 @@ import { Glyph, quill } from '../mobile/Phone'
  * Legacy palette preserved: DM text #ffa500, author #ffb347, player accent #4a90e2 (game_interface.html .message styles).
  */
 import type { GameMessage } from '../../contract/events'
+import { emitC } from '../../services/socket'
 import type { GeneratedImage } from '../../stores'
 import { TtsButton } from './TtsButton'
 import { GenerateImageButton } from './GenerateImageButton'
@@ -152,6 +153,12 @@ export function MessageCard({ message, images = [] }: MessageCardProps) {
             <div className="whitespace-pre-wrap font-log text-[13px] italic text-secondary" style={{ lineHeight: 1.4 }}>
               {message.content}
             </div>
+            {message.type === 'system' && message.opening_action && message.message_id && message.yield_button && (
+              <button type="button" className="mt-2 cursor-pointer rounded border px-4 py-2 text-primary"
+                onClick={() => message.message_id && emitC('confirm_hero_yield', { id: message.message_id })}>
+                {message.yield_button}
+              </button>
+            )}
           </div>
         </div>
       )

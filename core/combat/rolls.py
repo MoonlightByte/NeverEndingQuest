@@ -55,6 +55,9 @@ class PersistedPrerollSource(object):
             actor_id: len(values) for actor_id, values in self.attacks.items()
         }
         self._merge_reserve(cache.get("agenticRollReserve"))
+        # The saved round already has entropy, including on old saves. Snapshot
+        # it before any cursor is applied, without advancing any dice source.
+        self._spell_seed = [(key, values[:32]) for key, values in sorted(self.generic.items()) if values]
         self._discard_consumed()
 
     def _merge_reserve(self, reserve):
@@ -157,6 +160,16 @@ class PersistedPrerollSource(object):
         consumed = self._consumed["generic"]
         consumed[key] = int(consumed.get(key, 0) or 0) + 1
         return value
+
+    def companion_spell_faces(self, die, count):
+        """One private draw per cast. Only the draw index needs saving."""
+        index = self._consumed.get("companionSpells", 0)
+        if not self._spell_seed or type(index) is not int or index < 0:
+            return None
+        generator = random.Random(repr((self._spell_seed, index, die)))
+        faces = [generator.randint(1, int(die[1:])) for _ in range(count)]
+        self._consumed["companionSpells"] = index + 1
+        return faces
 
     def take_for(
         self,

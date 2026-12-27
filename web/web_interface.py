@@ -1643,6 +1643,12 @@ def _park_web_input():
     return close
 
 
+class _HeroYieldClick:
+    """A button can answer its own in-memory read only. Never a line."""
+    def __init__(self, notice):
+        self.notice = notice
+
+
 class WebInput:
     """Handles input from the web interface"""
     from contextlib import contextmanager as _contextmanager
@@ -1678,7 +1684,23 @@ class WebInput:
             if notice is not None:
                 _close_opening_action(notice)
 
-    def _readline(self):
+    def read_hero_yield(self, prompt):
+        notice = {"type": "system", "channel": "system", "opening_action": True,
+                  "message_id": "msg-" + uuid4().hex, "content": prompt,
+                  "yield_button": "Surrender"}
+        with message_cache_lock:
+            if not _queue_safe_player_output(notice):
+                raise EOFError
+            notice = _opening_action_notice
+        try:
+            answer = self._readline(yield_notice=notice)
+            if not answer:
+                raise EOFError
+            return answer
+        finally:
+            _close_opening_action(notice)
+
+    def _readline(self, yield_notice=None):
         from utils.capture.live_provider_call import (
             LiveProviderSuperseded, service_live_input_boundary,
         )
@@ -1691,12 +1713,12 @@ class WebInput:
         try:
             from core.managers import roll_prompt
             with roll_prompt.web_combat_card():
-                return self._read_queued_line(close)
+                return self._read_queued_line(close, yield_notice)
         finally:
             if close is not None:
                 close()
 
-    def _read_queued_line(self, close):
+    def _read_queued_line(self, close, yield_notice):
         from utils.capture.live_provider_call import (
             LiveProviderSuperseded, service_live_input_boundary,
         )
@@ -1728,6 +1750,8 @@ class WebInput:
                     pass
             try:
                 user_input = self.queue.get(timeout=0.5)
+                if isinstance(user_input, _HeroYieldClick) and user_input.notice is not yield_notice:
+                    continue
                 from web.hero_selection import Park
                 # A click racing an already queued command cannot answer the next read.
                 token = getattr(user_input, 'combat_roll_id', None)
@@ -1775,6 +1799,8 @@ class WebInput:
                 raise LiveProviderSuperseded('An accepted lifecycle control stopped gameplay')
             if user_input is None:
                 return ''
+            if isinstance(user_input, _HeroYieldClick):
+                return True
             # #2072 a1: tell the game loop whether this line was checked and
             # accepted by the web handler (input() drops the str subclass).
             from utils import play_allowance as _allowance
@@ -3752,6 +3778,10 @@ def _recent_submissions():
 
 
 def _queue_player_line(line, submission):
+    notice = _opening_action_notice
+    if notice and notice.get('yield_button'):
+        # A replacement action also retires the button before queueing.
+        _close_opening_action(notice)
     # Display order is independent of acceptance. Record a receipt only
     # after put succeeds, including when a roll token owns the enqueue.
     with _submission_lock:
@@ -3797,6 +3827,22 @@ def _play_allowance_refuses(refused_input=None, submission=None):
         return False
     play_allowance.publish(to=request.sid, refused_input=refused_input, refused_submission=submission)
     return True
+
+
+@socketio.on('confirm_hero_yield')
+def handle_hero_yield(data):
+    activity.touch()
+    if (_shutdown_requested.is_set() or _web_gameplay_paused()
+            or not _game_thread_running() or not isinstance(data, dict)):
+        return
+    with message_cache_lock:
+        notice = _opening_action_notice
+        if (not notice or not notice.get('yield_button')
+                or data.get('id') != notice['message_id'] or _play_allowance_refuses()):
+            return
+        # Retire before enqueue, even when two tabs race the same read.
+        _close_opening_action(notice)
+        user_input_queue.put(_HeroYieldClick(notice))
 
 
 @socketio.on('submit_check_roll')
@@ -3852,6 +3898,9 @@ def handle_user_input(data):
     user_input = data.get('input', '') if isinstance(data, dict) else ''
     if not isinstance(user_input, str):
         return
+    from utils.player_notice import is_yield_control
+    if is_yield_control(user_input.strip()):
+        return 'return_draft'
     # Claim the setup question before echo, tray changes or queue insertion.
     # The same packet is harmless. A different answer to a closed question
     # goes back to its sender for review, never into the next input().

@@ -46,6 +46,16 @@ afterEach(() => {
 })
 
 describe('MessageCard', () => {
+  it('sends only the live surrender button id, never a line of player input', () => {
+    const offer = { type: 'system', content: 'Surrender and leave this fight?', opening_action: true,
+      message_id: 'this-read', yield_button: 'Surrender' } as const
+    const { rerender } = render(<MessageCard message={offer} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Surrender' }))
+    expect(emitC).toHaveBeenCalledExactlyOnceWith('confirm_hero_yield', { id: 'this-read' })
+    rerender(<MessageCard message={{ ...offer, opening_action: false }} />)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('renders narration with the DM header treatment and per-message controls', () => {
     const { container } = render(
       <MessageCard message={{ type: 'narration', content: 'A cold wind rises.' }} />,
