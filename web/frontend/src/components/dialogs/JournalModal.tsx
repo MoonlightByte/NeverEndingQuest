@@ -72,7 +72,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
   return (
     <article className={`neq-journal-quest ${completed ? 'completed' : ''}`}>
       <h3 className="neq-journal-quest-title">{quest.title}</h3>
-      <p className="neq-journal-description">{quest.description}</p>
+      {(!quest.lead || quest.description) && <p className="neq-journal-description">{quest.description}</p>}
       <QuestParts parts={quest.parts} partial={quest.partial} />
       {sideQuests.map((sq) => (
         <div
@@ -80,7 +80,7 @@ function QuestItem({ quest }: { quest: PlotPoint }) {
           className={`neq-journal-quest neq-journal-side-quest ${sq.status === 'completed' ? 'completed' : ''}`}
         >
           <h4 className="neq-journal-quest-title">{sq.title}</h4>
-          <p className="neq-journal-description">{sq.description}</p>
+          {(!sq.lead || sq.description) && <p className="neq-journal-description">{sq.description}</p>}
           <QuestParts parts={sq.parts} partial={sq.partial} />
         </div>
       ))}

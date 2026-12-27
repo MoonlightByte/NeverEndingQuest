@@ -5593,10 +5593,10 @@ def handle_plot_data_request(data=None):
                 plot_data["moduleComplete"] = False
             plot_data["moduleTitle"] = current_module.replace("_", " ")
             # #2577: the Leads note, computed on request and never stored; left out when unavailable.
-            inferred, withheld = {}, set()
+            inferred = {}
             try:
                 from utils.quest_leads import leads as _leads
-                lead_lines = _leads(current_module, _engine_plot, by_quest=inferred)
+                lead_lines = _leads(current_module, _engine_plot, by_quest=inferred, displayed=plot_data)
                 if lead_lines:
                     plot_data["leads"] = lead_lines
             except Exception:
@@ -5604,22 +5604,28 @@ def handle_plot_data_request(data=None):
             # #2577: what each part of a quest stands at, by the engine's record; left out where there are none.
             try:
                 from utils.quest_parts import journal as _journal_parts
+                withheld = {part for _, hidden in inferred.values() for part in hidden}
+                entries = _quest_record.entries(plot_data)
                 part_rows = _journal_parts(current_module, withheld=withheld)
             except Exception:
+                entries = ()
                 part_rows = {}
                 debug("WEB_INTERFACE: Quest parts unavailable", category="web_interface")
-            for _, _, entry in _quest_record.entries(plot_data):
-                key = entry.get("id")
-                if key in withheld:
-                    # Neither the author's fallback nor a saved rewrite of it
-                    # separates known deeds from the ones still out of sight.
-                    entry["description"] = ""
-                if key in inferred:
-                    entry["lead"] = inferred[key]
-                if key in part_rows:
-                    entry["parts"] = part_rows[key]
-                    if key in withheld:
-                        entry["partial"] = True
+            for key, _, entry in entries:
+                if not isinstance(key, str):
+                    continue
+                try:
+                    extra = {"parts": part_rows[key]} if part_rows.get(key) else {}
+                    if key in inferred and entry.get("status") == _quest_record.IN_PROGRESS:
+                        line, hidden = inferred[key]
+                        extra["lead"] = line
+                        if hidden:
+                            extra["description"] = ""
+                            if "parts" in extra:
+                                extra["partial"] = True
+                    entry.update(extra)
+                except Exception:
+                    continue  # Bad optional data in one entry leaves its ordinary text alone.
         # The 'emit' function sends the data over the web socket connection to the player's browser.
         emit('plot_data_response', _ui_response(data, {'data': plot_data}))
 

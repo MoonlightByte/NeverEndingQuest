@@ -9306,7 +9306,7 @@
                     // Start building the HTML for this quest entry.
                     html += `<div class="${escapeLegacyHtml(itemClass)}">`;
                     html += `<h3 class="quest-title">${escapeLegacyHtml(point.title)}</h3>`;
-                    html += `<p class="quest-description">${escapeLegacyHtml(point.description)}</p>`;
+                    if (!point.lead || point.description) html += `<p class="quest-description">${escapeLegacyHtml(point.description)}</p>`;
 
                     // If there are side quests, filter them as well before displaying.
                     if (point.sideQuests && point.sideQuests.length > 0) {
@@ -9316,7 +9316,7 @@
                             const sqClass = sq.status === 'completed' ? 'quest-item side-quest-item completed' : 'quest-item side-quest-item';
                             html += `<div class="${escapeLegacyHtml(sqClass)}">`;
                             html += `<h4 class="quest-title">${escapeLegacyHtml(sq.title)}</h4>`;
-                            html += `<p class="quest-description">${escapeLegacyHtml(sq.description)}</p>`;
+                            if (!sq.lead || sq.description) html += `<p class="quest-description">${escapeLegacyHtml(sq.description)}</p>`;
                             html += `</div>`;
                         });
                     }

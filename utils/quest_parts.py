@@ -486,16 +486,12 @@ def standing(module, *, root=".") -> List[Tuple[str, str, List[Dict[str, Any]]]]
     if not view:
         return []
     titles = quests._titles(module, root)
-    return [(ident, titles[ident], _part_rows(own, view))
+    states = {"completed": "done", "failed": "failed"}
+    return [(ident, titles[ident], [{"id": key, "label": " ".join(part["label"].split()), "part": part,
+                                     "state": states.get(str((view.get(key) or {}).get("status")), "open")}
+                                    for key, part in own.items()])
             for ident, own in parts.items()
             if ident in titles and str((view.get(ident) or {}).get("status")) == "started"]
-
-
-def _part_rows(own, view):
-    states = {"completed": "done", "failed": "failed"}
-    return [{"id": key, "label": " ".join(part["label"].split()), "part": part,
-             "state": states.get(str((view.get(key) or {}).get("status")), "open")}
-            for key, part in own.items()]
 
 
 def aimed_at(won, *, root=".") -> List[str]:
@@ -537,66 +533,46 @@ def _nobody_else(named, stat, seen: Seen, place) -> bool:
     return all(oid in named for oid, kind in here.items() if kind in meant)
 
 
-def visits(module, live, here):
-    """Only this adventure's recorded visits, including the starting place."""
-    prefix = "loc:%s/" % module
-    places = {place[len(prefix):] for place in (live.get("map") or {}).get("visited", ())
-              if isinstance(place, str) and place.startswith(prefix)}
-    places.update(row["place"][len(prefix):] for row in (live.get("journal") or {}).get("entries", ())
-                  if row.get("kind") in ("arrival", "departure") and str(row.get("place")).startswith(prefix))
-    return places | {here}
+def unseen(own, view, atlas, seen):
+    """Full ids of unreached deeds for a directed quest. None leaves the
+    ordinary journal intact when any evidence for this entry is missing."""
+    visited = atlas.live["map"]["visited"]
+    if not isinstance(visited, list) or not all(isinstance(place, str) and place.startswith("loc:") for place in visited):
+        return None
+    prefix = "loc:%s/" % atlas.module
+    reached = {atlas.here, *(place[len(prefix):] for place in visited if place.startswith(prefix))}
+    for row in atlas.live.get("journal", {}).get("entries", ()):
+        if row["kind"] in ("arrival", "departure") and row["place"].startswith(prefix):
+            reached.add(row["place"][len(prefix):])
+    if not reached <= atlas.nodes.keys():
+        return None
+    hidden = set()
+    for key, part in own.items():
+        places, way = rooms(part), ways(part)
+        if (not places or not places <= atlas.nodes.keys() or places.intersection(atlas.snapshot["invalid_location_ids"])
+                or "locationId" in part and part["locationId"] not in atlas.nodes
+                or part.get("done", {}) != way):
+            return None
+        items = set(way.get("found", ()))
+        items.update(row["itemKey"] for row in way.get("handedOver", ()))
+        for check in way.get("checks", ()):
+            if NEEDS in check and not things(check):
+                return None
+            items.update(things(check))
+        if any(not seen.things.get(seen.item(item)) for item in items):
+            return None
+        status = view[key]["status"]
+        if status not in ("unstarted", "started", "completed", "failed"):
+            return None
+        if (status != "completed" and places.isdisjoint(reached)) or any(not seen.found(item) for item in items):
+            hidden.add(key)
+    return hidden
 
 
-def known(part, seen, *, completed=False):
-    """One display rule for an inferred task, its checklist and the next-step notice.
-    A visit (or doing the deed) does not prove the party found a particular
-    item: even a check can have a different solution."""
-    if not completed and not rooms(part).intersection(seen.places):
-        return False
-    way = ways(part)
-    items = set(way.get("found", ()))
-    items.update(row["itemKey"] for row in way.get("handedOver", ()))
-    items.update(item for check in way.get("checks", ()) for item in things(check))
-    return all(seen.found(item) for item in items)
-
-
-def journal(module, *, root=".", withheld=None) -> Dict[str, List[Dict[str, str]]]:
-    """Visible parts of each started quest. A single deed is the quest itself.
-    Report even a single withheld deed so the page can omit revealing prose."""
-    import os
-    from utils import quest_leads, quest_record as quests
-
-    module = (module or "").replace(" ", "_")
-    parts = quests.played_parts(root, module)
-    if not parts:
-        return {}
-    public = {key for key, _, entry in quests.entries(quest_leads._authored(module, root)) if quest_leads.FIELD in entry}
-    inferred = parts.keys() - public
-    if withheld is not None:
-        withheld.update(inferred)
-    view = quests.quest_view(module, root=root)
-    if not view:
-        return {}
-    titles = quests._titles(module, root)
-    seen = Seen(module, set(), root=root)
-    if inferred:
-        try:
-            live = quests.load(os.path.join(root, "live_state.json"))
-            seen.places = visits(module, live, seen.here)
-        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-            pass  # no proof of a visit
-    out = {}
-    for ident, own in parts.items():
-        status = (view.get(ident) or {}).get("status")
-        if status not in ("started", "completed", "failed"):
-            continue
-        rows = _part_rows(own, view)
-        shown = [row for row in rows if ident in public or known(row["part"], seen, completed=row["state"] == "done")]
-        if withheld is not None and len(shown) == len(rows):
-            withheld.discard(ident)
-        if status == "started" and ident in titles and len(rows) > 1 and shown:
-            out[ident] = [{"label": row["label"], "state": row["state"]} for row in shown]
-    return out
+def journal(module, *, root=".", withheld=()) -> Dict[str, List[Dict[str, str]]]:
+    """The ordinary checklist unless the displayed leads replaced specific deeds."""
+    return {ident: [{"label": row["label"], "state": row["state"]} for row in rows if row["id"] not in withheld]
+            for ident, _, rows in standing(module, root=root) if len(rows) > 1}
 
 
 # The replayed words (replay95, replay102, replay141), byte for byte: a changed word needs a new replay.

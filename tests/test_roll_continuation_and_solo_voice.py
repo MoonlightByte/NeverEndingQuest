@@ -3391,7 +3391,11 @@ def test_the_screen_line_tells_an_ended_main_step_once_and_the_next(smith_game, 
     assert step_line() is None  # the adventure is over: it has its own words
 
 
-def test_the_notice_and_the_journal_keep_the_same_secret(smith_game, step_line):
+def test_the_notice_and_the_journal_keep_the_same_secret(smith_game, step_line, monkeypatch):
+    from utils.quest_parts import Seen
+
+    monkeypatch.setattr(Seen, "item", lambda self, key: "catalog:box" if key == "box" else None)
+    monkeypatch.setattr(Seen, "things", property(lambda self: {"catalog:box": {("lies", "H01")}}))
     game = smith_game
     game.steps["M2"]["parts"] = [dict(id="box", label="Take the sealed box", locationId="H01", done=dict(found=["box"]))]
     game.parts = {"M2.box": "unstarted"}
@@ -3635,7 +3639,7 @@ def test_a_step_does_not_begin_where_its_deed_waits_for_another_one(smith_game):
     game.start = "S02"
     assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
     game.status, game.began = dict(M1="started"), dict(M1=1)
-    assert game.ask() == [FORGES + " Head toward Stonebrow Smithy via Gather Hall."]
+    assert game.ask() == ["Main quest: Fetch the ore. Head toward Stonebrow Smithy via Gather Hall."]  # no catalog
     # The ore was found before anybody asked for it: now the smithy itself is a place to begin at.
     game.status, game.began, game.parts["M1.ore"] = {}, {}, "completed"
     assert game.ask() == [FORGES + " You're at Deepvein Smithy."]
@@ -3675,11 +3679,11 @@ def test_the_signpost_names_a_deed_only_once_it_is_asked_for_and_can_be_done(smi
     # A deed whose ways have places of their own is done there, not at the place its author wrote beside them.
     sweep = game.steps["M1"]["parts"][1]
     game.steps["M1"]["parts"][1] = dict(sweep, locationId="S01", done=dict(checks=[dict(sweep["done"]["checks"][0], locationId="S02")]))
-    assert game.ask() == [FORGES + " Head to Deepvein Smithy."]
+    assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Deepvein Smithy."]  # unknown coal key
     game.moves += [("S00", "S02", 4), ("S02", "S00", 5)]
     assert game.ask() == ["Main quest: Sweep the Ashhand chimney. Head to Deepvein Smithy."]
     game.parts["M1.sweep"] = "completed"
-    assert game.ask() == [FORGES + " Head to Stonebrow Smithy."]
+    assert game.ask() == ["Main quest: Fetch the coal. Head to Stonebrow Smithy."]
     assert "Fetch the coal" in game.ask(game.module.notes)[0]
     # A side quest in progress whose deeds are listed has a signpost too; not begun, only its author sends the party.
     main = game.ask()
@@ -3735,7 +3739,7 @@ def test_a_search_leads_first_to_somebody_who_can_tell_the_way(search_game, step
 
 @pytest.mark.parametrize("change, line", [
     ("dead", SEARCH + " Head to Stonebrow Smithy."), ("moved", SEARCH + " Head to Stonebrow Smithy."), ("no road", SEARCH + " Head to Stonebrow Smithy."),
-    ("nobody left", None), ("all roads closed", SEARCH + " Head to Frost Cellar."), ("behind the goal", None),
+    ("nobody left", None), ("all roads closed", "Main quest: Free Tolm Ash. Head to Frost Cellar."), ("behind the goal", None),
     ("noted", None), ("noted before", SEARCH + " Head to Deepvein Smithy."), ("been to the goal", None), ("no tells", None), ("odd tells", None),
     ("not begun", SEARCH + " Head to Deepvein Smithy."), ("the goal tells", None), ("the goal tells too", SEARCH + " Head to Deepvein Smithy.")])
 def test_a_search_never_waits_for_somebody_who_cannot_tell(search_game, change, line):

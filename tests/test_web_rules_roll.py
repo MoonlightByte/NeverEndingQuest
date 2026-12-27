@@ -6816,8 +6816,8 @@ def test_a_quest_with_parts_closes_with_its_last_one(forges):
     assert game.look() == [] and game.states() == {"upper": "completed", "river": "unstarted", "gate": "unstarted"}
     assert game.journals == []
     rows = quest_parts.journal(game.module)["SQ001"]
-    assert rows == [{"label": "Mend the upper forge", "state": "done"}]  # only this deed is known
-    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["done", "open", "open"]
+    assert rows == [{"label": "Mend the upper forge", "state": "done"}, {"label": "Mend the river forge", "state": "open"},
+                    {"label": "Mend the gate forge", "state": "open"}]
     # The storyteller reports the one that only they can see, and says it twice.
     assert game.tell("SQ001.gate", "completed")["outcome"] == "applied"
     assert game.tell("SQ001.gate", "completed")["outcome"] == "no_change"
@@ -7168,8 +7168,7 @@ def test_a_part_is_done_by_what_the_game_has_on_record(forges):
     (game.root / "modules" / "event_xp.json").write_text(json.dumps(book))
     game.look()
     assert done() == ["hide", "charm", "thief", "lock"] and at() == {("last", "RO06")}
-    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["done"] * 4 + ["open"]
-    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4
+    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["done"] * 4 + ["open"]
     assert game.tell("SQ001.walk", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
 
 
@@ -7878,8 +7877,7 @@ def test_parts_never_lock_a_game(forges):
     game.tell("SQ001", "in progress"), game.tell("SQ001.gate", "completed")
     assert game.tell("SQ001.upper", "failed")["outcome"] == "applied"
     assert game.tell("SQ001", "completed")["outcome"] == "no_change" and game.look() == []
-    assert [r["state"] for r in quest_parts.standing(game.module)[0][2]] == ["failed", "done"]
-    assert quest_parts.journal(game.module)["SQ001"] == [{"label": "Mend the gate forge", "state": "done"}]
+    assert [r["state"] for r in quest_parts.journal(game.module)["SQ001"]] == ["failed", "done"]
     # A record made anew from the old one's log has the parts before the quest.
     assert game.tell("SQ001.upper", "reopened")["outcome"] == "applied"
     assert game.tell("SQ001.upper", "completed")["outcome"] == "applied" and game.row()["status"] == "completed"
@@ -9567,7 +9565,12 @@ def test_the_journal_hides_the_item_until_acquisition_even_in_the_room(smithies,
         id="PP001", status="in progress", playerDescription="You heard about some coke.")))))
     saved = path.read_bytes()
     game.go("RO04")
-    assert _journal_page()["PP001"] == ("in progress", "") and not quest_parts.journal(game.module)
+    # A tracker move alone does not place the whole party there. No
+    # direction in this view, so retain the ordinary account.
+    assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
+    from core.nql import travel
+    travel.realign()
+    assert _journal_page()["PP001"] == ("in progress", "") and not _journal_data()["plotPoints"][0].get("parts")
     game.take("Mara", "coke")
     game.look()
     assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
@@ -9576,8 +9579,173 @@ def test_the_journal_hides_the_item_until_acquisition_even_in_the_room(smithies,
     assert path.read_bytes() == saved and quest_record.played_parts(".", game.module)["PP001"]
 
 
-def _journal_page():
-    """What the browser gets for its journal: {id: (status, description)}."""
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+@pytest.mark.parametrize("case", [
+    "road", "disconnected", "hidden", "other", "missing", "renamed", "bogus", "never", "held", "partial", "corrupt",
+    "old", "complete", "failed", "notice", "final", "flagged", "badid", "deadend", "alternate", "alternatefinal",
+    "arrived", "missingnotice", "noentry", "badjournal", "apart", "three", "one", "distant", "error",
+])
+def test_journal_withholds_only_beside_a_direction(smithies, salt_road, monkeypatch, case):
+    """The ordinary account is still the instruction if the signpost cannot take its place."""
+    import json
+    from utils import quest_leads, quest_parts
+
+    game = salt_road
+    folder = game.root / "modules" / game.module
+    remote = case in ("other", "apart", "distant")
+    goal = "NC01" if remote else "ZZ98" if case == "renamed" else "RO04"
+    if case in ("disconnected", "hidden", "deadend", "apart", "distant"):
+        marks = []
+        for path in (folder / "areas").glob("*.json"):
+            area = json.loads(path.read_text())
+            for room in area["locations"]:
+                here = room["locationId"]
+                for key in ("connectivity", "areaConnectivityId"):
+                    ends = room.get(key) or []
+                    marks.extend({"from": here, "to": end, "quiet": True} for end in ends if goal in (here, end))
+                    if case in ("disconnected", "apart"):
+                        room[key] = [] if here == goal else [end for end in ends if end != goal]
+            path.write_text(json.dumps(area))
+        if case not in ("disconnected", "apart"):
+            path = folder / "module_declaration.json"
+            if remote:
+                marks.extend({"from": a, "to": b, "quiet": True} for a, b in [("TW05", goal), (goal, "TW05")])
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), hiddenWays=marks)))
+
+    first = dict(id="lift", label="Mend the winch", locationId=goal)
+    parts = [first, dict(id="trail", label="Mark the trail", locationId="RO06" if case == "partial" else goal)]
+    if case in ("missing", "missingnotice"):
+        del first["locationId"]
+        parts = [first]
+    if case == "renamed":
+        parts = [first]
+    if case in ("bogus", "never", "held", "alternate", "alternatefinal"):
+        keys = ["missing_key"] if case == "bogus" else ["tongs", "coke"] if case.startswith("alternate") else ["tongs"]
+        parts = [dict(id="bring", label="Supply the forge", locationId="RO06", done=dict(found=keys))]
+    index = 2 if case in ("notice", "deadend", "missingnotice") else 1
+    key = "PP00%d" % index
+    steps = [("RO001", None)] * (index - 1) + [(None, None)]
+    if case not in ("final", "alternatefinal"):
+        steps.append(("RO001", None))
+    game.begin(*steps, parts={index: parts})
+    ordinary = "You supplied the forge." if case.startswith("alternate") else "Ask the ferryman."
+    sides = {"one": 1, "three": 3}.get(case, 0)
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        path = folder / name
+        plot = json.loads(path.read_text())
+        entry = plot["plotPoints"][index - 1]
+        entry.update(title="The Debt", description=ordinary)
+        if remote:
+            entry["location"] = "NCW001"
+        if case == "flagged":
+            entry["publicLead"] = None
+        if sides:
+            del entry["parts"]
+            for i, room in enumerate(["RO04", "RO03", "RO05"][:sides], 1):
+                entry["sideQuests"].append(dict(id="SQ00%d" % i, title="Job %d" % i, description=ordinary,
+                    involvedLocations=[room], status="not started", plotImpact="", parts=[dict(p, locationId=room) for p in parts]))
+        path.write_text(json.dumps(plot))
+    quest_leads.forget_steps_done()
+    if index == 2:
+        game.record("start", "PP001")
+        assert quest_leads.step_done(game.module) is None
+        game.record("complete", "PP001")
+    assert game.tell(index) == "applied"
+    for i in range(1, sides + 1):
+        game.record("start", "SQ00%d" % i)
+    if case in ("complete", "final", "failed"):
+        game.record("fail" if case == "failed" else "complete", key)
+    if case in ("held", "alternate", "alternatefinal"):
+        game.take("Mara", "tongs")
+        game.look()
+        assert game.step(1)["status"] == "completed"
+        if case == "alternate":
+            game.record("start", "PP002")
+    if case == "arrived":
+        game.go(goal)
+    if case == "badid" or case.startswith("alternate"):
+        from utils.quest_player_formatter import _capture_plot_source
+        digest = _capture_plot_source(str(folder), str(folder / "module_plot.json"))["digest"]
+        stored = dict(id=[] if case == "badid" else key, title="The Debt", playerDescription=ordinary,
+                      status="in progress" if case == "badid" else "completed")
+        (folder / ("player_quests_" + game.module + ".json")).write_text(json.dumps(dict(sourceDigest=digest, quests={key: stored})))
+    if case == "badjournal":
+        (folder / ("player_quests_" + game.module + ".json")).write_bytes(b'{"quests":')
+    if case == "corrupt":
+        path = game.root / "live_state.json"
+        live = json.loads(path.read_text())
+        live["map"]["visited"] = None
+        path.write_text(json.dumps(live))
+    if case == "old":
+        path = folder / "module_plot.json"
+        plot = json.loads(path.read_text())
+        plot["plotPoints"][0]["status"] = "in progress"
+        path.write_text(json.dumps(plot))
+        (game.root / "live_state.json").unlink()
+    if case == "error":
+        monkeypatch.setattr(quest_parts, "unseen", Mock(side_effect=ValueError()))
+
+    page = _journal_data()
+    assert page is not None
+    if case == "corrupt" and not page["plotPoints"]:
+        assert not any("The Debt." in line for line in page.get("leads", []))
+        return
+    point = page["plotPoints"][index - 1]
+    if sides:
+        active = point["sideQuests"]
+        assert sum("lead" in q for q in active) == min(sides, 2)
+        if sides == 3:
+            assert active[2]["description"] == ordinary and len(active[2]["parts"]) == 2
+    elif case in ("road", "other", "apart", "never", "partial", "notice", "noentry", "badjournal"):
+        assert point["lead"] in page["leads"] and not point["description"]
+        assert len(point.get("parts", [])) == int(case == "partial")
+    else:
+        assert point["description"] == ordinary and "lead" not in point
+    if index == 2:
+        line = quest_leads.step_done(game.module)
+        suffix = ', at Scout\'s Watch at the East Tower' if case == "notice" else ""
+        assert line.endswith('Next: "The Debt"' + suffix + '.')
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+@pytest.mark.parametrize("here", ["RO06", "RO04", "RO05"])
+def test_journal_keeps_the_other_two_of_three_parallel_objectives(smithies, salt_road, here):
+    """Three pickups follow the same opening. Only the first direction fits."""
+    import json
+    from core.nql import travel
+    from updates.save_game_manager import SaveGameManager
+
+    game = salt_road
+    game.begin(*([(None, None)] * 4))
+    folder = game.root / "modules" / game.module
+    for name in ("module_plot_BU.json", "module_plot.json"):
+        path = folder / name
+        plot = json.loads(path.read_text())
+        first, *rest = plot["plotPoints"]
+        first["nextPoints"] = [p["id"] for p in rest]
+        for point, room, item in zip(rest, ["RO03", "RO04", "RO05"], ["tongs", "coke", "hide"]):
+            point.update(nextPoints=[], location=room, description="Find the smith at " + room,
+                         parts=[dict(id="get", label="Get " + item, locationId=room, done=dict(found=[item]))])
+        path.write_text(json.dumps(plot))
+    game.record("start", "PP001")
+    game.record("complete", "PP001")
+    for point in rest:
+        game.record("start", point["id"])
+    if here != "RO06":
+        game.go(here)
+        travel.realign()
+    page = _journal_data()
+    active = page["plotPoints"][1:]
+    assert active[0]["lead"] in page["leads"]
+    assert [p["description"] for p in active[1:]] == ["Find the smith at RO04", "Find the smith at RO05"]
+    saves = SaveGameManager()
+    assert saves.create_save_game("Three errands")[0]
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert _journal_data() == page
+
+
+def _journal_data():
+    """Capture the server's journal response without opening a socket."""
     import ast
     import json
     import os
@@ -9591,7 +9759,11 @@ def _journal_page():
                emit=lambda name, body: sent.append(body["data"]))
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), env)
     env["handle_plot_data_request"]()
-    rows = [row for point in sent[0]["plotPoints"] for row in (point, *point.get("sideQuests", []))]
+    return sent[0]
+
+
+def _journal_page():
+    rows = [row for point in _journal_data()["plotPoints"] for row in (point, *point.get("sideQuests", []))]
     return {row["id"]: (row["status"], row["description"]) for row in rows if row["status"] != "not started"}
 
 
