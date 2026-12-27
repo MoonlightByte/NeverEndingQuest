@@ -240,7 +240,7 @@ class Origin:
     historical_ids: tuple = field(default=(), compare=False, repr=False)
     show_empty_eligibility: bool = field(default=False, compare=False, repr=False)
 
-    def with_puzzle_ends(self, note):
+    def with_puzzle_ends(self, note, *, review=False):
         """Append local outcomes to this request only. They give no authority to award XP."""
         from utils.encoding_utils import sanitize_text
 
@@ -259,8 +259,12 @@ class Origin:
             label = clean(p.label, 100)
             end = clean(p.solved_when, 240)
             if label and end:
-                ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
-                            % (label, end))
+                if review:
+                    ends.append('Engine note: the puzzle "%s" here is open. It counts as solved once %s, '
+                                'by any means that brings that about, and not before.' % (label, end))
+                else:
+                    ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
+                                % (label, end))
         return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):

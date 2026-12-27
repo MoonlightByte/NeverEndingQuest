@@ -8023,11 +8023,13 @@ def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_
     for messages, index in zip(requests("all flames burn", "Flue\u2014A"), (-1, -3)):
         assert 'the puzzle "Flue--A" here is open.' in messages[index]["content"]
 
-    suffix = ' Engine note: the puzzle "Forges" here is open. It is solved when all three fires burn, and not before.'
+    story = ' Engine note: the puzzle "Forges" here is open. It is solved when all three fires burn, and not before.'
+    review = (' Engine note: the puzzle "Forges" here is open. It counts as solved once all three fires burn, '
+              'by any means that brings that about, and not before.')
     for end, cleaned in (("all three fires burn", "all three fires burn"),
                          ("\ud800all three\x00 fires burn", "all three fires burn"), ("\u2026" * 80, "." * 240)):
         expected = [list(messages) for messages in baseline]
-        for messages, index, note in ((expected[0], -1, "S"), (expected[1], -3, "R")):
+        for messages, index, note, suffix in ((expected[0], -1, "S", story), (expected[1], -3, "R", review)):
             assert messages[index]["content"] == note
             messages[index] = dict(messages[index], content=note + suffix.replace("all three fires burn", cleaned))
         assert wire(requests(end)) == wire(expected)

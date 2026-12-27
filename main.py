@@ -6383,7 +6383,7 @@ def validate_ai_response(
         from utils.prompt_blocks import with_puzzle_rule
 
         validation_messages_to_send = with_puzzle_rule(validation_messages_to_send)
-        lead_note = event_origin.with_puzzle_ends(lead_note)
+        lead_note = event_origin.with_puzzle_ends(lead_note, review=True)
     validation_messages_to_send = list(validation_messages_to_send) + [{
         "role": "system",
         "content": (
