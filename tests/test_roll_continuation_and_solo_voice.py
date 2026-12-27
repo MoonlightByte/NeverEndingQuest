@@ -12716,6 +12716,52 @@ def test_what_a_check_needs_can_be_had_by_then(tmp_path):
     assert judged(ring("PP002", "PP001")) == ([], [["iron_ring"]])  # the later step is not open yet
 
 
+@pytest.mark.parametrize("gated", [False, True, "indirect"])
+def test_a_possible_early_gift_only_warns_the_author(tmp_path, gated):
+    from core.generators import quest_writer as w
+
+    answer = _forge_answer()
+
+    def gates(points):
+        points[0]["nextPoints"] = []
+        if gated:
+            points[1]["prerequisites"] = ["PP001"]
+        if gated == "indirect":
+            points[1]["prerequisites"] = ["PP003"]
+            points.insert(1, dict(points[0], id="PP003", sideQuests=[], prerequisites=["PP001"]))
+            answer["PP003"] = _forge_quest("PP003", _forge_deed("door", "Open the oven door", "A03", solved=["P1"]))
+
+    adv = _forge_adventure(tmp_path, ring=True, plot=gates)
+    answer["PP001"]["deeds"][1]["needs"] = ["iron_ring"]
+    answer["PP002"]["deeds"].append(_forge_deed("ring", "Leave the iron ring here", "B01", handedOver=["iron_ring"]))
+    calls = []
+
+    def ask(turn, jobs):
+        calls.append(turn)
+        return [[answer[key] for key in ids] for ids, _, _ in jobs]
+
+    result = w.ask_for_deeds(adv, ask)
+    assert calls == [0]  # as on the release, even for the risky parallel order
+    assert [d["needs"] for q in result["quests"] for d in q["deeds"] if d["needs"]] == [["iron_ring"]]
+    assert list(w._item_order(adv, "Three_Cold_Forges", result, [])) == ([] if gated else [
+        dict(code="itemOrder", stage="published", itemKey="iron_ring", needsAt="PP001", givenAt="PP002")])
+
+
+@pytest.mark.parametrize("error", [RuntimeError, RecursionError, MemoryError])
+def test_a_failed_item_check_is_not_a_clean_report(forge_writer, monkeypatch, error):
+    def fail(*args):
+        yield {"code": "partial"}
+        raise error("private detail")
+
+    it = forge_writer
+    assert it.plan(_forge_answer())
+    monkeypatch.setattr(it.w, "_item_order", fail)
+    folder, written = it.publish()
+    assert written == ["PP001", "SQ001", "PP002"] and len(it.sent) == 1
+    assert _forge_read(folder, "validation_report.json")["itemOrderAdvisories"] == [
+        {"code": "detectorFailed", "detector": "_item_order"}]
+
+
 def test_three_smithies_are_lit_with_the_coke_that_lies_in_one_of_them(forge_writer):
     from core.validation.validate_module_files import ModuleValidator
     from utils import quest_parts
