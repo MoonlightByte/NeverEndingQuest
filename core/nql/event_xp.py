@@ -242,11 +242,16 @@ class Origin:
 
     def with_puzzle_ends(self, note):
         """Append local outcomes to this request only. They give no authority to award XP."""
-        ends = [
-            'Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
-            % (p.label, p.solved_when)
-            for p in self.puzzles if not p.solved and not p.linked_id and p.solved_when
-        ]
+        from utils.encoding_utils import sanitize_text
+
+        ends = []
+        for p in self.puzzles:
+            if p.solved or p.linked_id or not p.solved_when:
+                continue
+            end = sanitize_text(p.solved_when).strip()
+            if end and end.isprintable() and len(end) <= 240:
+                ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
+                            % (p.label, end))
         return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):

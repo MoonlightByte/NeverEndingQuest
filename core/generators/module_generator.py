@@ -865,7 +865,6 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 if isinstance(pool, dict) and pool.get("damageType") is None:
                     pool.pop("damageType", None)
             else:
-                row.pop("solvedWhen", None)
                 slot = row.pop("rewardSlot", None)
                 tier = row.pop("xpTier", None)
                 if "rewardOccupant" in row or (tier is None and slot is None):
@@ -875,11 +874,12 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                     reward = _capture_puzzle_reward(slot, location)
                     if reward is not None:
                         candidate = dict(row, rewardOccupant={"id": "slot", "resolution": reward["resolution"]})
-                        linked, _ = validate_entries([candidate], kind, indexed)
+                        linked, _ = validate_entries([candidate], kind, indexed, generation=True)
                         if linked:
                             packet["reward"] = reward
                             if tier is not None:
-                                independent, _ = validate_entries([dict(row, xpTier=tier)], kind, indexed)
+                                independent, _ = validate_entries([dict(row, xpTier=tier)], kind, indexed,
+                                                                  generation=True)
                                 # Pricing and canonical identity are available only
                                 # after the roster and its sheets have been written.
                                 packet["fallbackXpTier"] = tier if independent else None
@@ -890,7 +890,7 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                         continue
                     advisory = f"{defect}: invalid reward slot; kept independent xpTier"
                 row["xpTier"] = tier
-            valid, diagnostics = validate_entries([row], kind, indexed)
+            valid, diagnostics = validate_entries([row], kind, indexed, generation=True)
             if valid:
                 if advisory:
                     _declaration_warning(area_id, advisory, dropped=False)

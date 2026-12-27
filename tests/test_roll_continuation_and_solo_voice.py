@@ -7918,6 +7918,56 @@ def test_only_a_local_open_independent_puzzle_gives_its_end(tmp_path):
         assert "solvedWhen" not in location_declaration_schema(include_item_links=links)["puzzles"]["items"]["properties"]
 
 
+def test_a_linked_puzzle_loads_without_using_the_authored_end(tmp_path):
+    import json
+    from core.nql import event_xp
+    from core.validation.module_hazards import read_puzzles
+
+    folder, module = _levelled_forges(tmp_path, puzzles=("hound",))
+    path = folder / "module_declaration.json"
+    data = json.loads(path.read_text())
+    data["puzzles"][0]["solvedWhen"] = "the hound leaves"
+    path.write_text(json.dumps(data))
+    assert read_puzzles(folder) == (tuple(data["puzzles"]), ())
+    place = f"loc:{module}/B01"
+    oid = f"occ:{module}/B01/slag_hound"
+    rows = {oid: dict(location=place, kind="creatures", type="slag_hound")}
+    puzzles = event_xp._puzzles(tmp_path, module, place, rows, {}, {"slag_hound": 1})
+    linked, = puzzles
+    assert linked.linked_id == oid and linked.price == 50 and not linked.solved
+    assert event_xp.Origin(module, place, (), (), puzzles).with_puzzle_ends(None) is None
+
+
+def test_invalid_optional_puzzle_end_does_not_remove_the_puzzle(tmp_path):
+    import json
+    from core.validation.module_hazards import read_puzzles
+
+    folder, _ = _levelled_forges(tmp_path)
+    path = folder / "module_declaration.json"
+    data = json.loads(path.read_text())
+    before = read_puzzles(folder)
+    for value in (None, 2, "", "a\nb", "x" * 241):
+        data["puzzles"][0]["solvedWhen"] = value
+        path.write_text(json.dumps(data))
+        assert read_puzzles(folder) == before
+    data["puzzles"][0]["xpTier"] = "invalid"
+    path.write_text(json.dumps(data))
+    assert not read_puzzles(folder)[0]
+
+
+def test_t026_still_drops_a_puzzle_with_an_unrequested_end():
+    from core.generators.module_generator import capture_location_declarations
+
+    rooms = [dict(locationId="B01", monsters=[dict(name="Slag Hound")])]
+    slot = dict(kind="monster", index=0, resolution="standDown")
+    for reward in (dict(xpTier="minor"), dict(rewardSlot=slot), dict(rewardSlot=slot, xpTier="minor")):
+        row = dict(id="flue", locationId="B01", label="Flue", **reward)
+        assert len(capture_location_declarations("K001", rooms, dict(puzzles=[row]))) == 1
+        for value in (None, "the flue draws"):
+            extra = dict(row, solvedWhen=value)
+            assert capture_location_declarations("K001", rooms, dict(puzzles=[extra])) == []
+
+
 def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_scene):
     import json
     import main
@@ -7945,7 +7995,9 @@ def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_
         raise Sent
 
     monkeypatch.setattr(main, "capture_and_fanout", capture)
-    for end in ("", "all three fires burn"):
+
+    def requests(end):
+        sent.clear()
         puzzles = (Puzzle("a", "Forges", False, 50, solved_when=end),
                    Puzzle("b", "Seal", True, 0, solved_when=end),
                    Puzzle("c", "Guard", False, 50, "hound", "standDown", end))
@@ -7956,14 +8008,25 @@ def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_
             main.validate_ai_response(draft, "Wait", "Validate", [], party, normalization=normal,
                                       module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False,
                                       event_origin=origin, lead_note="R")
-    assert json.dumps(history) == before
+        assert json.dumps(history) == before
+        assert [task for task, _ in sent] == ["T067", "T065"]
+        return [messages for _, messages in sent]
+
+    def wire(pair):
+        return json.dumps(pair, ensure_ascii=False).encode("utf-8")
+
+    baseline = requests("")
+    for end in ("\ud800", "\x00\t\x81", "\u202e", "a\u2028b", "\u2026" * 81):
+        assert wire(requests(end)) == wire(baseline)
+
     suffix = ' Engine note: the puzzle "Forges" here is open. It is solved when all three fires burn, and not before.'
-    for i, task, index, note in ((0, "T067", -1, "S"), (1, "T065", -3, "R")):
-        assert sent[i][0] == sent[i + 2][0] == task
-        expected = list(sent[i][1])
-        assert expected[index]["content"] == note
-        expected[index] = dict(expected[index], content=note + suffix)
-        assert sent[i + 2][1] == expected
+    for end, cleaned in (("all three fires burn", "all three fires burn"),
+                         ("\ud800all three\x00 fires burn", "all three fires burn"), ("\u2026" * 80, "." * 240)):
+        expected = [list(messages) for messages in baseline]
+        for messages, index, note in ((expected[0], -1, "S"), (expected[1], -3, "R")):
+            assert messages[index]["content"] == note
+            messages[index] = dict(messages[index], content=note + suffix.replace("all three fires burn", cleaned))
+        assert wire(requests(end)) == wire(expected)
 
 
 def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
