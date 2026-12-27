@@ -7828,6 +7828,77 @@ def test_a_check_won_against_a_hazard_is_told_too(won_world, monkeypatch, who, t
     assert won_world.line(4) == "" and won_world.line(5) == (_WON_LINE if told else "")
 
 
+def test_damage_reminder_uses_booked_result_in_both_requests_and_not_after_load(won_world, monkeypatch):
+    import json
+    import main
+    from core.managers import check_damage
+    from utils.capture import live_provider_call
+
+    monkeypatch.setattr(checks_runtime, "LAST_NOTE", "")
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    won_world.roll(total=3)
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    sheet = Path("characters/pip.json")
+    saved = path.read_bytes(), sheet.read_bytes()
+    entry = dict(characterName="Pip", stat="skill:investigation", dc=11, mode=None, reason="opening the sluice")
+    assert checks_state.arm_damage("h1", dict(
+        stage="armed", waits=False, actor=check_damage.target("Pip")[0], place=["Old_World", "R01"], entry=entry,
+        stakes=dict(count=1, sides=4, damageType="piercing"), hazardId="sluice"))
+    assert check_damage._score("h1")["settled"]
+    assert json.loads(sheet.read_bytes())["hitPoints"] < 9
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        raise Sent(task, kw["messages"])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    reminder = dict(role="system", content="Engine note: the damage for check result 2 has already been "
+                    "taken from the sheet. Do not take it again.")
+    for loaded in (False, True):
+        if loaded:
+            path.write_bytes(saved[0])
+            sheet.write_bytes(saved[1])
+        scope = live_provider_call.LiveTurnScope()
+        monkeypatch.setattr(live_provider_call, "_active_scope", scope)
+        note = checks_runtime.check_results_note(1)
+        content = "Go on." + note
+        rows = checks_state.damage_for_turn(1)
+        assert bool(rows) is not loaded
+        if rows:
+            scope.check_damage_packet = dict(checkNote=note.lstrip("\n"), turnContent=content, rows=rows)
+        history = [dict(role="system", content="Rules"), dict(role="user", content=content)]
+        draft = json.dumps(dict(narration="Here.", actions=[]))
+        normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+        with pytest.raises(Sent) as story:
+            main._get_live_ai_response(history, lead_note="Lead")
+        with pytest.raises(Sent) as review:
+            main.validate_ai_response(draft, "Go on.", "Validate", [], json.loads(Path("party_tracker.json").read_bytes()),
+                                      normalization=normal, module_snapshot=dict(module_name="Old_World", nodes={}),
+                                      campaign_end=False, lead_note="Lead")
+        for sent, task in ((story, "T067"), (review, "T065")):
+            called, messages = sent.value.args
+            assert called == task
+            assert messages.count(reminder) == (0 if loaded else 1)
+            assert (messages[-1] == reminder) is not loaded
+        assert history == [dict(role="system", content="Rules"), dict(role="user", content=content)]
+
+
+@pytest.mark.parametrize("effect,expected", [("unhurt", False), ("unconscious", True)])
+def test_damage_reminder_only_for_actual_loss_on_the_paired_turn(monkeypatch, effect, expected):
+    from core.managers import check_damage
+
+    packet = dict(checkNote="Scores\n", turnContent="Scores\n", rows=[dict(result=1, effect=effect)])
+    monkeypatch.setattr(check_damage, "live_packet", lambda: packet)
+    messages = [dict(role="user", content="Scores\n")]
+    _, note = check_damage.live_receipt_and_reminder(messages, "T067")
+    assert bool(note) is expected
+    assert not check_damage.live_receipt_and_reminder([], "T067")[1]
+    packet["told"] = True
+    assert not check_damage.live_receipt_and_reminder(messages, "T067")[1]
+
+
 def test_leaving_the_place_and_a_fight_end_a_won_check(won_world):
     won_world.roll()
     won_world.line(1)
