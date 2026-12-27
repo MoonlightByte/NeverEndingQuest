@@ -723,7 +723,7 @@
         "readables": [
           {
             "name": "Altar carvings",
-            "summary": "A rough map points north to the Spectral Clearing and the Lost Ward Circle. Faded instructions describe a binding ritual needing offerings of earth, flame and living memory.",
+            "summary": "A rough map points north to the Spectral Clearing and the Lost Ward Circle. Faded instructions for the clearing's faerie circle show how to scatter dust of disappearance and leave a token of the lost.",
             "check": {
               "stat": "skill:investigation",
               "dc": 15
@@ -731,7 +731,7 @@
           },
           {
             "name": "Stone tablet fragment",
-            "summary": "A broken piece of the same binding ritual: offerings of earth and flame. The line after them breaks off."
+            "summary": "A broken piece of the same ritual: scatter dust of disappearance. The next line breaks off."
           }
         ],
         "leads": [
@@ -802,7 +802,7 @@
         "The spirit tries to convey information about 'the binding failing' and 'shadows escaping their chains'.",
         "Recent bootprints and a scrap of blue fabric belonging to Scout Elen indicate her recent passage and link the party's quest to her disappearance.",
         "Map etched into the altar points north to the Spectral Clearing and Lost Ward Circle, locations key to restoring the wards.",
-        "Ritual carvings on the altar provide faded instructions for a binding ritual requiring offerings of earth, flame, and living memory.",
+        "Ritual carvings on the altar show how to renew the clearing's faerie circle by scattering dust of disappearance and leaving a token of the lost.",
         "Restoring the shrine's protective ward would lift the oppressive atmosphere and strengthen the party against fear effects.",
         "An echo of blood sacrifice lingers around the altar, suggesting darker rituals have been performed recently."
       ],
@@ -1084,7 +1084,7 @@
         "readables": [
           {
             "name": "Faerie circle runes",
-            "summary": "The runes are a partial ritual. Scattering dust of disappearance and leaving a token of the lost renews the circle's warding.",
+            "summary": "The runes are a partial ritual. Scattering dust of disappearance and leaving Elen's torn cloak clasp as a token of the lost renews the circle's warding.",
             "check": {
               "stat": "skill:arcana",
               "dc": 16

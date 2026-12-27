@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The shrine in Keep of Doom teaches the clearing's ritual, and the journal gives local leads on the way through the keep (#2577).
 - Keep of Doom now counts reaching the hidden entrance and entering the keep separately, and treats the scout's echoes as local phenomena (#2577).
 ## [1.2.65] - 2026-12-27
 
