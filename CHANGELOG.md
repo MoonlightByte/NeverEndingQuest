@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Quest directions now agree during reply review, and loading an earlier save clears later quest endings from the journal (#2577).
+
 ## [1.2.65] - 2026-12-27
 
 ### Added

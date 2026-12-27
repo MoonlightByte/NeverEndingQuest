@@ -593,15 +593,18 @@ def _player_entries(plot_data, texts):
     return quests
 
 
-def _stored_texts(derived):
-    """{id: the text for the player that this stored journal has of it}."""
+def _stored_texts(derived, current=None):
+    """Keep a reopened quest's title, never its former ending or private plot text."""
     texts = {}
     quests = derived.get("quests") if isinstance(derived, dict) else None
     for quest_id, quest in (quests if isinstance(quests, dict) else {}).items():
         sides = quest.get("sideQuests") if isinstance(quest, dict) else None
         for key, entry in ((quest_id, quest), *(sides if isinstance(sides, dict) else {}).items()):
             text = entry.get("playerDescription") if isinstance(entry, dict) else None
-            if isinstance(text, str) and text.strip():
+            if (current and key in current and isinstance(entry, dict)
+                    and entry.get("status") in ("completed", "failed") and entry["status"] != current[key].get("status")):
+                texts[key] = ""
+            elif isinstance(text, str) and (current is not None or text.strip()):
                 texts[key] = text
     return texts
 
@@ -681,9 +684,9 @@ def _build_player_quests(module_name, plot_data, source_digest, *, stored=None, 
             if not reformatted:
                 error(f"FAILURE: Could not reformat batch after {max_attempts} attempts", category="quest_formatting")
                 # What the player has read stays; the original description only without it
-                older = _stored_texts(stored)
+                older = _stored_texts(stored, quests_to_format)
                 for qid in batch_ids:
-                    all_reformatted[qid] = older.get(qid) or quests_to_format[qid].get('description', '')
+                    all_reformatted[qid] = older.get(qid, quests_to_format[qid].get('description', ''))
                 player_quests[JOURNAL_OWED_FIELD] = True
         
         # Build the final player quests structure
@@ -774,8 +777,8 @@ def refresh_staged_player_quest_source(receipt):
 
 
 def _as_of_now(module_name, derived):
-    """The stored journal with the titles and statuses of now: what the player once read of a
-    quest is still told in those words. Only a quest without any stored text has the author's.
+    """The stored journal with current titles and statuses. Drop superseded endings.
+    Only a quest without any stored text has the author's.
     None before the first turn of a game: its journal is not written yet."""
     from core.nql import occupants
     from utils import quest_record
@@ -785,9 +788,10 @@ def _as_of_now(module_name, derived):
     plot = quest_record.module_plot(module_name)
     if quest_record.quest_view(module_name) is None or not isinstance(plot, dict):
         return derived  # the engine cannot say: as it was last written
-    texts = _stored_texts(derived)
+    begun = _begun(plot)
+    texts = _stored_texts(derived, begun)
     return {**derived, "quests": _player_entries(plot, {
-        key: texts.get(key, entry.get("description", "")) for key, entry in _begun(plot).items()})}
+        key: texts.get(key, entry.get("description", "")) for key, entry in begun.items()})}
 
 
 def load_current_player_quests(module_name):
@@ -796,7 +800,7 @@ def load_current_player_quests(module_name):
     UI/catalog readers should use this entry point instead of loading the
     derived JSON directly. When the persisted source digest is not that of the
     plot now, or the plot is busy, the stored texts are shown with the statuses
-    of now: never the author's text of a quest that the player has read of.
+    of now, omitting endings for steps that have since reopened.
     """
     try:
         path_manager = ModulePathManager(module_name)
