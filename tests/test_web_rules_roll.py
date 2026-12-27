@@ -228,6 +228,35 @@ def test_opening_offer_expires_when_read_answered(game, monkeypatch, answer):
         again.disconnect()
 
 
+def test_yield_question_visible_on_reconnect_only_until_answer(game, monkeypatch):
+    from core.managers import combat_manager as combat
+    from web import shared_state
+
+    web, queue = game
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "_opening_action_notice", None)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+
+    def answer(_):
+        page = web.socketio.test_client(web.app)
+        try:
+            offer = received(page, "cached_messages")[-1]
+            assert offer["type"] == "system" and offer not in web.message_cache
+            prefix, suffix = combat._HERO_YIELD_QUESTION.split("%s")
+            code = offer["content"].removeprefix(prefix).removesuffix(suffix)
+            page.emit("user_input", {"input": code})
+            assert queue.qsize() == 1
+            line = web.WebInput(queue).readline()
+            assert received(page, "opening_action_closed") == {"message_id": offer["message_id"]}
+            return line
+        finally:
+            page.disconnect()
+
+    monkeypatch.setattr(combat, "input", answer, raising=False)
+    assert combat._read_yield_choice({"id": 1}) == (None, ({"id": 1}, True))
+    assert web._opening_action_notice is None
+
+
 def test_early_answer_does_not_leave_an_offer_in_the_output_queue(game, monkeypatch):
     from core.managers.combat_manager import _offer_opening_action
     from web import shared_state

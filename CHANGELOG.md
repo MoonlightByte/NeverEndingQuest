@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- In combat, the game asks you to confirm before your hero surrenders (#2577).
+
 ## [1.2.64] - 2026-12-27
 
 ### Fixed

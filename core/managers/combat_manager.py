@@ -280,6 +280,7 @@ def _save_combat_history_under_invocation(invocation_claim, history, timeout_sec
         timeout_seconds=timeout_seconds,
     )
 from core.managers.combat_transaction import (
+    HeroYieldPending,
     acknowledge_delivery,
     CombatLeaseBusy,
     CombatTransactionError,
@@ -1791,6 +1792,31 @@ def recover_pending_combat_output():
     # a receipt after the loop selects it but before orchestration re-inspects
     # state. Stable cache IDs make repeated reconnect delivery idempotent.
     return True
+
+
+_HERO_YIELD_QUESTION = "Surrender and leave this fight? Type %s to confirm, or type another action."
+
+
+def _read_yield_choice(question):
+    """Use a fresh menu code for this read, even on Load of the same offer."""
+    import uuid
+    from utils.player_notice import show_player_notice
+
+    code = "YIELD-" + uuid.uuid4().hex[:6].upper()
+    # Same one-read lifetime as a declared action: visible on reconnect
+    # until answered, then retired. Never put a confirmation in the box.
+    show_player_notice(_HERO_YIELD_QUESTION % code, opening_action=True)
+    with memory_wait_budget.player_prompt():
+        answer = input("").strip()
+    if answer == code:
+        return None, (question, True)
+    return answer, (question, False)
+
+
+def _yield_control(line):
+    """Recognize only the complete reserved menu token, including stale ones."""
+    return (len(line) == 12 and line[:6] == "YIELD-"
+            and all(c in "0123456789ABCDEF" for c in line[6:]))
 
 
 def _offer_opening_action(text):
@@ -5726,6 +5752,7 @@ This is narration only. Do not advance the round or apply any combat action."""
        down_table_talk = None
        weapon_roll_prompt = None
        weapon_roll_answer = None
+       yield_answer = None
        if agentic_mode:
            agentic_recovery = recovery_action(encounter_data)
            # D-242-A round boundary: while the human is down, before the
@@ -5926,7 +5953,17 @@ This is narration only. Do not advance the round or apply any combat action."""
            presentation_turn_window = list(automatic_turn_window)
        if presentation_skipped_player_notice is None:
            presentation_skipped_player_notice = skipped_player_notice
-       if automatic_initiative_step:
+       if agentic_mode and (agentic_recovery.get("pendingTurn") or {}).get("stage") == "yield_pending":
+           raise_if_save_stopped()
+           offer = agentic_recovery["pendingTurn"]["yieldOffer"]
+           try:
+               user_input_text, yield_answer = _read_yield_choice(offer["question"])
+           except EOFError:
+               break
+           if yield_answer[1]:
+               user_input_text = offer["preview"]["deliveryContext"]["historyInput"]
+           carried_line = held_words = None
+       elif automatic_initiative_step:
            required_actors = ", ".join(automatic_turn_window)
            if agentic_mode and agentic_recovery["action"] == "apply_staged_events":
                user_input_text = (
@@ -6038,6 +6075,8 @@ This is narration only. Do not advance the round or apply any combat action."""
        
        # Skip empty input to prevent infinite loop
        if not user_input_text or not user_input_text.strip():
+           continue
+       if agentic_mode and not automatic_initiative_step and _yield_control(user_input_text.strip()):
            continue
 
        if agentic_mode and not automatic_initiative_step:
@@ -6408,7 +6447,12 @@ This is narration only. Do not advance the round or apply any combat action."""
                        npc_voice_intents=npc_voice_intents,
                        invocation_claim=invocation_claim,
                        weapon_roll_text=weapon_roll_answer,
+                       **({"yield_answer": yield_answer} if yield_answer is not None else {}),
                    )
+               except HeroYieldPending:
+                   # The next read owns the question. Neither it nor the
+                   # answer belongs in history or in the planner's input.
+                   continue
                except (LiveProviderSuperseded, InvocationSupersededError) as exc:
                    # A supersession no Load/Reset/Exit owns must not end the
                    # fight silently: pause this turn and keep it (#990).

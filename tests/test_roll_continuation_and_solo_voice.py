@@ -1950,7 +1950,7 @@ def save_window(tmp_path, monkeypatch):
             "requiresPlayerInput": {"kind": "roll", "phase": "save", "die": "1d20",
                                     "saverId": _ACTOR, "dc": 0, "prompt": "Wrong request"}}
 
-    def play(line, *drafts, face=14, second=False):
+    def play(line, *drafts, face=14, second=False, yield_answer=None):
         if not path.exists():
             if second:
                 enc["creatures"].append(dict(enc["creatures"][1], combatantId="c", name="Guard", initiative=5))
@@ -1962,7 +1962,7 @@ def save_window(tmp_path, monkeypatch):
         def scripted(encounter, characters, pending, player_input, **kwargs):
             calls.append(kwargs["correction"])
             if not remaining:
-                pytest.fail("Unexpected T096")
+                pytest.fail("Unexpected T096 %r" % calls[-1])
             draft = deepcopy(remaining.pop(0))
             if not isinstance(draft, list):
                 draft = [draft] + [dict(actorId=c["combatantId"], mode="known", action="defend")
@@ -1971,9 +1971,111 @@ def save_window(tmp_path, monkeypatch):
 
         return co.execute_agentic_turn(str(path), [c["combatantId"] for c in enc["creatures"]], {},
                                        {"Tessa": sheet, "Bandit": {"savingThrows": {"dexterity": 1}}},
-                                       line, intent_provider=scripted, narrator=lambda *a, **k: "The bandit turns.")
+                                       line, intent_provider=scripted, narrator=lambda *a, **k: "The bandit turns.",
+                                       yield_answer=yield_answer)
 
     return play, calls, path, cast, sheet
+
+
+@pytest.mark.parametrize("mode", ["known", "adjudicated"])
+def test_hero_yield_waits_for_this_question_only(save_window, mode):
+    import json
+    from core.managers import combat_orchestrator as co
+    from core.managers.combat_transaction import inspect_recovery
+
+    play, calls, path, _, _ = save_window
+    line = "Warden, surrender the three smithies."
+    drafts = [dict(actorId=_ACTOR, action="yield", mode=mode)]
+    if mode == "known":  # The existing human-mode correction still comes first.
+        drafts.append(dict(drafts[0], mode="adjudicated"))
+    with pytest.raises(co.HeroYieldPending):
+        play(line, *drafts)
+    saved = path.read_bytes()
+    enc = json.loads(saved)
+    assert enc["creatures"][0]["status"] == "alive"
+    assert not enc["combatState"]["appliedEventIds"]
+    pending = inspect_recovery(str(path))["pendingTurn"]
+    assert pending["stage"] == "yield_pending" and pending["events"] == []
+    question = pending["yieldOffer"]["question"]
+    stale = [(dict(question, **{key: "other"}), True) for key in question]
+    for wrong in [None, (question, 1), *stale]:
+        with pytest.raises(co.HeroYieldPending):
+            play("Continue", yield_answer=wrong)
+        assert path.read_bytes() == saved
+    path.write_bytes(saved)
+    outcome = play("", yield_answer=(question, True))
+    assert outcome["historyInput"] == line
+    hero = outcome["encounter"]["creatures"][0]
+    assert (hero["status"], hero["resolution"], hero["currentHitPoints"]) == ("defeated", "yielded", 12)
+    committed = path.read_bytes()
+    with pytest.raises(co.HeroYieldPending):
+        play("", yield_answer=(question, True))
+    assert path.read_bytes() == committed
+    assert len(calls) == len(drafts)
+
+
+def test_replacing_hero_yield_keeps_initiative_and_retires_choice(save_window):
+    from core.managers import combat_orchestrator as co
+    from core.managers.combat_transaction import inspect_recovery
+
+    play, calls, path, _, _ = save_window
+    proposal = dict(actorId=_ACTOR, action="yield", mode="adjudicated")
+    with pytest.raises(co.HeroYieldPending):
+        play("Parley", proposal)
+    def question():
+        return inspect_recovery(str(path))["pendingTurn"]["yieldOffer"]["question"]
+    first = question()
+    with pytest.raises(co.HeroYieldPending):
+        play("Wait", proposal, yield_answer=(first, False))
+    second = question()
+    assert second["questionId"] != first["questionId"] and second["turnId"] == first["turnId"]
+    with pytest.raises(co.HeroYieldPending):
+        play("", yield_answer=(first, True))
+    result = play("Guard", dict(actorId=_ACTOR, action="defend", mode="adjudicated"), yield_answer=(second, False))
+    assert result["historyInput"] == "Guard"
+    assert result["encounter"]["creatures"][0]["status"] == "alive"
+    assert result["events"][0]["intent"]["action"] == "defend"
+    assert calls == [None, None, None]
+
+
+@pytest.mark.parametrize("who,action", [(_ACTOR, "flee"), ("b", "yield")])
+def test_other_exits_need_no_confirm(save_window, who, action):
+    play, calls, _, _, _ = save_window
+    result = play("Guard", [dict(actorId=a, action=action if a == who else "defend",
+                                 mode="adjudicated" if a == _ACTOR else "known")
+                            for a in (_ACTOR, "b")])
+    assert calls == [None]
+    assert next(c for c in result["encounter"]["creatures"] if c["combatantId"] == who)["status"] == "defeated"
+
+
+@pytest.mark.parametrize("kind,controller", [("npc", "actor_agent"), ("npc", "human"), ("player", "actor_agent")])
+def test_only_the_players_own_hero_needs_yield_consent(kind, controller):
+    from core.managers.combat_transaction import _yielding_hero
+
+    encounter, _, _ = _dagger_window()
+    encounter["creatures"][0]["type"] = kind
+    encounter["combatState"] = {"controllers": {_ACTOR: {"controller": controller}}}
+    assert _yielding_hero(encounter, [{"actorId": _ACTOR, "outcome": {"kind": "yield"}}]) is None
+
+
+def test_yield_terminal_confirmation_is_an_exact_menu_answer(monkeypatch, capsys):
+    from core.managers import combat_manager as combat
+    from web import shared_state
+
+    monkeypatch.setattr(shared_state, "_player_output_sink", None)
+    question = {"questionId": "q"}
+
+    def read(_):
+        shown = capsys.readouterr().out
+        prefix, suffix = combat._HERO_YIELD_QUESTION.split("%s")
+        code = shown.split(prefix)[-1].split(suffix)[0]
+        assert combat._yield_control(code)
+        return code
+
+    monkeypatch.setattr(combat, "input", read, raising=False)
+    assert combat._read_yield_choice(question) == (None, (question, True))
+    monkeypatch.setattr(combat, "input", lambda _: "Ask the warden to surrender.", raising=False)
+    assert combat._read_yield_choice(question) == ("Ask the warden to surrender.", (question, False))
 
 
 @pytest.mark.parametrize("face", [14, 4])
@@ -8419,7 +8521,67 @@ def refused_fight(tmp_path, monkeypatch):
         return seen
 
     seen.play, seen.ids = play, ids
+    seen.start, seen.party, seen.path = first, party, path
     return seen
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_fight_reads_yield_only_while_offered(refused_fight, monkeypatch, confirm):
+    import json
+    from types import SimpleNamespace
+    from core.ai import combat_agent
+    from core.managers import combat_manager as combat
+    from web import shared_state
+
+    world = refused_fight
+    world.start("Pip")
+    sent, notices, answers = [], [], []
+    def state():
+        return json.loads(world.path.read_text())["combatState"]
+
+    def read(_prompt):
+        if not sent:
+            return "Offer terms."
+        assert len(answers) < 3
+        notice = notices[-1]
+        assert notice["type"] == "system" and notice["opening_action"] is True
+        assert state()["pendingTurn"]["stage"] == "yield_pending"
+        prefix, suffix = combat._HERO_YIELD_QUESTION.split("%s")
+        code = notice["content"].removeprefix(prefix).removesuffix(suffix)
+        assert combat._yield_control(code)
+        answers.append(code)
+        if len(answers) == 1:
+            raise EOFError  # leave at the prompt, reopen this saved fight
+        if len(answers) == 2:
+            return answers[0]  # duplicate from a retired read
+        return code if confirm else "Take cover."
+
+    def request(task, _fn, **kwargs):
+        if task == "T097":
+            raise KeyboardInterrupt  # inspect the actual committed delivery
+        assert task == "T096"
+        sent.append(json.loads(kwargs["messages"][-1]["content"])["playerInput"])
+        assert len(sent) <= 2
+        content = {"stateVersion": 0, "intents": [
+            dict(actorId=world.ids[0], mode="adjudicated", action="yield" if len(sent) == 1 else "defend"),
+            dict(actorId=world.ids[1], mode="known", action="defend")]}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(content)))])
+
+    monkeypatch.setattr(combat, "input", read, raising=False)
+    monkeypatch.setattr(combat, "capture_and_fanout", lambda *a, **k: SimpleNamespace(usage=None, model="m", choices=[
+        SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"combat_round": 1, "narration": "It waits.", "actions": []}'))]))
+    monkeypatch.setattr(combat_agent, "capture_and_fanout", request)
+    monkeypatch.setattr(shared_state, "_player_output_sink", lambda e: notices.append(e) or True)
+    combat.run_combat_simulation("RO01-E1", world.party, {"name": "Post", "locationId": "RO01"})
+    assert state()["pendingTurn"]["stage"] == "yield_pending"
+    with pytest.raises(KeyboardInterrupt):
+        combat.run_combat_simulation("RO01-E1", world.party, {"name": "Post", "locationId": "RO01"})
+    assert len(set(answers)) == 3
+    assert sent == ["Original player action: Offer terms."] + ([] if confirm else ["Original player action: Take cover."])
+    delivery = state()["pendingDelivery"]
+    assert delivery["historyInput"] == ("Offer terms." if confirm else "Take cover.")
+    assert delivery["events"][0]["intent"]["action"] == ("yield" if confirm else "defend")
+    assert not any(code in world.path.read_text() for code in answers)
 
 
 def test_a_refused_action_stays_in_the_fight_and_the_next_line_counts(refused_fight):
