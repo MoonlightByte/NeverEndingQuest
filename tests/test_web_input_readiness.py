@@ -32,10 +32,11 @@ def runtime(monkeypatch):
     monkeypatch.setattr(sm, '_input_poll_hook', None)
     paused = [False]
     source = ROOT / 'web/web_interface.py'
-    node = next(n for n in ast.parse(source.read_text(encoding='utf-8')).body
-                if isinstance(n, ast.ClassDef) and n.name == 'WebInput')
+    # The reader checks every queued value against the real surrender button type.
+    nodes = [n for n in ast.parse(source.read_text(encoding='utf-8')).body
+             if isinstance(n, ast.ClassDef) and n.name in ('_HeroYieldClick', 'WebInput')]
     env = {'queue': queue, '_opening_action_notice': None, '_web_gameplay_paused': lambda: paused[0]}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), env)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), env)
     return SimpleNamespace(sm=sm, manager=manager, events=events, provider=provider,
                            paused=paused, Input=env['WebInput'])
 
