@@ -12415,6 +12415,21 @@ def test_a_possible_early_gift_only_warns_the_author(tmp_path, gated):
         dict(code="itemOrder", stage="published", itemKey="iron_ring", needsAt="PP001", givenAt="PP002")])
 
 
+@pytest.mark.parametrize("error", [RuntimeError, RecursionError, MemoryError])
+def test_a_failed_item_check_is_not_a_clean_report(forge_writer, monkeypatch, error):
+    def fail(*args):
+        yield {"code": "partial"}
+        raise error("private detail")
+
+    it = forge_writer
+    assert it.plan(_forge_answer())
+    monkeypatch.setattr(it.w, "_item_order", fail)
+    folder, written = it.publish()
+    assert written == ["PP001", "SQ001", "PP002"] and len(it.sent) == 1
+    assert _forge_read(folder, "validation_report.json")["itemOrderAdvisories"] == [
+        {"code": "detectorFailed", "detector": "_item_order"}]
+
+
 def test_three_smithies_are_lit_with_the_coke_that_lies_in_one_of_them(forge_writer):
     from core.validation.validate_module_files import ModuleValidator
     from utils import quest_parts

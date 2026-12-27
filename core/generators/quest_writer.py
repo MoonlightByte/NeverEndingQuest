@@ -890,6 +890,12 @@ def _report_item_order(builder, folder, adv, module, answer):
 
     try:
         rows = list(_item_order(adv, module, answer, getattr(builder, "_quest_rounds", ())))
+    except _stops():
+        raise
+    except Exception:
+        rows = [dict(code="detectorFailed", detector="_item_order")]
+
+    try:
         if rows:
             path = folder / "validation_report.json"
             report = json.loads(path.read_bytes()) if path.exists() else {}
