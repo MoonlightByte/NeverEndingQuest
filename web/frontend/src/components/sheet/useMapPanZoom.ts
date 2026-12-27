@@ -17,6 +17,16 @@ export interface ViewBox {
 /** The full 1200x900 map canvas, in mapper-lib's fixed coordinate space. */
 export const FULL_VB: ViewBox = { x: 0, y: 0, w: 1200, h: 900 }
 
+// A projected grid intentionally omits coordinates beyond the frontier.
+// With no discoveries the mapper would try to anchor scenery to a missing
+// room. Keep the surface fully fogged until there is a place to draw.
+export function hasDiscoveries(data: MapDataPayload) {
+  const seen = new Set(data.revealed)
+  return data.map.rooms.some((room) =>
+    seen.has(room.id) && (!data.map.grid || /^X\d+Y\d+$/.test(room.coordinates ?? '')),
+  )
+}
+
 /**
  * Fix round 1 (F3): survives MapTab unmount/remount -- e.g. switching away
  * from the Map tab and back -- so a remount can `setRevealed()` the fresh

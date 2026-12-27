@@ -107,6 +107,20 @@ export function terrain(area: MapDataPayload['area']) {
 }
 
 export type Site = { room: MapRoom; x: number; y: number }
+
+// The mapper lays out the grid in a 1040 × 640 region. Keep exploration
+// distance fixed in that space, independent of zoom or the number of pins.
+export function clearingRadius(grid: MapDataPayload['map']['grid']) {
+  if (!grid || !(grid.cols > 0 && grid.rows > 0)) return 176
+  return Math.min(235, (1040 / grid.cols) * 0.86, (640 / grid.rows) * 0.86)
+}
+
+export function fullyExplored(data: MapDataPayload) {
+  if (!data.map.rooms.length || (data.undiscoveredCount ?? 0) > 0) return false
+  const seen = new Set(data.revealed)
+  return data.map.rooms.every((r) => seen.has(r.id))
+}
+
 // Only look one hop out from named, revealed origins. Two roads that
 // converge in the fog are still two different choices for the player.
 export function unexploredExits(data: MapDataPayload) {
@@ -135,11 +149,20 @@ export function mapGeometry(data: MapDataPayload, svg: SVGSVGElement) {
     if (anchor) anchors.set(id, anchor)
   }
   const revealed = new Set(data.revealed)
+  const hidden = [...anchors].filter(([id]) => !revealed.has(id)).map(([, p]) => p)
+  const reach = clearingRadius(data.map.grid)
   const sites = data.map.rooms.flatMap((room) => {
     const anchor = anchors.get(room.id)
-    return anchor && revealed.has(room.id) && room.name ? [{ room, ...anchor }] : []
+    if (!anchor || !revealed.has(room.id) || !room.name) return []
+    // The mapper offsets landmarks within their grid cells. Keep the
+    // feathered edge short of even the closest offset frontier landmark.
+    let radius = reach
+    for (const p of hidden) {
+      radius = Math.min(radius, Math.hypot(anchor.x - p.x, anchor.y - p.y) * 0.86)
+    }
+    return [{ room, ...anchor, radius }]
   })
-  return { exits, anchors, sites }
+  return { exits, anchors, sites, hidden }
 }
 
 // Project just the bearing. A question mark is a trailhead, never a

@@ -234,6 +234,45 @@ body .atlas-surface .atlas-tools button:hover,
     radial-gradient(ellipse at center, #00121a10 34%, #03151e59 74%, #041927b8 105%),
     linear-gradient(#05121a60, transparent 21%, transparent 80%, #02142071);
 }
+.atlas-fog {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+[data-map-theme='night'] .atlas-fog image {
+  opacity: 0.56;
+}
+/* The chart has no landscape. Put a tint on the paper beneath the
+   existing ink, labels and compass, leaving the mapper in charge of exits. */
+[data-chart='true'] .atlas-window {
+  background: var(--map-bg);
+}
+.atlas-window > .atlas-fog:has(+ .neq-map-stage) {
+  opacity: 0.33;
+}
+[data-map-theme='night'] .atlas-window > .atlas-fog:has(+ .neq-map-stage) {
+  opacity: 0.85;
+}
+.atlas-fog + .neq-map-stage {
+  background: transparent;
+}
+.atlas-fog + .neq-map-stage > svg[data-mapper] > rect:first-of-type {
+  fill: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-fog [data-new='true'] {
+    animation: lift-mist 650ms ease-out;
+  }
+}
+@keyframes lift-mist {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 /* Preserve the quiet center and edge details of the bundled map art in both orientations. */
 [data-framed='true'] .atlas-ground {
   background-size: 100% 100%;
@@ -266,6 +305,7 @@ body .atlas-surface .atlas-tools button:hover,
 }
 .atlas-trails path {
   fill: none;
+  vector-effect: non-scaling-stroke;
   stroke-linecap: round;
 }
 .atlas-under {

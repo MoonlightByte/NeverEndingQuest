@@ -13,7 +13,7 @@ import { MapSurface } from './Atlas'
  * shrink (e.g. a campaign reset re-fogging rooms) can't be expressed as an
  * animated delta, so it goes through `setRevealed` instead of `reveal()`.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createMap, type MapperHandle } from 'mapper-lib'
 import { useWorld } from '../../stores'
 import { useSettings } from '../../stores/settings'
@@ -25,6 +25,7 @@ import {
   computeAutoFitViewBox,
   diffReveals,
   focusRoom,
+  hasDiscoveries,
   mapTabCache as cache,
   setViewBox,
   structuralKey,
@@ -82,11 +83,12 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
     setCamera(vb)
   }
 
-  useEffect(() => {
+  // Apply a smaller reveal set before the browser can paint the old chart.
+  useLayoutEffect(() => {
     const el = stageRef.current
     if (!el) return
 
-    if (!mapData) {
+    if (!mapData || !hasDiscoveries(mapData)) {
       // F5: nothing to show (no active area yet, or a campaign reset) --
       // tear down any previously rendered map rather than leaving a stale
       // one sitting under the placeholder overlay.
@@ -106,7 +108,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
       // N14: the modal renders off `expanded && mapData`, so leaving
       // `expanded` true here would spring the full-screen view back open the
       // moment a new payload arrives. Closing the map closes the modal.
-      setExpanded(false)
+      if (!mapData) setExpanded(false)
       return
     }
 
@@ -231,7 +233,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
   // NOT clear keyRef/cache (F3) -- the next mount's effect run detects the
   // missing handle via `!handleRef.current` above and rebuilds, but reuses
   // the cached revealed/view state instead of animating from scratch.
-  useEffect(
+  useLayoutEffect(
     () => () => {
       panZoomCleanupRef.current?.()
       panZoomCleanupRef.current = null

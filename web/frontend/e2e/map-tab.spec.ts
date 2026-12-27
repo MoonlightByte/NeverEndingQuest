@@ -44,6 +44,55 @@ test('Map tab renders a real fog-of-war SVG from a server-shaped payload', async
   await page.screenshot({ path: info.outputPath('map.png') })
 })
 
+test('whole area exposes terrain at discoveries only, even if the fog texture fails', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/play/')
+  await page.getByRole('tab', { name: 'Map' }).click()
+  await page.getByTitle('Whole area').click()
+  const world = page.locator('.atlas-paint')
+  await expect(world.locator('.fog-clearing')).toHaveCount(3)
+  await expect(world.locator('.fog-route')).toHaveCount(2)
+  // A bright test surface under the mask makes leaks measurable without
+  // depending on a particular illustration, font or reference screenshot.
+  await page.addStyleTag({
+    content: `
+      .atlas-paint .atlas-ground { background: magenta !important; filter: none !important }
+      .atlas-ground img, .atlas-fog image, .atlas-pin, .atlas-mist, .atlas-trails, .atlas-compass,
+      .atlas-controls { visibility: hidden !important }
+    `,
+  })
+  const image = await world.screenshot()
+  const samples = await page.evaluate(async (base64) => {
+    const img = new Image()
+    img.src = 'data:image/png;base64,' + base64
+    await img.decode()
+    const ctx = document.createElement('canvas').getContext('2d')!
+    ctx.canvas.width = img.width
+    ctx.canvas.height = img.height
+    ctx.drawImage(img, 0, 0)
+    const red = (x: number, y: number) =>
+      ctx.getImageData((x * img.width) / 1200, (y * img.height) / 900, 1, 1).data[0]
+    const rooms = [...document.querySelectorAll<SVGGElement>('svg[data-mapper] [data-room][data-anchor]')]
+    return {
+      centers: rooms.map((group) => {
+        const [x, y] = group.dataset.anchor!.split(',').map(Number)
+        return { id: group.dataset.room!, red: red(x, y) }
+      }),
+      routes: [...document.querySelectorAll<SVGPathElement>('.atlas-track')].map((path) => {
+        const mid = path.getPointAtLength(path.getTotalLength() / 2)
+        return red(mid.x, mid.y)
+      }),
+    }
+  }, image.toString('base64'))
+  expect(samples.centers).toHaveLength(6)
+  for (const { id, red } of samples.centers) {
+    if (['A01', 'A02', 'A03'].includes(id)) expect(red, id).toBeGreaterThan(230)
+    else expect(red, id).toBeLessThan(20)
+  }
+  expect(samples.routes).toHaveLength(2)
+  for (const red of samples.routes) expect(red).toBeGreaterThan(200)
+})
+
 test('theme toggle persists across reload and the expand view opens and closes', async ({ page }, info) => {
   await page.goto('/play/')
   await expect(page.getByLabel('Connected')).toBeVisible({ timeout: 15_000 })
@@ -74,6 +123,7 @@ test('phone map can inspect, rotate, center and return to the unfinished turn', 
   await page.locator('.mq-list').getByText('Map', { exact: true }).click()
   const world = page.locator('.atlas-paint')
   await expect(world.locator('.atlas-pin')).toHaveCount(3)
+  await expect(world.locator('.fog-clearing')).toHaveCount(3)
   await expect(world.locator('.atlas-track')).toHaveCount(2)
   await expect(world.locator('.atlas-frontier')).toHaveCount(4)
   await expect(page.locator('.atlas-exits')).toHaveCount(2)
@@ -98,6 +148,7 @@ test('phone map can inspect, rotate, center and return to the unfinished turn', 
   await page.getByRole('button', { name: 'Map options' }).click()
   await page.getByTitle('Show original chart').click()
   await expect(world).toHaveCount(0)
+  await expect(page.locator('.fog-clearing')).toHaveCount(3)
   await expect(page.locator('svg[data-mapper]')).toBeVisible()
   await page.getByRole('button', { name: 'Back to story' }).click()
   await expect(draft).toHaveValue('I check the map.')
@@ -125,6 +176,9 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   await expect(page.locator('.atlas-pin')).toHaveCount(3)
   await page.getByTitle('Expand map').click()
   await expect(page.locator('.atlas-pin')).toHaveCount(6)
+  await expect(page.locator('.fog-clearing')).toHaveCount(6)
+  const masks = await page.locator('.atlas-fog mask').evaluateAll((nodes) => nodes.map((el) => el.id))
+  expect(new Set(masks).size).toBe(2)
   await expect.poll(() => !!publish).toBe(true)
   const { default: original } = await import('../src/components/sheet/__fixtures__/mapDataMidReveal.json', {
     with: { type: 'json' },
@@ -187,6 +241,8 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   }
   publish!(shrunk)
   await expect(page.locator('.atlas-pin')).toHaveCount(2)
+  await expect(page.locator('.fog-clearing')).toHaveCount(2)
+  await expect(page.locator('.fog-route')).toHaveCount(0)
   await expect(page.locator('.atlas-track')).toHaveCount(0)
   await expect(page.locator('.neq-notes-row')).toHaveCount(2)
   await expect(page.locator('.neq-notes-row img[data-bundled=true]')).toHaveCount(2)
@@ -316,6 +372,7 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
   publish!(base)
   const floor = page.locator('.interior-map')
   await expect(floor.locator('.floor-chamber')).toHaveCount(3)
+  await expect(floor.locator('.atlas-fog')).toHaveCount(0)
   await expect(floor.locator('.floor-passage')).toHaveCount(2)
   await expect(floor.getByRole('button', { name: 'Passage to Chapel' })).toHaveCount(0)
   await floor.getByRole('button', { name: 'Passage to Hall' }).click()
@@ -337,6 +394,7 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
     },
   })
   await expect(floor.locator('.floor-chamber')).toHaveCount(1)
+  await expect(floor.locator('.fog-clearing')).toHaveCount(1)
   await expect(floor.locator('.floor-door')).toHaveCount(0)
   await expect(floor.locator('.floor-unknown')).toHaveAccessibleName('Unexplored exit from Study')
   await expect(floor).not.toContainText(/Hall|Chapel/)

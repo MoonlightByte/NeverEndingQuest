@@ -16,7 +16,7 @@ import { MapSurface } from './Atlas'
  * the background out of the tab order while the dialog is open) can't
  * disable the dialog itself.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createMap, type MapperHandle } from 'mapper-lib'
 import type { MapTheme } from '../../stores'
@@ -28,6 +28,7 @@ import {
   applyCurrentMarker,
   computeAutoFitViewBox,
   focusRoom,
+  hasDiscoveries,
   setViewBox,
   structuralKey,
   wirePanZoom,
@@ -72,9 +73,18 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, warnin
 
   // DialogShell owns nested inertness, focus and scroll locking.
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = stageRef.current
     if (!el) return
+    if (!hasDiscoveries(mapData)) {
+      handleRef.current?.destroy()
+      handleRef.current = null
+      keyRef.current = ''
+      setDrawing(null)
+      setFocusedRowId(null)
+      setCamera(FULL_VB)
+      return
+    }
 
     // The palette is baked into the rendered SVG by createMap, so a theme
     // change is a rebuild trigger just like a structural one.
@@ -134,7 +144,7 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, warnin
   // StrictMode-safe teardown: removes the pan/zoom listeners and destroys the
   // rendered SVG once, on unmount. The effect above then rebuilds on a
   // remount because `handleRef.current` is null.
-  useEffect(
+  useLayoutEffect(
     () => () => {
       panZoomCleanupRef.current?.()
       panZoomCleanupRef.current = null

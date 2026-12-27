@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { SIZE } from './interiorArt'
+import { ExplorationFog } from './ExplorationFog'
 import { floorTile, type InteriorPlan } from './interiorPlan'
 import { FULL_VB, type ViewBox } from './useMapPanZoom'
 import './InteriorMap.css'
@@ -79,21 +80,38 @@ export function InteriorMap({ plan, view, current, focused, onSelect, backdrop, 
   const byId = new Map(rooms.map((r) => [r.room.id, r]))
   const name = (id: string) => byId.get(id)?.room.name || id
   const width = pct(step * 0.76)
+  const position = {
+    left: (-view.x * 100) / view.w + '%',
+    top: (-view.y * 100) / view.h + '%',
+    width: (100 * FULL_VB.w) / view.w + '%',
+    height: (100 * FULL_VB.h) / view.h + '%',
+  }
   return (
     <div className="atlas-paint interior-map" data-across="true" data-ground={terrain}>
-      {backdrop}
+      {plan.complete && backdrop}
       <div className="interior-frame">
-        <div className="interior-camera">
-          <div
-            className="interior-board"
-            data-assembled={!plan.art}
-            style={{
-              left: (-view.x * 100) / view.w + '%',
-              top: (-view.y * 100) / view.h + '%',
-              width: (100 * FULL_VB.w) / view.w + '%',
-              height: (100 * FULL_VB.h) / view.h + '%',
+        {!plan.complete && backdrop && (
+          <div className="interior-camera">
+            <div className="interior-backdrop" style={position}>
+              {backdrop}
+            </div>
+          </div>
+        )}
+        {!plan.complete && (
+          <ExplorationFog
+            sites={rooms}
+            radius={step * 0.8}
+            contain
+            view={{
+              x: (view.x * SIZE) / FULL_VB.w,
+              y: (view.y * SIZE) / FULL_VB.h,
+              w: (view.w * SIZE) / FULL_VB.w,
+              h: (view.h * SIZE) / FULL_VB.h,
             }}
-          >
+          />
+        )}
+        <div className="interior-camera">
+          <div className="interior-board" data-assembled={!plan.art} style={position}>
             {plan.art ? (
               <Painting onArtError={onArtError} plan={plan} current={current} focused={focused} />
             ) : (

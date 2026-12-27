@@ -70,6 +70,56 @@ afterEach(() => {
 })
 
 describe('MapTab (real mapper-lib render, unmocked)', () => {
+  it('covers a blank area, opens only known sites and roads, and restores fog on loading an older save', () => {
+    const blank: MapDataPayload = {
+      ...payload,
+      map: {
+        ...payload.map,
+        rooms: payload.map.rooms.map(({ id }) => ({ id, coordinates: null, connections: [] })),
+      },
+      currentLocationId: null,
+      revealed: [],
+      undiscoveredCount: payload.map.rooms.length,
+    }
+    const display = (mapData: MapDataPayload) => {
+      act(() => {
+        useWorld.setState({ mapData })
+      })
+    }
+    display(blank)
+    const { container } = render(<MapTab />)
+    const count = (selector: string) => container.querySelectorAll(selector).length
+    expect(count('.atlas-fog')).toBe(1)
+    expect(count('svg[data-mapper], .fog-clearing, .atlas-pin')).toBe(0)
+    display(payload)
+    expect(count('.fog-clearing')).toBe(3)
+    expect(count('.fog-route')).toBe(2)
+    expect(count('.atlas-fog [data-new="true"]')).toBe(0)
+    const rooms = payload.map.rooms.map((r) => ({ ...r, name: r.name ?? 'Discovered' }))
+    display({
+      ...payload,
+      map: { ...payload.map, rooms },
+      revealed: [...payload.revealed, 'A04'],
+      undiscoveredCount: 2,
+    })
+    expect(count('.fog-clearing[data-new="true"]')).toBe(1)
+    expect(count('.fog-route[data-new="true"]')).toBe(1)
+    display({
+      ...payload,
+      map: { ...payload.map, rooms },
+      revealed: payload.map.rooms.map((r) => r.id),
+      undiscoveredCount: 0,
+    })
+    expect(count('.atlas-fog')).toBe(0)
+    display({ ...payload, currentLocationId: 'A01', revealed: ['A01'], undiscoveredCount: 5 })
+    expect(count('.fog-clearing')).toBe(1)
+    expect(count('.fog-route')).toBe(0)
+    expect(container.textContent).not.toContain('Discovered')
+    display(blank)
+    expect(count('.atlas-fog')).toBe(1)
+    expect(count('svg[data-mapper], .fog-clearing, .atlas-pin')).toBe(0)
+  })
+
   it('renders svg[data-mapper] with [data-room] groups for a real server-shaped payload', () => {
     act(() => {
       useWorld.setState({ mapData: payload })
