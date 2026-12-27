@@ -5658,7 +5658,7 @@ def _compact_character_evidence(character_records):
 
 
 def _validator_spell_guidance(character_records, party_tracker_data):
-    """r2 13b: the SRD spell entries the DM got, for the player records."""
+    """r2 13b: the SRD spell entries the DM got, for the player records, with what the engine takes as a choice."""
     players = {
         name for name in (party_tracker_data or {}).get("partyMembers", []) if isinstance(name, str)
     }
@@ -5670,7 +5670,7 @@ def _validator_spell_guidance(character_records, party_tracker_data):
             sheet = record.get("sheet")
             if record.get("status") != "available" or record.get("name") not in players or not isinstance(sheet, dict):
                 continue
-            text = sheet_spell_guidance(sheet.get("name") or record.get("name"), sheet)
+            text = sheet_spell_guidance(sheet.get("name") or record.get("name"), sheet, for_review=True)
             if text:
                 blocks.append("\n\n" + text)
     except Exception as exc:  # noqa: BLE001 - evidence never stops a turn
