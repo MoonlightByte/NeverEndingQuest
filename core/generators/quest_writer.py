@@ -1287,7 +1287,7 @@ def predecessors(before, key):
     return sorted(reachable(before, key) - {key})
 
 
-def _lead_gaps(rows, goals, start, edges, public):
+def _gaps_at(rows, goals, start, edges, public):
     """Visit-only handoffs. A later local clue may be listed first. Once a
     pointer retires, can the party reach another clue without finding the
     goal first? Completed deeds and returns need play history, not a walk."""
@@ -1313,17 +1313,23 @@ def _lead_gaps(rows, goals, start, edges, public):
         todo.extend((end, state) for end in edges[here])
 
 
-def progression_faults(module, plot, rooms, declaration):
-    """Authored arrivals and public roads (after clean_leads). Return typed
-    faults for the author. The quest editor owns deeds, not these fields."""
-    from utils import quest_parts, quest_record
+def _detect(name, detector, *args):
+    """Finish one optional check before exposing any of its results."""
+    try:
+        return list(detector(*args))
+    except Exception:
+        return [dict(code="detectorFailed", detector=name)]
+
+
+def _arrival_faults(module, plot, rooms, declaration):
+    from utils import quest_record
 
     start = (declaration.get("start") or {}).get("locationId")
-    edges, public = roads(rooms, declaration), roads(rooms, declaration, openly=True)
+    edges = roads(rooms, declaration)
     blocks = dict(quest_record._typed_blocks(plot, module, declaration.get("arrivals") or ()))
     before = main_requirements(module, plot)
-    for key, parent, entry in quest_record.entries(plot):
-        if parent is not None:
+    for key, parent, _ in quest_record.entries(plot):
+        if parent is not None or key not in blocks:
             continue
         ends = set(blocks.get(key, {}).get("visited", ()))
         for earlier in predecessors(before, key):
@@ -1337,7 +1343,19 @@ def progression_faults(module, plot, rooms, declaration):
                 for place in sorted(via & reachable(edges, start)):
                     if not ends.intersection(reachable(edges, place)):
                         yield key, "noWayOn", earlier, place
-        rows = entry.get("publicLead", {}).get("waypoints", [])
+
+
+def _waypoints(plot):
+    from utils import quest_record
+
+    for key, parent, entry in quest_record.entries(plot):
+        if parent is None:
+            yield key, entry, entry.get("publicLead", {}).get("waypoints", [])
+
+
+def _road_faults(plot, rooms, declaration):
+    edges, public = roads(rooms, declaration), roads(rooms, declaration, openly=True)
+    for key, _, rows in _waypoints(plot):
         for row in rows:
             road = row.get("publicRoad", [])
             for a, b in zip(road, road[1:]):
@@ -1347,59 +1365,102 @@ def progression_faults(module, plot, rooms, declaration):
                         yield key, "hiddenPublicRoad", origin, end
                 if b not in edges[a]:
                     yield key, "wrongWay", a, b
-        for place in sorted(set(_lead_gaps(rows, quest_parts.goals(entry), start, edges, public))):
+
+
+def _lead_gaps(plot, rooms, declaration):
+    from utils import quest_parts
+
+    start = (declaration.get("start") or {}).get("locationId")
+    edges, public = roads(rooms, declaration), roads(rooms, declaration, openly=True)
+    for key, entry, rows in _waypoints(plot):
+        for place in sorted(set(_gaps_at(rows, quest_parts.goals(entry), start, edges, public))):
             yield key, "leadGap", place
 
 
-def _quest_advisories(folder, module, rounds, normalization):
-    """Compare the editor's proposals with what the engine can read, after publication.
-    Never feed this back to the editor. A proposed collision may already have been tidied."""
-    from core.generators.module_generator import unreachable_appearances
-    from utils import quest_leads, quest_parts, quest_record
+def progression_faults(module, plot, rooms, declaration):
+    """Authored arrivals and public roads (after clean_leads). A failed
+    detector returns a typed advisory alongside the usual fault tuples."""
+    yield from _detect("_arrival_faults", _arrival_faults, module, plot, rooms, declaration)
+    yield from _detect("_road_faults", _road_faults, plot, rooms, declaration)
+    yield from _detect("_lead_gaps", _lead_gaps, plot, rooms, declaration)
 
-    adv = Adventure(folder)
-    plot, rooms = adv.plot, adv.rooms
-    quest_leads.clean_leads(plot, list(rooms.values()))
-    for key, code, *details in progression_faults(module, plot, rooms, adv.declaration):
-        yield dict(questId=key, code=code, details=details)
 
-    before = main_requirements(module, plot)
-    blocks = dict(quest_record._typed_blocks(plot, module, adv.declaration.get("arrivals") or ()))
-    parts = quest_parts.declared(plot)
+def _progression_notes(module, adv):
+    from utils import quest_leads
+
+    quest_leads.clean_leads(adv.plot, list(adv.rooms.values()))
+    for issue in progression_faults(module, adv.plot, adv.rooms, adv.declaration):
+        if isinstance(issue, dict):
+            yield issue
+        else:
+            key, code, *details = issue
+            yield dict(questId=key, code=code, details=details)
+
+
+def _missing_deeds(module, adv, parts):
+    from utils import quest_record
+
+    before = main_requirements(module, adv.plot)
+    blocks = dict(quest_record._typed_blocks(adv.plot, module, adv.declaration.get("arrivals") or ()))
     for key in sorted(reachable(before, adv.last) - parts.keys() - blocks.keys()):
         yield dict(questId=key, code="missingRequiredDeed")
 
-    reached = adv.reached() if adv.start in rooms else set(rooms)
-    absent = unreachable_appearances(folder, adv.declaration, rooms, reached)
-    public = roads(rooms, adv.declaration, openly=True)
-    local = {place: {name for name, _, _ in adv.people(place)} for place in rooms}
-    entries = {key: entry for key, _, entry in quest_record.entries(plot)}
-    visits, actual = {}, {}
+
+def _shared_visits(module, adv, parts):
+    from utils import quest_parts
+
+    before = main_requirements(module, adv.plot)
+    visits = {}
     for key, deeds in parts.items():
-        for ident, part in deeds.items():
-            done = quest_parts.ways(part)
-            for place in done.get("visited", ()):
+        for part in deeds.values():
+            for place in quest_parts.ways(part).get("visited", ()):
                 visits.setdefault(place, set()).add(key)
-            for row in done.get("checks", ()):
-                mark = (row["locationId"], row["stat"], row["dc"])
-                if mark in actual and actual[mark] != ident:
-                    yield dict(questId=key, code="collidingCheck", parts=[actual[mark], ident], check=mark)
-                actual[mark] = ident
-            for row in done.get("resolved", ()):
-                place, slot = row["locationId"], row["occupant"]
-                if (place, slot) in absent or slot not in local.get(place, ()):
-                    yield dict(questId=key, code="absentTarget", locationId=place, occupant=slot)
     for place, keys in visits.items():
         for key in sorted(keys & before.keys()):
             for earlier in predecessors(before, key):
                 if earlier in keys:
                     yield dict(questId=key, code="sharedVisit", earlier=earlier, locationId=place)
 
+
+def _absent_targets(folder, adv, parts, batches):
+    from core.generators.module_generator import unreachable_appearances
+    from utils import quest_parts
+
+    reached = adv.reached() if adv.start in adv.rooms else set(adv.rooms)
+    absent = unreachable_appearances(folder, adv.declaration, adv.rooms, reached)
+    local = {place: {name for name, _, _ in adv.people(place)} for place in adv.rooms}
+    for key, deeds in parts.items():
+        for part in deeds.values():
+            for row in quest_parts.ways(part).get("resolved", ()):
+                place, slot = row["locationId"], row["occupant"]
+                if (place, slot) in absent or slot not in local.get(place, ()):
+                    yield dict(questId=key, code="absentTarget", locationId=place, occupant=slot)
+    for rows in batches:
+        for quest in rows:
+            for deed in quest["deeds"]:
+                for kind, token in ways(deed):
+                    if kind == "gone":
+                        place, slot = token.split("/", 1)
+                        if (place != deed["locationId"] or (place, slot) in absent
+                                or slot not in local.get(place, ())):
+                            yield dict(questId=quest["id"], code="absentTarget", locationId=place, occupant=slot)
+
+
+def _check_collisions(parts, batches):
+    from utils import quest_parts
+
+    actual = {}
+    for key, deeds in parts.items():
+        for ident, part in deeds.items():
+            for row in quest_parts.ways(part).get("checks", ()):
+                mark = (row["locationId"], row["stat"], row["dc"])
+                if mark in actual and actual[mark] != ident:
+                    yield dict(questId=key, code="collidingCheck", parts=[actual[mark], ident], check=mark)
+                actual[mark] = ident
     # The raw check ids can collide before _Tidy separates them. Keep the two
     # findings distinct. A replacement answer supersedes its own earlier claim.
     proposed = {}
-    for number, batch in enumerate(rounds, 1):
-        rows = _with_final_ids(adv, {"quests": batch}, normalization)["quests"]
+    for number, rows in enumerate(batches, 1):
         proposed.update((q["id"], q) for q in rows)
         used = {}
         for key, quest in proposed.items():
@@ -1411,25 +1472,53 @@ def _quest_advisories(folder, module, rounds, normalization):
         for quest in rows:
             key = quest["id"]
             final = parts.get(key, {})
+            for deed in quest["deeds"]:
+                for kind, token in ways(deed):
+                    if kind == "check":
+                        place, stat, dc = token.split("/")
+                        if actual.get((place, stat, int(dc))) not in final:
+                            yield dict(questId=key, code="changedCheck", check=token)
+
+
+def _lost_deeds(parts, batches):
+    for rows in batches:
+        for quest in rows:
+            key = quest["id"]
+            final = parts.get(key, {})
             if len(quest["deeds"]) > len(final):
                 yield dict(questId=key, code="lostDeed", proposed=len(quest["deeds"]), published=len(final))
+
+
+def _search_clues(adv, batches):
+    from utils import quest_parts, quest_record
+
+    public = roads(adv.rooms, adv.declaration, openly=True)
+    entries = {key: entry for key, _, entry in quest_record.entries(adv.plot)}
+    for rows in batches:
+        for quest in rows:
+            key = quest["id"]
             if quest["search"]:
                 goals = quest_parts.goals(entries[key]) | {d["locationId"] for d in quest["deeds"]}
                 sources = {t["locationId"] for t in quest["tells"]} - goals
                 if len(sources) < 2 or any(len(sources & reachable(public, adv.start, {end})) < 2
                                            for end in goals if end != adv.start):
                     yield dict(questId=key, code="blockedSearchClue")
-            for deed in quest["deeds"]:
-                for kind, token in ways(deed):
-                    if kind == "gone":
-                        place, slot = token.split("/", 1)
-                        if (place != deed["locationId"] or (place, slot) in absent
-                                or slot not in local.get(place, ())):
-                            yield dict(questId=key, code="absentTarget", locationId=place, occupant=slot)
-                    if kind == "check":
-                        place, stat, dc = token.split("/")
-                        if actual.get((place, stat, int(dc))) not in final:
-                            yield dict(questId=key, code="changedCheck", check=token)
+
+
+def _quest_advisories(folder, module, rounds, normalization):
+    """Independent reports on a detached copy. None can choose a plan or retry."""
+    from utils import quest_parts
+
+    adv = Adventure(folder)
+    parts = quest_parts.declared(adv.plot)
+    batches = [_with_final_ids(adv, {"quests": batch}, normalization)["quests"] for batch in rounds]
+    yield from _detect("progression_faults", _progression_notes, module, adv)
+    yield from _detect("_missing_deeds", _missing_deeds, module, adv, parts)
+    yield from _detect("_shared_visits", _shared_visits, module, adv, parts)
+    yield from _detect("_absent_targets", _absent_targets, folder, adv, parts, batches)
+    yield from _detect("_check_collisions", _check_collisions, parts, batches)
+    yield from _detect("_lost_deeds", _lost_deeds, parts, batches)
+    yield from _detect("_search_clues", _search_clues, adv, batches)
 
 
 def publish_quests(builder, folder, module, normalization):
@@ -1439,7 +1528,8 @@ def publish_quests(builder, folder, module, normalization):
         from core.generators.module_generator import _write_typed_loot
 
         notes = []
-        for row in _quest_advisories(Path(folder), module, getattr(builder, "_quest_rounds", ()), normalization or ()):
+        rounds = getattr(builder, "_quest_rounds", ())
+        for row in _detect("_quest_advisories", _quest_advisories, Path(folder), module, rounds, normalization or ()):
             if row not in notes:
                 notes.append(row)
         if notes:

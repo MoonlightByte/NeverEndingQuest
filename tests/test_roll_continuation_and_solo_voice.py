@@ -10122,6 +10122,52 @@ def test_an_existing_collision_and_hidden_road_are_only_reported(forge_writer):
     assert {"collidingCheck", "leadGap", "hiddenPublicRoad"} <= codes
 
 
+@pytest.mark.parametrize("name", [
+    "_quest_advisories", "progression_faults", "_arrival_faults", "_lead_gaps", "_road_faults",
+    "_missing_deeds", "_shared_visits", "_absent_targets", "_check_collisions", "_lost_deeds", "_search_clues",
+])
+def test_a_failed_detector_loses_only_its_own_advisory(forge_writer, monkeypatch, name):
+    from core.validation.validate_module_files import ModuleValidator
+
+    def fail(*args):
+        yield ("partial", "discard")
+        raise RecursionError("private detail")
+
+    it, answer = forge_writer, _forge_answer()
+    declared = it.builder.declared_facts(it.folder)
+    declared["hiddenWays"] = [{"from": "A01", "to": "A02"}]
+    it.builder.declared_facts = lambda folder: declared
+    answer["PP002"].update(search=True, tells=[dict(locationId=place, line="Try the old smithy.")
+                                               for place in ("A01", "A02")])
+    assert it.plan(answer)
+    monkeypatch.setattr(it.w, name, fail)
+    folder, written = it.publish()
+    assert written == ["PP001", "SQ001", "PP002"] and len(it.sent) == 1
+    failure = dict(code="detectorFailed", detector=name)
+    expected = [failure]
+    if name not in ("_quest_advisories", "_search_clues"):
+        expected.append(dict(questId="PP002", code="blockedSearchClue"))
+    assert _forge_read(folder, "validation_report.json")["questAdvisories"] == expected
+    if name in ("progression_faults", "_arrival_faults", "_lead_gaps", "_road_faults"):
+        validator = ModuleValidator(folder, Path(__file__).resolve().parents[1] / "schemas")
+        validator.validate_typed_facts()
+        assert failure in validator.passable_step_advisories
+        assert "partial" not in str(validator.passable_step_advisories)
+
+
+def test_a_long_quest_chain_keeps_the_same_cycle_cut():
+    from utils import quest_record
+
+    steps = [dict(id="Q%04d" % n, nextPoints=["Q%04d" % (n - 1)] if n else []) for n in range(1100)]
+    plot = dict(plotPoints=steps)
+    quests = quest_record.declare("Forges", plot, [])
+    assert all(quests[step["id"]].requires == [quests[nxt["id"]].id] for step, nxt in zip(steps, steps[1:]))
+    steps[0]["nextPoints"] = ["Q1099"]
+    cyclic = quest_record.declare("Forges", plot, [])
+    assert [q.requires for q in cyclic.values()] == [q.requires for q in quests.values()]
+    assert cyclic["Q1099"].notes[-1] == "requirement Q0000 closes a cycle; left out"
+
+
 def test_a_copy_that_cannot_be_deleted_costs_no_deed(forge_writer, monkeypatch):
     """Windows, while a scanner has one of its files open."""
     import os

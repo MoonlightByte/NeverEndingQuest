@@ -993,7 +993,10 @@ class ModuleValidator:
                     errors.append("%s: %r is not an occupant of %s"
                                   % (ident, item.get("occupant"), item.get("locationId")))
         from utils import quest_parts
-        self.passable_step_advisories = self._passable_steps(plot, locations)
+        try:
+            self.passable_step_advisories = self._passable_steps(plot, locations)
+        except Exception:
+            self.passable_step_advisories = [dict(code="detectorFailed", detector="_passable_steps")]
         for ident, _, entry in quest_parts.with_entries(plot):
             for row in entry.get("completedScenes") or []:  # clean_scenes left the usable ones
                 for name in (row.get("onArrival") or {}).get("present", []):
@@ -1028,12 +1031,13 @@ class ModuleValidator:
             declared = {}
         if not isinstance(declared, dict):
             return []
-        from core.generators.quest_writer import progression_faults
-
         try:
-            notes = [" ".join(issue) for issue in progression_faults(self.module_path.name, plot, locations, declared)]
-        except (KeyError, TypeError, ValueError, AttributeError):
-            notes = []  # The schema checks report malformed records.
+            from core.generators.quest_writer import progression_faults
+
+            notes = [issue if isinstance(issue, dict) else " ".join(issue)
+                     for issue in progression_faults(self.module_path.name, plot, locations, declared)]
+        except Exception:
+            notes = [dict(code="detectorFailed", detector="progression_faults")]
         if declared.get("arrivals") or declared.get("bossEncounters"):
             return notes
         beasts = {(place, name) for place, room in locations.items()
