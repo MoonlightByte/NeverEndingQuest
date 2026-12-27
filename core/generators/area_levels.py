@@ -56,7 +56,7 @@ def _levels(order, paid, first, last):
     return levels
 
 
-def write_area_levels(folder, module):
+def write_area_levels(folder, module, identity_decisions=(), normalization=()):
     """Put the levels into the finished files of ``module`` in ``folder``. {areaId: level}, or {} when all stays as it is."""
     from core.generators.module_generator import _write_typed_loot
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -71,16 +71,25 @@ def write_area_levels(folder, module):
             notes = list(trap_hazards(folder, files.values()))
         except Exception:
             notes = [dict(code="detectorFailed", detector="trap_hazards")]
-        if notes:
+        try:
+            from core.generators.module_generator import unlinked_appearances
+
+            repeats = list(unlinked_appearances(folder, module, identity_decisions, normalization))
+        except Exception:
+            repeats = [dict(code="detectorFailed", detector="unlinked_appearances")]
+        if notes or repeats:
             try:
                 path = folder / "validation_report.json"
                 report = json.loads(path.read_bytes()) if path.exists() else {}
-                report["trapAdvisories"] = notes
+                if notes:
+                    report["trapAdvisories"] = notes
+                if repeats:
+                    report["npcAdvisories"] = repeats
                 _write_typed_loot({path: report}, folder, None)
             except ReadOnlySaveStop:
                 raise
             except Exception as exc:
-                warning(f"AREA LEVELS: trap report unavailable ({type(exc).__name__})", category="module_creation")
+                warning(f"AREA LEVELS: advisory report unavailable ({type(exc).__name__})", category="module_creation")
 
         declaration = json.loads((folder / DECLARATION).read_bytes())
         made_for = {area["areaId"]: area["recommendedLevel"] for area in files.values()}
