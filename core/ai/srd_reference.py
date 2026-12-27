@@ -354,15 +354,24 @@ class SRDContextMatcher:
 
 
 SPELL_GUIDANCE_MARKER = "SRD spell guidance for "
+# What the engine takes beyond the SRD words of a spell whose typed rule needs a chosen skill
+# (srd_spell_effect_rules): a die on abilityCheck.<ability> reaches the bare check and its skills.
+_CHOICE_NOTE = (
+    " In this game the choice may also be an ability: the engine then adds the die to every check of "
+    "that ability, with or without a skill. The engine rolls and adds the die by itself: the draft "
+    "names no bonus.")
 
 
-def sheet_spell_guidance(name, sheet, matcher=None):
+def sheet_spell_guidance(name, sheet, matcher=None, *, for_review=False):
     """The SRD entry of every spell listed on one sheet, as DM context (r2 13b).
 
     Keyed on the sheet alone, never on the player's words (D-KW-5): the rows
     are the ones T096 gets as spellActionIndex. Empty for a sheet that lists
-    no SRD spell.
+    no SRD spell. ``for_review`` adds, for the DM's reviewer, what the engine
+    takes as the choice of a spell that needs one.
     """
+    from core.ai import srd_spell_effect_rules  # it reads this module's index
+
     rows = (matcher or SRDContextMatcher()).legal_spell_index([(name, sheet)])
     if not rows:
         return ""
@@ -388,6 +397,8 @@ def sheet_spell_guidance(name, sheet, matcher=None):
                 "; slot keys: %s" % slots if slots else "",
                 row["guidance"],
             )
+            + (_CHOICE_NOTE if for_review and srd_spell_effect_rules.lookup(row["name"])[::2]
+               == ("needs_choice", "skill") else "")
         )
     return "\n".join(lines)
 
