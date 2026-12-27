@@ -8433,6 +8433,79 @@ def test_an_older_fight_gives_back_only_the_line_that_did_not_count(refused_figh
     assert (given, held) == ((back, []) if box else ([], back))
 
 
+@pytest.mark.parametrize("refusals,stopped,then", [
+    (5, False, None), (30, True, "I throw my tongs."), (30, True, "go on"), (30, True, "I sing a blessing.")])
+def test_six_refused_plans_end_the_players_turn_and_nothing_is_spent(tmp_path, refusals, stopped, then):
+    """Three smithies: Oda throws her tongs, and the planner aims at somebody else who is not there each time."""
+    import json
+    from core.managers import combat_orchestrator as co
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from utils.provider_errors import classify_provider_error, fight_refusal_line
+
+    def person(name, kind, where, **more):
+        return dict({"name": name, "type": kind, "combatantId": where, "currentHitPoints": 9, "maxHitPoints": 9, "armorClass": 5,
+                     "status": "alive", "faction": "party"}, **more)
+
+    sheet = {"name": "Oda Ironhand", "class": "Cleric", "level": 1, "hitPoints": 9, "maxHitPoints": 9, "armorClass": 14,
+             "status": "alive", "condition_affected": [], "equipment": [], "attacksAndSpellcasting": [],
+             "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 12),
+             "spellcasting": {"ability": "wisdom", "spells": {"level1": ["Bless"]},
+                              "spellSlots": {"level1": {"current": 2, "max": 2}}}}
+    fight, hero = tmp_path / "fight.json", tmp_path / "oda.json"
+    hero.write_text(json.dumps(sheet))
+    fight.write_text(json.dumps({"encounterId": "e", "round": 1, "combatState": {"pipelineMode": "agentic"}, "creatures": [
+        person("Oda Ironhand", "player", "a", initiative=15),
+        person("Bram Ashdown", "npc", "c", initiative=9),
+        person("Slag Hound", "enemy", "b", initiative=3, faction="hostile")]}))
+    calls, refused = [], [refusals]
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        mine = {"actorId": "a", "mode": "adjudicated", "action": "defend", "targets": [], "description": "Oda waits."}
+        if len(calls) <= refused[0]:
+            mine.update(targets=[{"combatantId": "nobody-%d" % len(calls), "hpDelta": -1}], resources=[
+                {"owner": "Oda Ironhand", "kind": "spellSlot", "name": "level1", "delta": -1}])
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            mine, *({"actorId": other, "mode": "known", "action": "defend"} for other in "cb")]}
+
+    def play(line):
+        return co.execute_agentic_turn(
+            str(fight), ["a", "c", "b"], {"Oda Ironhand": str(hero)}, {"Oda Ironhand": sheet}, line, intent_provider=scripted,
+            narrator=lambda *a, **k: {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})
+
+    if not stopped:
+        assert play("I throw my tongs.")["events"] and len(calls) == refusals + 1
+        return
+    with pytest.raises(LiveProviderCompletedError) as stop:
+        play("I throw my tongs.")
+    assert len(calls) == 6
+    assert fight_refusal_line(classify_provider_error(stop.value), "combat") == (
+        "The AI kept giving the same unusable answer for this fight, so the game stopped asking. The fight is saved as it "
+        "stands. Send your action again when you're ready. If it happens again, try a simpler action.")
+    saved = json.loads(fight.read_text())
+    assert [c["currentHitPoints"] for c in saved["creatures"]] == [9, 9, 9]
+    assert json.loads(hero.read_text()) == sheet
+    pending = saved["combatState"]["pendingTurn"]
+    assert pending["stage"] == "intent_pending" and not pending.get("events")
+    # The same words, "go on" or another act: the fight goes on from there, with the player's own line kept.
+    refused[0] = 0
+    assert play(then)["events"] and len(calls) == 7
+    assert calls[-1].startswith("Original player action: I throw my tongs.")
+    assert calls[-1].endswith(then) and calls[-1].count("I throw my tongs.") == 1
+    assert json.loads(fight.read_text())["combatState"]["pendingTurn"] is None
+    assert json.loads(hero.read_text())["spellcasting"]["spellSlots"]["level1"]["current"] == 2
+
+
+@pytest.mark.parametrize("line", ["I strike.", "go on"])
+def test_the_line_of_a_turn_that_ran_out_comes_back(refused_fight, line):
+    from core.managers import combat_orchestrator as co
+
+    stop = co._limit_envelope("repeated_failure", "T096", {"_request_provider": "openai"})
+    seen = refused_fight.play([True, "Wolf"], ["I strike.", line], envelope=stop)
+    assert seen.events[0].startswith("The AI kept giving the same unusable answer") and seen.events[1:] == [("lost_words", "I strike.")]
+    assert [text for actor, text in seen.sent if actor == seen.ids[0]] == ["I strike.", line]
+
+
 def test_the_games_own_bound_still_leaves_the_fight_for_a_go_on(refused_fight):
     from utils.capture.live_provider_call import LiveProviderCompletedError
 

@@ -4432,6 +4432,11 @@ def _defend_batch(encounter, pending):
     }
 
 
+# The refused planner replies that end a turn of the player's. In 348 recorded
+# turns none had more than 3; without it only the turn's 24 calls end one.
+PLAYER_TURN_REFUSALS = 6
+
+
 def _actors_to_hold(exc, encounter, pending, held_actors):
     """#146: who a refusal at the bound holds to a Defend: the automatic actor
     it names, or, naming none, every actor of an all-automatic window. A human
@@ -5926,14 +5931,17 @@ def execute_agentic_turn(
                 )
                 continue
             if logged:
-                if repeated:
+                # The player's turn: this many refused replies end it, whatever they say.
+                spent_out = (len(rejected_batches) + 1 >= PLAYER_TURN_REFUSALS
+                             and not _all_non_player(encounter, pending.get("actorIds") or []))
+                if repeated or spent_out:
                     # #1251: T096 returned a batch it was already refused for.
                     # No further call: the window ends and the turn is kept.
                     # #2069 (OWNER D-TURN-1a): as a repeat stop, its own line.
                     record_combat_diagnostic(
                         record_type="window_outcome",
                         callsite="T096",
-                        outcome="repeated_rejection",
+                        outcome="repeated_rejection" if repeated else "player_turn_limit",
                         encounter_id=encounter.get("encounterId"),
                         turn_id=pending.get("turnId"),
                         revision=(encounter.get("combatState") or {}).get("revision"),

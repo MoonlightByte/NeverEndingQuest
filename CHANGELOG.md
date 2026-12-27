@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- If the game rejects six plans for your turn in a fight, it stops asking and gives you your line back (#2577).
+
 ## [1.2.63] - 2026-12-26
 
 ### Fixed
