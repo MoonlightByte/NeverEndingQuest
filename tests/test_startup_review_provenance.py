@@ -2862,6 +2862,34 @@ def _spell_rows(sheet):
     return rows
 
 
+def test_the_reviewer_hears_that_a_chosen_skill_may_be_an_ability(monkeypatch):
+    import main
+    from core.ai import srd_reference, srd_spell_effect_rules as rules
+    from core.effects.model import engine_stats
+    says = srd_reference._CHOICE_NOTE
+    sheet = {"name": "Tansy", "spellcasting": {"spells": {
+        "cantrips": ["Guidance", "Resistance"], "level1": ["Bless", "Cure Wounds"]}}}
+    told = srd_reference.sheet_spell_guidance("Tansy", sheet)
+    assert says not in told  # the storyteller's block stays as it was
+
+    def reviewed(status="available", party=("Tansy",)):
+        return main._validator_spell_guidance(
+            [{"status": status, "name": "Tansy", "sheet": sheet}], {"partyMembers": list(party)})
+    before, after = told.splitlines(), reviewed().strip().splitlines()
+    assert [new[len(old):] for old, new in zip(before, after)] == ["", says, "", "", ""] and len(before) == len(after)
+    assert all(new.startswith(old) for old, new in zip(before, after))
+    # What the sentence says is what the engine does: the bare check and every skill of the ability.
+    assert {"check:wisdom", "skill:medicine", "skill:perception"} <= set(engine_stats("abilityCheck.wisdom"))
+    # It hangs on the typed rule, not on a spell's name.
+    typed = json.loads(json.dumps(rules.load_spell_effect_rules()))
+    typed["rules"]["cure_wounds"] = typed["rules"].pop("guidance")
+    monkeypatch.setattr(rules, "load_spell_effect_rules", lambda: typed)
+    assert [line.split(" (")[0] for line in reviewed().splitlines() if says in line] == ["- Cure Wounds"]
+    # Without the typed file the review goes on with the SRD words alone.
+    monkeypatch.setattr(rules, "load_spell_effect_rules", lambda: (_ for _ in ()).throw(OSError("gone")))
+    assert reviewed().strip() == told
+
+
 @pytest.mark.parametrize("role", ["player", "npc"])
 def test_a_spell_picked_at_a_level_up_reaches_the_planner_and_the_storyteller(wizard, authored, monkeypatch, tmp_path, role):
     known = ["Charm Person", "Sleep"]
