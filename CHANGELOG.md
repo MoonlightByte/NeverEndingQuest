@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In combat, a lingering effect can no longer make your next cast free when a levelled spell needs no concentration and lasts exactly one round (#2577).
 ### Added
 - When you gain experience, a notice shows your share and what earned it (#2577).
+### Fixed
+- If the game rejects six plans for your turn in a fight, it stops asking and gives you your line back (#2577).
 
 ## [1.2.63] - 2026-12-26
 

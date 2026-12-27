@@ -8683,6 +8683,226 @@ def test_an_older_fight_gives_back_only_the_line_that_did_not_count(refused_figh
     assert (given, held) == ((back, []) if box else ([], back))
 
 
+def _smithy_turn(tmp_path, scripted):
+    import json
+    from core.managers import combat_orchestrator as co
+
+    def person(name, kind, where, **more):
+        return dict({"name": name, "type": kind, "combatantId": where, "currentHitPoints": 9, "maxHitPoints": 9, "armorClass": 5,
+                     "status": "alive", "faction": "party"}, **more)
+
+    sheet = {"name": "Oda Ironhand", "class": "Cleric", "level": 1, "hitPoints": 9, "maxHitPoints": 30, "armorClass": 14,
+             "status": "alive", "condition_affected": [], "equipment": [], "attacksAndSpellcasting": [],
+             "abilities": dict.fromkeys(("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"), 12),
+             "spellcasting": {"ability": "wisdom", "spells": {"level1": ["Bless", "Cure Wounds"]},
+                              "spellSlots": {"level1": {"current": 2, "max": 2}}}}
+    fight, hero = tmp_path / "fight.json", tmp_path / "oda.json"
+    hero.write_text(json.dumps(sheet))
+    fight.write_text(json.dumps({"encounterId": "e", "round": 1, "combatState": {"pipelineMode": "agentic"}, "creatures": [
+        person("Oda Ironhand", "player", "a", initiative=15, maxHitPoints=30),
+        person("Bram Ashdown", "npc", "c", initiative=9),
+        person("Slag Hound", "enemy", "b", initiative=3, faction="hostile")]}))
+
+    def play(line):
+        return co.execute_agentic_turn(
+            str(fight), ["a", "c", "b"], {"Oda Ironhand": str(hero)}, {"Oda Ironhand": sheet}, line, intent_provider=scripted,
+            narrator=lambda *a, **k: {"narration": "Told.", "coveredEventIds": [e["eventId"] for e in a[1]]})
+
+    return play, fight, hero, sheet
+
+
+@pytest.mark.parametrize("refusals,stopped,then", [
+    (5, False, None), (30, True, "I throw my tongs."), (30, True, "go on"), (30, True, "I sing a blessing.")])
+def test_six_refused_plans_end_the_players_turn_and_nothing_is_spent(tmp_path, refusals, stopped, then):
+    """Three smithies: Oda throws her tongs, and the planner aims at somebody else who is not there each time."""
+    import json
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+    from utils.provider_errors import classify_provider_error, fight_refusal_line
+
+    calls, refused = [], [refusals]
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        mine = {"actorId": "a", "mode": "adjudicated", "action": "defend", "targets": [], "description": "Oda waits."}
+        if len(calls) <= refused[0]:
+            mine.update(targets=[{"combatantId": "nobody-%d" % len(calls), "hpDelta": -1}], resources=[
+                {"owner": "Oda Ironhand", "kind": "spellSlot", "name": "level1", "delta": -1}])
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            mine, *({"actorId": other, "mode": "known", "action": "defend"} for other in "cb")]}
+
+    play, fight, hero, sheet = _smithy_turn(tmp_path, scripted)
+    if not stopped:
+        assert play("I throw my tongs.")["events"] and len(calls) == refusals + 1
+        return
+    with pytest.raises(LiveProviderCompletedError) as stop:
+        play("I throw my tongs.")
+    assert len(calls) == 6
+    assert fight_refusal_line(classify_provider_error(stop.value), "combat") == (
+        "The AI kept giving the same unusable answer for this fight, so the game stopped asking. The fight is saved as it "
+        "stands. Send your action again when you're ready. If it happens again, try a simpler action.")
+    saved = json.loads(fight.read_text())
+    assert [c["currentHitPoints"] for c in saved["creatures"]] == [9, 9, 9]
+    assert json.loads(hero.read_text()) == sheet
+    pending = saved["combatState"]["pendingTurn"]
+    assert pending["stage"] == "intent_pending" and not pending.get("events")
+    # The same words, "go on" or another act: the fight goes on from there, with the player's own line kept.
+    refused[0] = 0
+    assert play(then)["events"] and len(calls) == 7
+    assert calls[-1].startswith("Original player action: I throw my tongs.")
+    assert calls[-1].endswith(then) and calls[-1].count("I throw my tongs.") == 1
+    assert json.loads(fight.read_text())["combatState"]["pendingTurn"] is None
+    assert json.loads(hero.read_text())["spellcasting"]["spellSlots"]["level1"]["current"] == 2
+
+
+def test_stopped_roll_cannot_attach_to_a_replaced_answer(tmp_path):
+    import json
+    from core.managers import combat_transaction as ct
+
+    ask = dict(playerInput="Heal.", dmRequest="Roll.", requestedRoll="2d8", requestedPhase="healing")
+    fight = _pending_file(tmp_path, [ask, {"playerInput": "2 3"}])
+    saved = json.loads(fight.read_text())["combatState"]["pendingTurn"]
+    _pending_file(tmp_path, [ask, {"playerInput": "4 5"}])
+    before = fight.read_bytes()
+    with pytest.raises(ct.CombatPreconditionChanged):
+        ct.keep_retry_faces(str(fight), saved, [[2, 3]], None, {})
+    assert fight.read_bytes() == before
+
+
+@pytest.mark.parametrize("answer", ["I rolled 2 and 3.", "2 3"])
+@pytest.mark.parametrize("retry", [None, "go on", "Heal Bram instead."])
+def test_stopped_healing_keeps_only_the_same_answers_dice(tmp_path, answer, retry):
+    import json
+    from core.managers.combat_orchestrator import CombatTurnPaused
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    calls = []
+    ask = {"kind": "roll", "phase": "healing", "die": "2d8", "spellName": "Cure Wounds",
+           "slotLevel": 1, "prompt": "Roll the healing dice."}
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        target = "c" if retry == "Heal Bram instead." and len(calls) > 7 else "a"
+        plan = dict(actorId="a", mode="adjudicated", action="cast", ability="Cure Wounds", targetId=target,
+                    resources=[dict(owner="Oda Ironhand", kind="spellSlot", name="level1", delta=-1)])
+        if 2 <= len(calls) <= 7:
+            plan.update(playerRoll=dict(phase="healing", faces=[[2, 3]]),
+                        targets=[dict(combatantId="missing-%d" % len(calls), hpDelta=6)])
+        else:
+            plan.update(requiresPlayerInput=dict(ask), targets=[dict(combatantId=target, hpDelta=6)]
+                        if len(calls) == 8 and target == "a" else [])
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            plan, *(dict(actorId=other, mode="known", action="defend") for other in "cb")]}
+
+    play, fight, hero, sheet = _smithy_turn(tmp_path, scripted)
+    with pytest.raises(CombatTurnPaused):
+        play("I heal myself.")
+    with pytest.raises(LiveProviderCompletedError):
+        play(answer)
+    assert len(calls) == 7 and json.loads(hero.read_text()) == sheet
+    saved = json.loads(fight.read_text())
+    assert saved["combatState"]["pendingTurn"]["playerExchanges"][-1]["retryFaces"] == [[2, 3]]
+    fight.write_text(json.dumps(saved))
+    if retry == "Heal Bram instead.":
+        with pytest.raises(CombatTurnPaused) as pause:
+            play(retry)
+        assert pause.value.player_message == ask["prompt"] and json.loads(hero.read_text()) == sheet
+    else:
+        events = play(retry or answer)["events"]
+        assert events[0]["intent"]["playerRoll"]["faces"] == [[2, 3]]
+        assert json.loads(hero.read_text())["hitPoints"] == 15
+    assert len(calls) == 8
+
+
+@pytest.mark.parametrize("damaged", [
+    {}, {"retryFaces": None}, {"retryFaces": "wrong"}, {"retryFaces": True},
+    {"retryFaces": []}, {"retryFaces": [2, 3]}, {"retryFaces": [[2], [3]]},
+    {"retryFaces": [[2]]}, {"retryFaces": [[2, 3, 4]]}, {"retryFaces": [[0, 3]]},
+    {"retryFaces": [[2, 9]]}, {"retryFaces": [[True, 3]]}, {"retryFaces": [[2.0, 3]]},
+])
+def test_missing_or_damaged_retry_faces_allow_the_planners_checked_answer(tmp_path, damaged):
+    import json
+    from core.managers.combat_orchestrator import CombatTurnPaused
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    calls = []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        cast = dict(actorId="a", mode="adjudicated", action="cast", ability="Cure Wounds", targetId="a",
+                    resources=[dict(owner="Oda Ironhand", kind="spellSlot", name="level1", delta=-1)])
+        if len(calls) == 1:
+            cast.update(targets=[], requiresPlayerInput=dict(kind="roll", phase="healing", die="2d8",
+                        spellName="Cure Wounds", slotLevel=1, prompt="Roll the healing dice."))
+        else:
+            cast.update(playerRoll=dict(phase="healing", faces=[[2, 3]]),
+                        targets=[dict(combatantId="missing" if len(calls) <= 3 else "a", hpDelta=6)])
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            cast, *(dict(actorId=other, mode="known", action="defend") for other in "cb")]}
+
+    play, fight, hero, sheet = _smithy_turn(tmp_path, scripted)
+    with pytest.raises(CombatTurnPaused):
+        play("I heal myself.")
+    line = "I rolled 2 and 3."
+    with pytest.raises(LiveProviderCompletedError):
+        play(line)
+    saved = json.loads(fight.read_text())
+    answer = saved["combatState"]["pendingTurn"]["playerExchanges"][-1]
+    assert answer.pop("retryFaces") == [[2, 3]]
+    answer.update(damaged)
+    fight.write_text(json.dumps(saved))
+    assert play(line)["events"][0]["intent"]["playerRoll"]["faces"] == [[2, 3]]
+    assert len(calls) == 4 and json.loads(hero.read_text())["hitPoints"] == sheet["hitPoints"] + 6
+
+
+def test_a_new_stop_can_replace_only_damaged_retry_faces(tmp_path):
+    import json
+    from core.managers import combat_transaction as ct
+
+    ask = dict(playerInput="Heal.", dmRequest="Roll.", requestedRoll="1d8+1d4", requestedPhase="healing")
+    fight = _pending_file(tmp_path, [ask, {"playerInput": "5 2", "retryFaces": [[5], [5]]}])
+    for faces in ([[5], [2]], [[3], [4]]):
+        pending = json.loads(fight.read_text())["combatState"]["pendingTurn"]
+        ct.keep_retry_faces(str(fight), pending, faces, None, {})
+        assert _exchanges(fight)[-1]["retryFaces"] == [[5], [2]]
+
+
+@pytest.mark.parametrize("fault", ["targets", "resources", "named"])
+def test_other_actors_refusals_do_not_spend_the_players_six(tmp_path, fault):
+    calls = []
+
+    def scripted(encounter, characters, pending, player_input, **kwargs):
+        calls.append(player_input)
+        n = len(calls)
+        hero = dict(actorId="a", mode="adjudicated", action="defend")
+        foe = dict(actorId="b", mode="known", action="defend")
+        if fault == "named" and 3 <= n <= 7:
+            hero.update(targets=[dict(combatantId="missing-%d" % n, hpDelta=-1)])
+        elif n <= 6:
+            foe.update(mode="adjudicated", action="cast", ability="Scorching Ray", targetId="a",
+                       description=str(n), targets=[dict(combatantId="a", hpDelta=-2)])
+            if fault == "named" and n == 1:
+                foe["targets"][0]["combatantId"] = "missing"
+            elif fault == "resources":
+                foe["resources"] = n
+            else:
+                foe["targets"] = True
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            hero, dict(actorId="c", mode="known", action="defend"), foe]}
+
+    play, _, _, _ = _smithy_turn(tmp_path, scripted)
+    assert play("I defend.")["events"] and len(calls) == (8 if fault == "named" else 7)
+
+
+@pytest.mark.parametrize("line", ["I strike.", "go on"])
+def test_the_line_of_a_turn_that_ran_out_comes_back(refused_fight, line):
+    from core.managers import combat_orchestrator as co
+
+    stop = co._limit_envelope("repeated_failure", "T096", {"_request_provider": "openai"})
+    seen = refused_fight.play([True, "Wolf"], ["I strike.", line], envelope=stop)
+    assert seen.events[0].startswith("The AI kept giving the same unusable answer") and seen.events[1:] == [("lost_words", "I strike.")]
+    assert [text for actor, text in seen.sent if actor == seen.ids[0]] == ["I strike.", line]
+
+
 def test_the_games_own_bound_still_leaves_the_fight_for_a_go_on(refused_fight):
     from utils.capture.live_provider_call import LiveProviderCompletedError
 

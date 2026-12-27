@@ -1317,6 +1317,24 @@ def _check_pending_attack_snapshot(pending, expected):
         raise CombatPreconditionChanged("The pending player attack changed")
 
 
+def keep_retry_faces(encounter_path, expected, faces, invocation_claim, character_paths):
+    """Save only a checked answer, never effects or spending from the refused plan."""
+    from core.managers.combat_orchestrator import _checked_retry_faces
+
+    answer = expected["playerExchanges"][-1]
+    exchanges = live_exchanges(expected)
+    if (expected.get("stage") != "intent_pending" or answer.get("dmRequest") or answer.get("withdrawn")
+            or answer.get("rolledBy") or answer.get("verifiedWeaponFaces") or len(exchanges) < 2
+            or _checked_retry_faces(exchanges[-2], answer)):
+        return
+    with _player_attack_write_lock(encounter_path, None, invocation_claim, expected, character_paths):
+        encounter = _load_object(encounter_path, "encounter")
+        pending = ensure_combat_state(encounter).get("pendingTurn") or {}
+        _check_pending_attack_snapshot(pending, expected)
+        pending["playerExchanges"][-1]["retryFaces"] = deepcopy(faces)
+        _write_object(encounter_path, encounter, "pending player roll")
+
+
 @contextmanager
 def _player_attack_write_lock(encounter_path, timeout_seconds, invocation_claim, expected, character_paths):
     # S8: one deadline for the fence and the lock or leases (#2387's shared
