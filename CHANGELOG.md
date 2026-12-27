@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep of Doom now counts reaching the hidden entrance and entering the keep separately, and treats the scout's echoes as local phenomena (#2577).
 ## [1.2.65] - 2026-12-27
 
 ### Added
