@@ -4163,16 +4163,17 @@ def test_shipped_waypoints_are_valid_and_match_the_plain_validator(module):
     before = copy.deepcopy(plot)
     assert clean_leads(plot, rooms) == [] and plot == before
     leads = {key: e["publicLead"] for key, _, e in quest_record.entries(plot) if "publicLead" in e}
-    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 25, "Keep_of_Doom": 14}[module]
+    assert sum(len(lead["waypoints"]) for lead in leads.values()) == {"The_Thornwood_Watch": 25, "Keep_of_Doom": 18}[module]
     levels = {key: [w.get("recommendedLevel") for w in lead["waypoints"]] for key, lead in leads.items()
               if any("recommendedLevel" in w for w in lead["waypoints"])}
     assert levels == dict(The_Thornwood_Watch=dict(PP002=[2, 2], PP003=[None, None, 3], PP004=[3, None, None, None]), Keep_of_Doom=dict(
-        PP002=[None, None, 4], PP003=[4], PP004=[4, 4], SQ005=[5]))[module]
+        PP002=[None, None, 4], PP003=[4], PP004=[4, 4, 4, 4, 4, 4], SQ005=[5]))[module]
     assert leads["PP005"]["activation"] == "ready" and leads["PP005"]["waypoints"][0]["label"].startswith("Re")
     ready = [key for key, lead in leads.items() if key.startswith("SQ") and lead.get("activation") == "ready"]
     assert ready == dict(The_Thornwood_Watch=["SQ001", "SQ002", "SQ004"], Keep_of_Doom=["SQ001", "SQ002"])[module]
     if module == "Keep_of_Doom":  # inside the keep the search is told at once, the chamber only when it was found
-        assert [w.get("activation") for w in leads["PP004"]["waypoints"]] == ["ready", None]
+        assert [(w["destinationLocationId"], w.get("activation")) for w in leads["PP004"]["waypoints"]] == [
+            ("C05", "ready"), ("C05", "ready"), ("C07", "ready"), ("E01", "ready"), ("E06", "ready"), ("E07", None)]
     if module == "The_Thornwood_Watch":  # Sila does not know where the chest is, and the row must not say
         assert leads["SQ002"]["waypoints"][2] == _way(
             "Search around Trader's Rest for the trail to Sila's stolen chest", "RO03",
@@ -7378,7 +7379,7 @@ def test_the_engine_says_itself_that_nobody_moved(reviewed, monkeypatch, known):
     assert other["generic_rejection"] is True and "set off" not in other["player_message"]
 
 
-_KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04")}
+_KEEP_SECRETS = {("A03", "A06"), ("A05", "A06"), ("B02", "B08"), ("C01", "C08"), ("C07", "E01"), ("E04", "E06"), ("E06", "E04"), ("E06", "E07")}
 
 
 def _held_back(game):
@@ -7397,6 +7398,10 @@ def test_the_authors_secret_ways_stay_secret_until_walked(shipped_ways):
     game.load("Keep_of_Doom")
     held, total = _held_back(game)
     assert held == _KEEP_SECRETS and total == 88
+    # Hiding the chamber must not hide the way back or the reverse edge.
+    ways = game.stand("E06", [("E05", "E06")])
+    assert game.areas["E05"][1]["name"] in ways and game.areas["E07"][1]["name"] not in ways
+    assert game.areas["E06"][1]["name"] in game.stand("E07")
     for start, end in sorted(_KEEP_SECRETS):
         name = game.areas[end][1]["name"]
         assert "%s (" % name in game.stand(start, [(end, start)])  # the way the party came

@@ -311,13 +311,7 @@
       ],
       "areaConnectivity": [],
       "areaConnectivityId": [],
-      "npcs": [
-        {
-          "name": "Prisoner Echo",
-          "description": "Not a true NPC but a phenomenon\u2014cell 7 contains a partially substantial echo of Scout Elen, endlessly reliving her capture and questioning. This echo can provide limited information but cannot be physically freed.",
-          "attitude": "Confused and frightened, repeating the same sequences"
-        }
-      ],
+      "npcs": [],
       "monsters": [
         {
           "name": "Ghoul",
@@ -405,6 +399,10 @@
       "accessibility": "Long corridor with narrow cell entrances; relatively flat but psychologically disorienting.",
       "dangerLevel": "High",
       "features": [
+        {
+          "name": "Prisoner Echo",
+          "description": "Not a true NPC but a phenomenon\u2014cell 7 contains a partially substantial echo of Scout Elen, endlessly reliving her capture and questioning. This echo can provide limited information but cannot be physically freed."
+        },
         {
           "name": "Spectral Prisoners",
           "description": "Visual echoes of past prisoners that flicker into existence within cells, acting out scenes from the past."

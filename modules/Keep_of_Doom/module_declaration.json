@@ -82,17 +82,9 @@
       "name": "Scout Elen",
       "home": "E07",
       "appearances": [
-        "E07",
-        "B06",
-        "E02"
+        "E07"
       ],
-      "names": {
-        "B06": "Echo of Scout Elen",
-        "E02": "Prisoner Echo"
-      },
       "aliases": [
-        "Echo of Scout Elen",
-        "Prisoner Echo",
         "Scout Elen",
         "Ranger Elen",
         "Commander Elen"
@@ -116,12 +108,6 @@
     {
       "location": "B03",
       "name": "The Lingering Spirit",
-      "index": 0,
-      "disposition": "indifferent"
-    },
-    {
-      "location": "B06",
-      "name": "Echo of Scout Elen",
       "index": 0,
       "disposition": "indifferent"
     },
@@ -254,12 +240,6 @@
     {
       "location": "D04",
       "name": "Acolyte Therin",
-      "index": 0,
-      "disposition": "indifferent"
-    },
-    {
-      "location": "E02",
-      "name": "Prisoner Echo",
       "index": 0,
       "disposition": "indifferent"
     },
@@ -575,6 +555,10 @@
     {
       "from": "E06",
       "to": "E04"
+    },
+    {
+      "from": "E06",
+      "to": "E07"
     }
   ]
 }
