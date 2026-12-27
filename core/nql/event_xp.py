@@ -244,14 +244,23 @@ class Origin:
         """Append local outcomes to this request only. They give no authority to award XP."""
         from utils.encoding_utils import sanitize_text
 
+        def clean(text, limit):
+            value = sanitize_text(text).strip()
+            return value if value.isprintable() and len(value) <= limit else ""
+
         ends = []
         for p in self.puzzles:
             if p.solved or p.linked_id or not p.solved_when:
                 continue
-            end = sanitize_text(p.solved_when).strip()
-            if end and end.isprintable() and len(end) <= 240:
+            try:
+                p.label.encode("utf-8")
+            except UnicodeEncodeError:
+                continue  # Do not silently rename a puzzle by dropping a lone surrogate.
+            label = clean(p.label, 100)
+            end = clean(p.solved_when, 240)
+            if label and end:
                 ends.append('Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
-                            % (p.label, end))
+                            % (label, end))
         return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):

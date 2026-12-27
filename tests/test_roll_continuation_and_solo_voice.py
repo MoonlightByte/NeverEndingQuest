@@ -7996,9 +7996,9 @@ def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_
 
     monkeypatch.setattr(main, "capture_and_fanout", capture)
 
-    def requests(end):
+    def requests(end, label="Forges"):
         sent.clear()
-        puzzles = (Puzzle("a", "Forges", False, 50, solved_when=end),
+        puzzles = (Puzzle("a", label, False, 50, solved_when=end),
                    Puzzle("b", "Seal", True, 0, solved_when=end),
                    Puzzle("c", "Guard", False, 50, "hound", "standDown", end))
         origin = Origin("Old_World", "loc:Old_World/R01", (), (), puzzles)
@@ -8018,6 +8018,10 @@ def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_
     baseline = requests("")
     for end in ("\ud800", "\x00\t\x81", "\u202e", "a\u2028b", "\u2026" * 81):
         assert wire(requests(end)) == wire(baseline)
+    for label in ("Flue\ud800", "\x00", "A\u2028B", "\u2026" * 34):
+        assert wire(requests("all flames burn", label)) == wire(requests("", label))
+    for messages, index in zip(requests("all flames burn", "Flue\u2014A"), (-1, -3)):
+        assert 'the puzzle "Flue--A" here is open.' in messages[index]["content"]
 
     suffix = ' Engine note: the puzzle "Forges" here is open. It is solved when all three fires burn, and not before.'
     for end, cleaned in (("all three fires burn", "all three fires burn"),
