@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.62] - 2026-12-26
+
 ### Fixed
 - When you cast a spell that helps with one skill, such as Guidance, and choose an ability such as Strength, the game is now less likely to turn the spell down. Until now it could tell you that you must choose a skill, and the die was lost (#2577).
 
