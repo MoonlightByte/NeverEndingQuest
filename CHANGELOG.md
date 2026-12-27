@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.67] - 2026-12-27
+
+### Fixed
+- The storyteller and reviewer now get a reminder when a check has already cost you health, reducing the risk of taking the same damage twice (#2577).
+- Quest directions now agree during reply review, and loading an earlier save clears later quest endings from the journal (#2577).
+- The adventure maker's location index keeps its roads, and the story-first maker no longer guesses where a quest giver stands from story text (#2577).
+
 ## [1.2.66] - 2026-12-27
 
 ### Changed
@@ -16,9 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In combat, the game asks you to confirm before your hero surrenders (#2577).
 - Keep of Doom now counts reaching the hidden entrance and entering the keep separately, and treats the scout's echoes as local phenomena (#2577).
 - The shrine in Keep of Doom teaches the clearing's ritual, and the journal gives local leads on the way through the keep (#2577).
-- Quest directions now agree during reply review, and loading an earlier save clears later quest endings from the journal (#2577).
-### Fixed
-- The storyteller and reviewer now get a reminder when a check has already cost you health, reducing the risk of taking the same damage twice (#2577).
 
 ## [1.2.65] - 2026-12-27
 
