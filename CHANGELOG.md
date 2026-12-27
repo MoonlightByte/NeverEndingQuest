@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a fight, when you cast a spell and are asked a question instead, the game now adds behind the question that the spell is ready and that you have a spell slot left for it, if your sheet shows that (#2577).
 ### Fixed
 - For puzzles that say when they are solved, the storyteller and the reviewer are now told what counts, so just reading a diagram or examining the puzzle is much less often taken as solving it. A different way to get the same result still counts (#2577).
+### Fixed
+- In combat, a lingering effect can no longer make your next cast free when a levelled spell needs no concentration and lasts exactly one round (#2577).
 
 ## [1.2.63] - 2026-12-26
 

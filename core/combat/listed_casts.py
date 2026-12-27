@@ -26,8 +26,8 @@ caster's spell list, is scored as the player's is, from that list.
 It speaks only where the sheet is sure. A name the rulebook does not know, a
 cast that an item, its charges or a feature pays for, a row of a stat block, a
 spell that some feat, feature, trait or item on the sheet names, one that the
-rulebook grants where the sheet does not name it, and a spell that already
-runs are left as they are.
+rulebook grants where the sheet does not name it, and later strikes of a
+lasting spell are left as they are.
 """
 
 from __future__ import annotations
@@ -127,6 +127,18 @@ def _listed(name: Any, key: str, index) -> bool:
 
 def _lasts(spell: Dict[str, Any]) -> bool:
     return spell["duration"] not in ("Instantaneous", "1 round")
+
+
+def _one_round_cast(spell):
+    """A one-round mark cannot pay for a new cast. A slow cast can leave a portal to use."""
+    level = spell.get("level")
+    timing = spell.get("casting_time")
+    if not (type(level) is int and 1 <= level <= 9 and spell.get("concentration") is False
+            and spell.get("duration") == "1 round" and isinstance(timing, str)):
+        return False
+    # The repository appends a trigger to some bonus actions and reactions.
+    unit, separator, trigger = timing.partition(", ")
+    return timing == "Action" or (unit in ("Bonus Action", "Reaction") and (not separator or bool(trigger.strip())))
 
 
 def _always_prepared(sheet: Dict[str, Any]) -> List[str]:
@@ -541,14 +553,14 @@ def settle_cast(encounter: Dict[str, Any], characters: Dict[str, Any], intent: D
     resources = intent.get("resources") or []
     if not isinstance(resources, list):
         return None
-    if not human:  # a slot row that spends nothing is no payment
+    spell = index.entries[key]
+    one_round_cast = human and not request and _one_round_cast(spell)
+    if not human or one_round_cast:  # a slot row that spends nothing is no payment
         resources = [row for row in resources
                      if not isinstance(row, dict) or row.get("kind") != "spellSlot" or _spends(row)]
     kinds = {row.get("kind") for row in resources if isinstance(row, dict)}
-    spell = index.entries[key]
-    # Only a spell that lasts has later strikes that are free; the player's cast is still read as before.
     if kinds.intersection(PAID_WITHOUT_A_SLOT) or (
-            (human or _lasts(spell)) and _runs(encounter, characters, key, index)):
+            not one_round_cast and (human or _lasts(spell)) and _runs(encounter, characters, key, index)):
         return None
     if not _known(sheet, key, index):
         ready = ready_spells(sheet)
