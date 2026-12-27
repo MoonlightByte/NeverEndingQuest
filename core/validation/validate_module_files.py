@@ -993,7 +993,10 @@ class ModuleValidator:
                     errors.append("%s: %r is not an occupant of %s"
                                   % (ident, item.get("occupant"), item.get("locationId")))
         from utils import quest_parts
-        self.passable_step_advisories = self._passable_steps(plot, locations)
+        try:
+            self.passable_step_advisories = self._passable_steps(plot, locations)
+        except Exception:
+            self.passable_step_advisories = [dict(code="detectorFailed", detector="_passable_steps")]
         for ident, _, entry in quest_parts.with_entries(plot):
             for row in entry.get("completedScenes") or []:  # clean_scenes left the usable ones
                 for name in (row.get("onArrival") or {}).get("present", []):
@@ -1026,11 +1029,19 @@ class ModuleValidator:
             declared = json.loads((self.module_path / "module_declaration.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             declared = {}
-        if not isinstance(declared, dict) or declared.get("arrivals") or declared.get("bossEncounters"):
+        if not isinstance(declared, dict):
             return []
+        try:
+            from core.generators.quest_writer import progression_faults
+
+            notes = [issue if isinstance(issue, dict) else " ".join(issue)
+                     for issue in progression_faults(self.module_path.name, plot, locations, declared)]
+        except Exception:
+            notes = [dict(code="detectorFailed", detector="progression_faults")]
+        if declared.get("arrivals") or declared.get("bossEncounters"):
+            return notes
         beasts = {(place, name) for place, room in locations.items()
                   for field, _, name in occupant_slots(room) if field == "monsters"}
-        notes = []
         for point in plot.get("plotPoints") or [] if isinstance(plot, dict) else []:
             block = point.get("completion") if isinstance(point, dict) else None
             rows = block.get("resolved") if isinstance(block, dict) else None
