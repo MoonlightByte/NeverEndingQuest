@@ -107,6 +107,7 @@ from core.managers.combat_transaction import (
     append_pending_player_input,
     ask_occurrence,
     check_identity,
+    keep_retry_faces,
     mark_rider_reask,
     live_exchanges,
     mark_pending_game_roll,
@@ -721,6 +722,9 @@ def _check_answered_roll_faces(encounter_path, encounter, pending, batch, voice_
             continue
         if last.get("verifiedWeaponFaces") and previous.get("weaponRoll"):
             intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["verifiedWeaponFaces"])}
+        elif last.get("retryFaces"):
+            # Recheck the saved faces against this ask, even if the plan dropped or changed them.
+            intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["retryFaces"])}
         elif last.get("rolledBy") == "game" and isinstance(last.get("rolledFaces"), list):
             intent["playerRoll"] = {"phase": phase, "faces": deepcopy(last["rolledFaces"])}
         roll = intent.get("playerRoll")
@@ -871,6 +875,9 @@ def _answered_rolls(pending, kept=None):
         if not isinstance(request, dict) or not isinstance(answer, dict):
             continue
         if request.get("withdrawn") is True or answer.get("withdrawn") is True or not request.get("dmRequest"):
+            continue
+        if answer.get("retryFaces") and not answer.get("dmRequest") and index < len(exchanges) - 1:
+            # A different action followed the stop. Even a bare numeric answer is no longer owed.
             continue
         terms = _roll_die_terms(request.get("requestedRoll"))
         if not terms:
@@ -4432,9 +4439,25 @@ def _defend_batch(encounter, pending):
     }
 
 
-# The refused planner replies that end a turn of the player's. In 348 recorded
-# turns none had more than 3; without it only the turn's 24 calls end one.
+# Refused planner replies for the player's turn, separate from automatic actors' holds.
 PLAYER_TURN_REFUSALS = 6
+
+
+def _counts_for_player(exc, encounter, pending, batch):
+    actor_id = getattr(exc, "actor_id", None)
+    intents = batch.get("intents")
+    if actor_id is None and isinstance(exc, TypeError) and isinstance(intents, list):
+        # Iterating scalar targets/resources can fail before an actor-specific
+        # refusal is built. Keep the normal batch correction for that actor.
+        for intent in intents:
+            if isinstance(intent, dict) and any(
+                    intent.get(key) and type(intent[key]) in (bool, int, float) for key in ("targets", "resources")):
+                actor_id = intent.get("actorId")
+                break
+    actors = pending.get("actorIds") or []
+    if actor_id in actors:
+        return _is_human_controlled(encounter, combatant_by_id(encounter, actor_id))
+    return not _all_non_player(encounter, actors)
 
 
 def _actors_to_hold(exc, encounter, pending, held_actors):
@@ -5075,7 +5098,10 @@ def execute_agentic_turn(
             open_attack is None and len(exchanges) >= 2 and not exchanges[-1].get("dmRequest")
             and _saved_attack_binding(exchanges[-2]).get("kind") == "weapon"
         )
-        if (not weapon_answered and not retrying_bound_answer
+        from core.combat.down_scene import is_go_on
+        retrying_faces = (exchanges and exchanges[-1].get("retryFaces")
+                          and not exchanges[-1].get("dmRequest") and is_go_on(player_input))
+        if (not weapon_answered and not retrying_bound_answer and not retrying_faces
                 and not _all_non_player(encounter, pending.get("actorIds", []))):
             if exchanges and "attackBinding" in exchanges[-1]:
                 if _saved_attack_binding(exchanges[-1]).get("kind") == "unproved":
@@ -5266,6 +5292,7 @@ def execute_agentic_turn(
     # typed value; one returned again ends the window as the ceiling does,
     # unless #146 holds the actor it names.
     rejected_batches = []
+    player_refusals = 0
     # #1945: the failures (failure class, exception class, message) since the
     # last pass whose batch got past the provider; one returned again ends the
     # window as the ceiling does.
@@ -5501,6 +5528,7 @@ def execute_agentic_turn(
                 game_roll_rerule = True
                 # The re-rule answers a new input (the game's roll).
                 rejected_batches = []
+                player_refusals = 0
                 refused_replies = 0
                 refused_weapon_humans.clear()
                 corrected_saves.clear()
@@ -5931,13 +5959,12 @@ def execute_agentic_turn(
                 )
                 continue
             if logged:
-                # The player's turn: this many refused replies end it, whatever they say.
-                spent_out = (len(rejected_batches) + 1 >= PLAYER_TURN_REFUSALS
-                             and not _all_non_player(encounter, pending.get("actorIds") or []))
-                if repeated or spent_out:
-                    # #1251: T096 returned a batch it was already refused for.
-                    # No further call: the window ends and the turn is kept.
-                    # #2069 (OWNER D-TURN-1a): as a repeat stop, its own line.
+                if _counts_for_player(exc, encounter, pending, batch):
+                    player_refusals += 1
+                if repeated or player_refusals >= PLAYER_TURN_REFUSALS:
+                    faces = accepted_faces.get(len(pending.get("playerExchanges") or []) - 1)
+                    if faces:
+                        keep_retry_faces(encounter_path, pending, faces, invocation_claim, character_paths)
                     record_combat_diagnostic(
                         record_type="window_outcome",
                         callsite="T096",
