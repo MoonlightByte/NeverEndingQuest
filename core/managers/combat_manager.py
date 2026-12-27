@@ -121,6 +121,7 @@ import random
 import subprocess
 from model_config import USE_COMPRESSED_COMBAT
 from utils.player_labels import combat_recovery_notice
+from utils.player_notice import is_yield_control as _yield_control, read_action_line
 from datetime import datetime
 from core.ai import api_client
 from core.effects.model import without_stat_block_grant_proof
@@ -1794,13 +1795,23 @@ def recover_pending_combat_output():
     return True
 
 
-_HERO_YIELD_QUESTION = "Surrender and leave this fight? Type %s to confirm, or type another action."
+_HERO_YIELD_PROMPT = "Surrender and leave this fight?"
+_HERO_YIELD_QUESTION = _HERO_YIELD_PROMPT + " Type %s to confirm, or type another action."
 
 
 def _read_yield_choice(question):
-    """Use a fresh menu code for this read, even on Load of the same offer."""
+    """Give each read its own button or terminal code, even after Load."""
+    import sys
     import uuid
     from utils.player_notice import show_player_notice
+
+    web_read = getattr(sys.stdin, "read_hero_yield", None)
+    if web_read is not None:
+        with memory_wait_budget.player_prompt():
+            answer = web_read(_HERO_YIELD_PROMPT)
+        if answer is True:
+            return None, (question, True)
+        return answer.strip(), (question, False)
 
     code = "YIELD-" + uuid.uuid4().hex[:6].upper()
     # Same one-read lifetime as a declared action: visible on reconnect
@@ -1811,12 +1822,6 @@ def _read_yield_choice(question):
     if answer == code:
         return None, (question, True)
     return answer, (question, False)
-
-
-def _yield_control(line):
-    """Recognize only the complete reserved menu token, including stale ones."""
-    return (len(line) == 12 and line[:6] == "YIELD-"
-            and all(c in "0123456789ABCDEF" for c in line[6:]))
 
 
 def _offer_opening_action(text):
@@ -5800,7 +5805,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                raise_if_save_stopped()
                try:
                    with memory_wait_budget.player_prompt():
-                       boundary_line = input(
+                       boundary_line = read_action_line(input,
                            f"{stats_display} "
                            + COMBAT_DOWN_BANNER.format(
                                name=player_name_display, token=GO_ON_TOKEN
@@ -5835,7 +5840,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                raise_if_save_stopped()
                try:
                    with memory_wait_budget.player_prompt():
-                       waiting_line = input(f"{stats_display} {player_name_display}: ")
+                       waiting_line = read_action_line(input, f"{stats_display} {player_name_display}: ")
                except EOFError:
                    break
                _require_current_combat_invocation(invocation_claim)
@@ -6054,7 +6059,7 @@ This is narration only. Do not advance the round or apply any combat action."""
                    with roll_prompt.reading_line(
                        _open_line_roll(json_file_path) if agentic_mode else None
                    ), memory_wait_budget.player_prompt():
-                       user_input_text = input(
+                       user_input_text = read_action_line(input,
                            weapon_roll_prompt or f"{stats_display} {player_name_display}: "
                        )
                    if held_words and not user_input_text.strip():

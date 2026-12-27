@@ -22,6 +22,19 @@ from utils.enhanced_logger import warning
 MODULE_CHECK_NOTICES = ".module-check-notices.json"
 
 
+def is_yield_control(line):
+    """Reserved terminal control, never an action (even after combat)."""
+    return (len(line) == 12 and line[:6].upper() == "YIELD-"
+            and all(c in "0123456789ABCDEFabcdef" for c in line[6:]))
+
+
+def read_action_line(read, prompt):
+    while True:
+        line = read(prompt)
+        if not line or not is_yield_control(line.strip()):
+            return line
+
+
 def remember_module_notices(delivered):
     """Optional display receipt. Never wait for a lock or retry a refusal."""
     from utils.file_operations import atomic_lock_paths

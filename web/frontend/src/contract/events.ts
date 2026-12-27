@@ -28,6 +28,7 @@ export interface GameMessage {
   /** Stable server identity used to merge cache/live/reconnect delivery. */
   message_id?: string;
   opening_action?: boolean;
+  yield_button?: string;
   /** #1990: on an input_suggestion only; "lost_words" for words given back after a turn the game could not carry out. */
   reason?: string;
 }
@@ -86,6 +87,7 @@ export interface RulesRollPrompt {
 export type MapArtMode = 'builtin' | 'terrain' | 'illustrated'
 
 export interface ClientEvents {
+  confirm_hero_yield: { id: string };
   set_build_art: { build_id: string; mode: MapArtMode };
   submit_check_roll: { id: string; faces: number[] | null; submission?: string };
   // #1750: dice is the tray's typed faces, sent only beside its unchanged sentence.
@@ -140,6 +142,7 @@ export interface ClientEvents {
  */
 export const CLIENT_EVENT_ARITY = {
   submit_check_roll: 1,
+  confirm_hero_yield: 1,
   user_input: 1,
   action: 1,
   start_game: 0,

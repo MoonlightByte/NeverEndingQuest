@@ -2014,6 +2014,28 @@ def test_hero_yield_waits_for_this_question_only(save_window, mode):
     assert len(calls) == len(drafts)
 
 
+@pytest.mark.parametrize("confirm", [True, False])
+def test_hero_yield_revision_drift_returns_to_ordinary_input(save_window, confirm):
+    import json
+    from core.managers import combat_orchestrator as co
+    from core.managers.combat_transaction import inspect_recovery
+
+    play, calls, path, _, _ = save_window
+    with pytest.raises(co.HeroYieldPending):
+        play("Parley", dict(actorId=_ACTOR, action="yield", mode="adjudicated"))
+    enc = json.loads(path.read_bytes())
+    state = enc["combatState"]
+    question = state["pendingTurn"]["yieldOffer"]["question"]
+    state["revision"] += 1
+    path.write_text(json.dumps(enc))
+    with pytest.raises(co.HeroYieldPending):
+        play("Defend", yield_answer=(question, confirm))
+    assert not inspect_recovery(str(path)).get("pendingTurn")
+    after = json.loads(path.read_bytes())
+    assert after["combatState"]["phase"] == "awaiting_actor"
+    assert after["creatures"] == enc["creatures"] and len(calls) == 1
+
+
 def test_replacing_hero_yield_keeps_initiative_and_retires_choice(save_window):
     from core.managers import combat_orchestrator as co
     from core.managers.combat_transaction import inspect_recovery
@@ -2056,6 +2078,14 @@ def test_only_the_players_own_hero_needs_yield_consent(kind, controller):
     encounter["creatures"][0]["type"] = kind
     encounter["combatState"] = {"controllers": {_ACTOR: {"controller": controller}}}
     assert _yielding_hero(encounter, [{"actorId": _ACTOR, "outcome": {"kind": "yield"}}]) is None
+
+
+def test_yield_codes_cannot_become_story_input(monkeypatch, tmp_path):
+    from core.managers.checks_runtime import read_player_line
+
+    monkeypatch.chdir(tmp_path)
+    lines = iter(["YIELD-BC5D61", " yield-bc5d61 ", "Look around."])
+    assert read_player_line(lambda prompt: next(lines), "") == "Look around."
 
 
 def test_yield_terminal_confirmation_is_an_exact_menu_answer(monkeypatch, capsys):

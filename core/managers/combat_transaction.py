@@ -1773,6 +1773,15 @@ def answer_hero_yield(encounter_path, question, confirm, replacement, invocation
         pending = state.get("pendingTurn") or {}
         offer = pending.get("yieldOffer") or {}
         prepared = offer.get("preview") or {}
+        if (pending.get("stage") == "yield_pending" and question
+                and question == offer.get("question")
+                and state["revision"] != pending["baseRevision"]):
+            # Only this uncommitted preview is obsolete. Return to the
+            # current actor's normal read without applying the stale answer.
+            state["pendingTurn"] = None
+            state["phase"] = "awaiting_actor"
+            _write_object(encounter_path, encounter, "retire stale hero yield")
+            raise HeroYieldPending()
         hero = _yielding_hero(encounter, prepared.get("events", []))
         if (pending.get("stage") != "yield_pending" or not question or type(confirm) is not bool
                 or question != offer.get("question") or not question.get("questionId")

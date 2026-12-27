@@ -228,33 +228,63 @@ def test_opening_offer_expires_when_read_answered(game, monkeypatch, answer):
         again.disconnect()
 
 
-def test_yield_question_visible_on_reconnect_only_until_answer(game, monkeypatch):
+@pytest.mark.parametrize("replacement", [False, True])
+def test_yield_question_visible_on_reconnect_only_until_answer(game, monkeypatch, replacement):
+    import sys
     from core.managers import combat_manager as combat
-    from web import shared_state
 
     web, queue = game
-    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
     monkeypatch.setattr(web, "_opening_action_notice", None)
     monkeypatch.setattr(web, "game_output_queue", Queue())
+    reader = web.WebInput(queue)
+    monkeypatch.setattr(sys, "stdin", reader)
+    page = web.socketio.test_client(web.app)
+    page.get_received()
+    get = queue.get
+    buttons = []
 
-    def answer(_):
-        page = web.socketio.test_client(web.app)
+    def both_tabs(**kwargs):
+        web._emit_pending_game_output(web.socketio.emit)
+        offer = received(page, "game_output")
+        other = web.socketio.test_client(web.app)
         try:
-            offer = received(page, "cached_messages")[-1]
+            assert received(other, "cached_messages")[-1] == offer
             assert offer["type"] == "system" and offer not in web.message_cache
-            prefix, suffix = combat._HERO_YIELD_QUESTION.split("%s")
-            code = offer["content"].removeprefix(prefix).removesuffix(suffix)
-            page.emit("user_input", {"input": code})
+            assert offer["content"] == "Surrender and leave this fight?"
+            assert offer["yield_button"] == "Surrender"
+            button = {"id": offer["message_id"]}
+            for old in buttons:
+                page.emit("confirm_hero_yield", old)
+            page.emit("user_input", {"input": "YIELD-123ABC"})
+            assert queue.empty()
+            if replacement:
+                page.emit("user_input", {"input": "Defend"})
+            buttons.append(button)
+            page.emit("confirm_hero_yield", button)
+            other.emit("confirm_hero_yield", button)
+            assert web._opening_action_notice is None
+            assert received(other, "opening_action_closed") == {"message_id": button["id"]}
             assert queue.qsize() == 1
-            line = web.WebInput(queue).readline()
-            assert received(page, "opening_action_closed") == {"message_id": offer["message_id"]}
-            return line
+            return get(**kwargs)
         finally:
-            page.disconnect()
+            other.disconnect()
 
-    monkeypatch.setattr(combat, "input", answer, raising=False)
-    assert combat._read_yield_choice({"id": 1}) == (None, ({"id": 1}, True))
-    assert web._opening_action_notice is None
+    try:
+        for _ in range(2):
+            with monkeypatch.context() as patch:
+                patch.setattr(queue, "get", both_tabs)
+                answer = combat._read_yield_choice({"id": 1})
+            assert answer == (("Defend" if replacement else None), ({"id": 1}, not replacement))
+            page.emit("confirm_hero_yield", buttons[-1])
+            # A click queued just before an interrupted read is inert later.
+            queue.put(web._HeroYieldClick(buttons[-1]))
+            queue.put("Look around.")
+            assert reader.readline() == "Look around.\n"
+            assert queue.empty()
+            page.get_received()
+        assert buttons[0] != buttons[1]
+    finally:
+        page.disconnect()
 
 
 def test_early_answer_does_not_leave_an_offer_in_the_output_queue(game, monkeypatch):

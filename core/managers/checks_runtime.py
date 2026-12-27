@@ -370,6 +370,8 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
     from core.managers.status_manager import status_ready
     from web.shared_state import has_player_output_sink
 
+    from utils.player_notice import read_action_line
+
     pending = [renewed_card(entry) for entry in checks_state.pending_checks()[:1]]
     rest = None if pending else checks_state.pending_rest()
     roll_prompt.mark_free_read(True)
@@ -381,7 +383,7 @@ def read_player_line(read: Callable[[str], str], prompt: str) -> str:
                 roll_prompt.open_line(_hit_die_roll(rest))
         finally:
             status_ready()
-        return read(_roll_prompt_line(pending[0]) + prompt if pending and not has_player_output_sink() else prompt)
+        return read_action_line(read, _roll_prompt_line(pending[0]) + prompt if pending and not has_player_output_sink() else prompt)
     finally:
         roll_prompt.mark_free_read(False)
         if pending:
