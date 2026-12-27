@@ -11741,6 +11741,28 @@ def test_no_file_beside_the_adventure_costs_the_adventure(tmp_path, monkeypatch,
     assert (folder / "MODULE_SUMMARY.md").exists() == (step != "summary")
 
 
+def test_the_makers_rebuilt_index_keeps_local_and_cross_area_roads(tmp_path):
+    import json
+
+    from core.validation.validate_module_files import ModuleValidator
+    from utils.module_context import ModuleContext
+
+    folder = _forge_files(tmp_path / "Three_Cold_Forges")
+    area = _forge_read(folder, "areas/R001.json")
+    area["locations"][2]["connectivity"].append("A01")
+    (folder / "areas/R001.json").write_text(json.dumps(area))
+    old = ModuleContext()
+    old.locations["A03"] = {"connections": ["old"]}
+    rebuilt = ModuleContext.from_artifacts(folder, base_context=old)
+    assert rebuilt.locations["A03"]["connections"] == ["A01", "B01"]
+    assert rebuilt.locations["B01"]["connections"] == ["A03"]
+    assert old.locations["A03"]["connections"] == ["old"]
+    rebuilt.save(folder / "module_context.json")
+    validator = ModuleValidator(folder, "schemas")
+    validator.validate_module_context()
+    assert validator.results["module_context"]["passed"] == 1
+
+
 def test_a_context_that_differs_is_made_anew_from_the_finished_files(tmp_path, monkeypatch):
     """T088 has taken two smiths for one. Both names are still found, and nothing half is left."""
     def differs(_, actual):
