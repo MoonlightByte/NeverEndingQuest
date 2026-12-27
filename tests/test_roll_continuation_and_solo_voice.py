@@ -9782,6 +9782,51 @@ def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkey
         assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
 
 
+@pytest.mark.parametrize("case", ["unlinked", "linked", "different", "missing", "partial", "failed"])
+def test_the_maker_reports_unjoined_names_without_deciding_identity(tmp_path, monkeypatch, case):
+    import json
+
+    from core.generators import module_generator
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path)
+    places = ["A01", "A02", "A03"] if case == "partial" else ["A01", "A02"]
+    for path in (folder / "areas").glob("R001*.json"):
+        area = json.loads(path.read_bytes())
+        for room in area["locations"]:
+            if room["locationId"] in places:
+                other = case == "different" and room["locationId"] == "A02"
+                room["npcs"] = [dict(name="Soot" if other else "Ember", role="Smith")]
+        path.write_text(json.dumps(area))
+    path = folder / "module_declaration.json"
+    if case == "missing":
+        path.unlink()
+    if case in ("linked", "partial"):
+        being = dict(name="Ember", home="A01", appearances=places[:2])
+        path.write_text(json.dumps(dict(json.loads(path.read_bytes()), beings=[being])))
+    if case == "failed":
+        def fail(*args):
+            yield dict(code="partial")
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(module_generator, "unlinked_appearances", fail)
+    report = folder / "validation_report.json"
+    prior = dict(issues=[], questAdvisories=[dict(questId="PP001")])
+    report.write_text(json.dumps(prior))
+    master = folder / "areas" / "R001_BU.json"
+    before = json.loads(master.read_bytes())
+    levels = write_area_levels(folder, name)
+    assert levels == ({} if case == "missing" else {"R001": 1, "K001": 2})
+    assert json.loads(master.read_bytes()) == before
+    if case == "failed":
+        prior["npcAdvisories"] = [dict(code="detectorFailed", detector="unlinked_appearances")]
+    elif case in ("unlinked", "missing", "partial"):
+        prior["npcAdvisories"] = [dict(code="unlinkedNpcName", name="Ember", locations=places,
+                                       unlinked=["A03"] if case == "partial" else places)]
+    assert json.loads(report.read_bytes()) == prior
+
+
 def test_the_levels_are_written_when_an_adventure_is_published_and_follow_its_ids(same_ids, forge_writer):
     import json
     import shutil

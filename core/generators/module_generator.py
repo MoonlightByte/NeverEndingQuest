@@ -1455,6 +1455,15 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     return True
 
 
+def unlinked_appearances(folder, module):
+    """Report separate seeds under one NPC name. Only a declaration can join them."""
+    from utils import roster_conversion
+
+    game = roster_conversion.Game(folder, [module], paths={module: folder}, tracker={})
+    for name, places, loose in roster_conversion.undeclared_repeats(game, module):
+        yield dict(code="unlinkedNpcName", name=name, locations=places, unlinked=loose)
+
+
 def trap_hazards(folder, areas):
     """Report possible gaps after repairs, id changes and declaration fallback.
 
