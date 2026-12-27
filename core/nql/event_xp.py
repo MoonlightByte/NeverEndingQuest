@@ -172,6 +172,7 @@ class Puzzle:
     price: int
     linked_id: str = ""
     resolution: str = ""
+    solved_when: str = field(default="", compare=False, repr=False)
 
     def context(self):
         result = {"puzzleId": self.puzzle_id, "label": self.label, "status": "solved" if self.solved else "open"}
@@ -238,6 +239,15 @@ class Origin:
     # Evidence for one correction only. Neither field grants settlement authority.
     historical_ids: tuple = field(default=(), compare=False, repr=False)
     show_empty_eligibility: bool = field(default=False, compare=False, repr=False)
+
+    def with_puzzle_ends(self, note):
+        """Append local outcomes to this request only. They give no authority to award XP."""
+        ends = [
+            'Engine note: the puzzle "%s" here is open. It is solved when %s, and not before.'
+            % (p.label, p.solved_when)
+            for p in self.puzzles if not p.solved and not p.linked_id and p.solved_when
+        ]
+        return " ".join(filter(None, (note, *ends))) if ends else note
 
     def context(self):
         context = {}
@@ -804,7 +814,8 @@ def _puzzles(root, module, place, rows, paid, local_types):
         reward = row.get("rewardOccupant")
         if reward is None:
             price = get_xp_for_cr(PUZZLE_CR[row["xpTier"]]) if not receipt else 0
-            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price))
+            puzzles.append(Puzzle(puzzle_id, row["label"], solved, price,
+                                  solved_when=row.get("solvedWhen", "").strip()))
             continue
         oid = f"occ:{module}/{row['locationId']}/{reward['id']}"
         if solved:

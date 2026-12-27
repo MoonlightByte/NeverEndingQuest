@@ -700,6 +700,7 @@ def location_declaration_schema(*, include_item_links=False):
     damage["enum"].append(None)
     puzzle = puzzles["items"]
     puzzle.pop("oneOf")
+    puzzle["properties"].pop("solvedWhen", None)  # Authored only. Keep the T026 contract unchanged.
     reward = puzzle["properties"].pop("rewardOccupant")
     tier = puzzle["properties"]["xpTier"]
     tier["type"] = ["string", "null"]
@@ -864,6 +865,7 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 if isinstance(pool, dict) and pool.get("damageType") is None:
                     pool.pop("damageType", None)
             else:
+                row.pop("solvedWhen", None)
                 slot = row.pop("rewardSlot", None)
                 tier = row.pop("xpTier", None)
                 if "rewardOccupant" in row or (tier is None and slot is None):

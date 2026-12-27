@@ -7884,6 +7884,88 @@ def test_player_turn_gives_the_companions_the_same_ways():
     assert "check_failed = failed_for_turn(check_turn)" in turn[told:told + 5]
 
 
+def test_only_a_local_open_independent_puzzle_gives_its_end(tmp_path):
+    import json
+    from core.nql import event_xp
+    from core.generators.module_generator import location_declaration_schema
+
+    folder, module = _levelled_forges(tmp_path, puzzles=("minor", "standard"))
+    path = folder / "module_declaration.json"
+    data = json.loads(path.read_text())
+    live = dict(format="nql-live-state", occupants=[])
+    party = dict(module=module, worldConditions=dict(currentLocationId="A02"))
+    origin = lambda paid: event_xp._origin(tmp_path, party, live, paid)
+    before = origin({})
+    assert before.with_puzzle_ends(None) is None
+    first, second = data["puzzles"]
+    first["solvedWhen"] = "the first flue draws"
+    second["solvedWhen"] = "all three fires burn"
+    data["puzzles"].append(dict(second, id="remote", locationId="A01", solvedWhen="a distant gate opens"))
+    path.write_text(json.dumps(data))
+    here = origin({})
+    assert here.context() == before.context() and here == before
+    one = 'Engine note: the puzzle "The flue 0" here is open. It is solved when the first flue draws, and not before.'
+    two = 'Engine note: the puzzle "The flue 1" here is open. It is solved when all three fires burn, and not before.'
+    assert here.with_puzzle_ends("Earlier.") == "Earlier. " + one + " " + two
+    done = {event_xp._puzzle_key(module, "PZ0"): dict(source="puzzle", xp=0)}
+    assert origin(done).with_puzzle_ends(None) == two
+    done[event_xp._puzzle_key(module, "PZ1")] = dict(source="puzzle", xp=0)
+    assert origin(done).with_puzzle_ends("Earlier.") == "Earlier."
+    data["puzzles"].append(dict(first))
+    path.write_text(json.dumps(data))
+    assert origin({}).with_puzzle_ends(None) == two  # neither duplicate gets through
+    for links in (False, True):
+        assert "solvedWhen" not in location_declaration_schema(include_item_links=links)["puzzles"]["items"]["properties"]
+
+
+def test_puzzle_end_appends_only_to_the_two_request_notes(monkeypatch, restored_scene):
+    import json
+    import main
+    import model_config
+    from core.nql.event_xp import Origin, Puzzle
+
+    assemble = main._assemble_validation_messages
+    _scene_inputs(restored_scene[0], "Old_World", "R", monkeypatch)
+    monkeypatch.setattr(main, "_assemble_validation_messages", assemble)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(model_config, "MODEL_PROVIDER", "openai")
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId="R01"))
+    history = [dict(role="system", content="Rules"), dict(role="user", content="Wait")]
+    before = json.dumps(history)
+    sent = []
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kwargs):
+        sent.append((task, kwargs["messages"]))
+        raise Sent
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    for end in ("", "all three fires burn"):
+        puzzles = (Puzzle("a", "Forges", False, 50, solved_when=end),
+                   Puzzle("b", "Seal", True, 0, solved_when=end),
+                   Puzzle("c", "Guard", False, 50, "hound", "standDown", end))
+        origin = Origin("Old_World", "loc:Old_World/R01", (), (), puzzles)
+        with pytest.raises(Sent):
+            main._get_live_ai_response(history, detached_context={"status": Mock()}, event_origin=origin, lead_note="S")
+        with pytest.raises(Sent):
+            main.validate_ai_response(draft, "Wait", "Validate", [], party, normalization=normal,
+                                      module_snapshot=dict(module_name="Old_World", nodes={}), campaign_end=False,
+                                      event_origin=origin, lead_note="R")
+    assert json.dumps(history) == before
+    suffix = ' Engine note: the puzzle "Forges" here is open. It is solved when all three fires burn, and not before.'
+    for i, task, index, note in ((0, "T067", -1, "S"), (1, "T065", -3, "R")):
+        assert sent[i][0] == sent[i + 2][0] == task
+        expected = list(sent[i][1])
+        assert expected[index]["content"] == note
+        expected[index] = dict(expected[index], content=note + suffix)
+        assert sent[i + 2][1] == expected
+
+
 def test_storyteller_note_is_the_last_message_of_its_request_only(tmp_path, monkeypatch):
     import copy
     import json
