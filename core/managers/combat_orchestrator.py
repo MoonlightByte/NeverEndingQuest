@@ -138,9 +138,10 @@ class CombatTurnPaused(RuntimeError):
     ``player_message`` is the DM's words; ``card`` is a code-issued roll's dice
     record, shown as a system record under ``card_id`` (#1118, D-1118-8 D)."""
 
-    def __init__(self, technical_message, player_message=None, card=None, card_id=None):
+    def __init__(self, technical_message, player_message=None, card=None, card_id=None, *, player_notice=None):
         super().__init__(technical_message)
         self.player_message = player_message
+        self.player_notice = player_notice  # Display only, never part of the DM's narration.
         self.card = card
         self.card_id = card_id
 
@@ -611,7 +612,15 @@ def _asked_slot_level(encounter, batch, actor_id, request):
     return level if type(level) is int and 1 <= level <= 9 else None
 
 
-def _asked_ready_spell(encounter, characters, batch, actor_id, request):
+def _sole_human(encounter, pending):
+    """The exchange names no caster, so the window must identify just one player."""
+    humans = [actor for actor in encounter.get("creatures") or []
+              if actor.get("combatantId") in (pending.get("actorIds") or [])
+              and _is_human_controlled(encounter, actor)]
+    return humans[0] if len(humans) == 1 else None
+
+
+def _asked_ready_spell(encounter, characters, batch, actor_id, request, *, pending=None):
     """The spell the planner's own question stands in the way of: the player's
     cast came back as a question of kind choice, while their sheet has the
     spell ready with a slot left (its name), else None. Typed fields only: the
@@ -623,6 +632,7 @@ def _asked_ready_spell(encounter, characters, batch, actor_id, request):
     intent = next((item for item in intents or []
                    if isinstance(item, dict) and item.get("actorId") == actor_id), None)
     if (actor is None or intent is None or not _is_human_controlled(encounter, actor)
+            or (pending is not None and actor is not _sole_human(encounter, pending))
             or not isinstance(request, dict) or request.get("kind") != "choice"
             or request != intent.get("requiresPlayerInput")):
         return None
@@ -1511,12 +1521,10 @@ def _still_ready(encounter, characters, pending, exchange):
     so only a single human in this window can confirm the earlier offer."""
     from core.combat.listed_casts import ready_with_a_slot
 
-    humans = [actor for actor in encounter.get("creatures") or []
-              if actor.get("combatantId") in (pending.get("actorIds") or [])
-              and _is_human_controlled(encounter, actor)]
-    if len(humans) != 1:
+    actor = _sole_human(encounter, pending)
+    if actor is None:
         return False
-    sheet = (characters or {}).get(humans[0].get("name"))
+    sheet = (characters or {}).get(actor.get("name"))
     cast = {"action": "cast", "ability": exchange["readySpell"], "slotLevel": exchange.get("requestedSlotLevel")}
     return ready_with_a_slot(sheet, cast) == exchange["readySpell"]
 
@@ -5824,13 +5832,11 @@ def execute_agentic_turn(
                            and request.get("kind") == "choice")
             weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
             offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request, weapon_roll)
-            ready_spell = _asked_ready_spell(encounter, characters, batch, exc.actor_id, request)
+            ready_spell = _asked_ready_spell(encounter, characters, batch, exc.actor_id, request, pending=pending)
             shown = player_message
             if offer:
                 extra = _rider_sentence(offer, _roll_die_terms(typed_roll))
                 shown = extra if offer["riders"][0].get("sneakAttack") else _join_ask(player_message, extra)
-            if ready_spell:
-                shown = _join_ask(shown, _READY_SPELL_LINE % ready_spell)
             record_pending_player_request(
                 encounter_path,
                 pending.get("turnId"),
@@ -5855,6 +5861,7 @@ def execute_agentic_turn(
             raise CombatTurnPaused(
                 "Combat resolution requires more player input",
                 player_message=shown,
+                player_notice=_READY_SPELL_LINE % ready_spell if ready_spell else None,
             ) from exc
         except (CombatIntentError, IndexError, TypeError, ValueError) as exc:
             refused = (getattr(exc, "feedback", None) or {}).get("playerChargeRefusal") \
