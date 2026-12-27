@@ -601,10 +601,14 @@ def _stored_texts(derived, current=None):
         sides = quest.get("sideQuests") if isinstance(quest, dict) else None
         for key, entry in ((quest_id, quest), *(sides if isinstance(sides, dict) else {}).items()):
             text = entry.get("playerDescription") if isinstance(entry, dict) else None
-            if (current and key in current and isinstance(entry, dict)
+            # A blank in an older journal is missing text. Only suppress an
+            # actual ending when it would describe a different quest state.
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if (current and key in current
                     and entry.get("status") in ("completed", "failed") and entry["status"] != current[key].get("status")):
                 texts[key] = ""
-            elif isinstance(text, str) and (current is not None or text.strip()):
+            else:
                 texts[key] = text
     return texts
 

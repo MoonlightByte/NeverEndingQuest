@@ -2986,6 +2986,16 @@ def test_rewinding_the_journal_does_not_keep_an_ending_or_reveal_the_plot(leads_
     assert now["P"]["sideQuests"]["S"]["playerDescription"] == ""
     assert now["Q"]["playerDescription"] == "You arrived."
 
+    # An older file with no words has no ending to suppress. Keep the
+    # author's fallback for both a blank main entry and an empty side entry.
+    old["quests"]["P"]["playerDescription"] = " \t"
+    old["quests"]["P"]["sideQuests"]["S"]["playerDescription"] = ""
+    step["description"] = "Repair the forges."
+    step["sideQuests"][0]["description"] = "Find the bell."
+    now = journal._as_of_now("Old_World", old)["quests"]
+    assert now["P"]["playerDescription"] == "Repair the forges."
+    assert now["P"]["sideQuests"]["S"]["playerDescription"] == "Find the bell."
+
 
 def test_leads_rows_never_reveal_or_guess(leads_game):
     game = leads_game
