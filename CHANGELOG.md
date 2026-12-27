@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For puzzles that say when they are solved, the storyteller and the reviewer are now told what counts, so just reading a diagram or examining the puzzle is much less often taken as solving it. A different way to get the same result still counts (#2577).
 - In combat, a lingering effect can no longer make your next cast free when a levelled spell needs no concentration and lasts exactly one round (#2577).
 - If the game rejects six plans for your turn in a fight, it stops asking and gives you your line back (#2577).
+### Fixed
+- In combat, the game asks you to confirm before your hero surrenders (#2577).
 
 ## [1.2.64] - 2026-12-27
 

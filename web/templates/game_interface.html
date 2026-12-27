@@ -5504,6 +5504,13 @@
                 text.className = 'message-text';
                 text.textContent = message.content;
                 contentDiv.appendChild(text);
+                if (message.type === 'system' && message.opening_action && message.yield_button && message.message_id) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = message.yield_button;
+                    button.onclick = () => heroWrite('confirm_hero_yield', { id: message.message_id });
+                    contentDiv.appendChild(button);
+                }
                 messageDiv.appendChild(contentDiv);
                 
             } else if (message.type === 'debug') {

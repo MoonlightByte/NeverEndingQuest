@@ -86,6 +86,10 @@ class CombatTransactionError(RuntimeError):
     """The turn could not be safely persisted without risking state drift."""
 
 
+class HeroYieldPending(CombatTransactionError):
+    """A proposed surrender still needs the human player's decision."""
+
+
 # S8: when a combat store on this thread last gave up on a holder.
 _BUSY_NOTE = threading.local()
 
@@ -1762,6 +1766,63 @@ def _freeze_focus(focus, paths, before, after):
     }
 
 
+def _yielding_hero(encounter, events):
+    for event in events:
+        if (event.get("outcome") or {}).get("kind") != "yield":
+            continue
+        actor = combatant_by_id(encounter, event["actorId"])
+        if (actor and actor.get("type") == "player"
+                and resolve_creature_controller(actor, encounter["combatState"]) == "human"):
+            return actor["combatantId"]
+    return None
+
+
+def _yield_binding(encounter, pending, hero, question_id):
+    return {"questionId": question_id, "encounterId": encounter.get("encounterId"),
+            "turnId": pending["turnId"], "revision": pending["baseRevision"], "actorId": hero}
+
+
+def answer_hero_yield(encounter_path, question, confirm, replacement, invocation_claim=None):
+    """Only this read may promote the frozen preview to replayable events.
+    A replacement keeps the same claim and its start-of-turn draws."""
+    with _player_attack_write_lock(encounter_path, None, invocation_claim, None, None):
+        encounter = _load_object(encounter_path, "encounter")
+        state = ensure_combat_state(encounter)
+        pending = state.get("pendingTurn") or {}
+        offer = pending.get("yieldOffer") or {}
+        prepared = offer.get("preview") or {}
+        if (pending.get("stage") == "yield_pending" and question
+                and question == offer.get("question")
+                and state["revision"] != pending["baseRevision"]):
+            # Only this uncommitted preview is obsolete. Return to the
+            # current actor's normal read without applying the stale answer.
+            state["pendingTurn"] = None
+            state["phase"] = "awaiting_actor"
+            _write_object(encounter_path, encounter, "retire stale hero yield")
+            raise HeroYieldPending()
+        hero = _yielding_hero(encounter, prepared.get("events", []))
+        if (pending.get("stage") != "yield_pending" or not question or type(confirm) is not bool
+                or question != offer.get("question") or not question.get("questionId")
+                or not hero or hero not in pending["actorIds"]
+                or question != _yield_binding(encounter, pending, hero, question["questionId"])
+                or state["revision"] != pending["baseRevision"]
+                or prepared.get("stage") != "events_staged"
+                or any(prepared.get(k) != pending[k] for k in ("actorIds", "turnId", "baseRevision"))):
+            raise HeroYieldPending()
+        if confirm is True:
+            state["pendingTurn"] = prepared
+            if isinstance(offer.get("consumed"), dict):
+                encounter.setdefault("preroll_cache", {})["consumed"] = offer["consumed"]
+        else:
+            if not _player_text(replacement):
+                raise HeroYieldPending()
+            del pending["yieldOffer"]
+            pending["stage"] = "intent_pending"
+            pending["playerExchanges"] = [{"playerInput": _player_text(replacement)}]
+        _write_object(encounter_path, encounter, "answer hero yield")
+        return encounter, state["pendingTurn"]
+
+
 def stage_events(
     encounter_path,
     turn_id,
@@ -1913,6 +1974,17 @@ def stage_events(
                 raise CombatPreconditionChanged(
                     "Character state changed while combat intent was resolving"
                 )
+        state = ensure_combat_state(encounter)
+        current = state.get("pendingTurn") or {}
+        if current.get("stage") == "yield_pending":
+            raise HeroYieldPending()
+        hero = _yielding_hero(encounter, events)
+        if hero:
+            if current.get("stage") != "intent_pending":
+                raise CombatPreconditionChanged("The pending player turn changed")
+            # Prepare exactly the normal receipt and dependencies on a copy.
+            # Recovery must never see events_staged until the player consents.
+            state["pendingTurn"] = deepcopy(current)
         pending = stage_turn_events(encounter, turn_id, events)
         if fingerprints is not None:
             pending["characterPreconditions"] = fingerprints
@@ -1946,6 +2018,16 @@ def stage_events(
                 _LOGGER.warning(
                     "T105 combat advisory was invalid and was omitted before staging"
                 )
+        if hero:
+            current.pop("weaponAttack", None)
+            current["stage"] = "yield_pending"
+            current["yieldOffer"] = {
+                "question": _yield_binding(encounter, pending, hero, uuid.uuid4().hex),
+                "preview": pending, "consumed": roll_consumption,
+            }
+            state["pendingTurn"] = current
+            _write_object(encounter_path, encounter, "pending hero yield")
+            raise HeroYieldPending()
         if isinstance(roll_consumption, dict):
             encounter.setdefault("preroll_cache", {})["consumed"] = deepcopy(
                 roll_consumption

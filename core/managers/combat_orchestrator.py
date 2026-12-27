@@ -101,6 +101,8 @@ from core.managers.combat_state import (
     valid_pending_delivery,
 )
 from core.managers.combat_transaction import (
+    HeroYieldPending,
+    answer_hero_yield,
     CombatPreconditionChanged,
     CombatTransactionError,
     WorldFocusProofChanged,
@@ -4905,6 +4907,7 @@ def execute_agentic_turn(
     npc_voice_intents=None,
     invocation_claim=None,
     weapon_roll_text=None,
+    yield_answer=None,
 ):
     """Choose, resolve, commit, then narrate one persisted actor window.
 
@@ -5031,6 +5034,17 @@ def execute_agentic_turn(
                 or combat_recovery_notice()
             )
         )
+    if yield_answer is not None:
+        question, confirmed = yield_answer
+        if list(actor_ids) != (recovery.get("pendingTurn") or {}).get("actorIds"):
+            raise HeroYieldPending()
+        encounter, pending = answer_hero_yield(
+            encounter_path, question, confirmed, player_input, invocation_claim,
+        )
+        if confirmed is True:
+            recovery = {"action": "apply_staged_events", "pendingTurn": pending}
+    elif (recovery.get("pendingTurn") or {}).get("stage") == "yield_pending":
+        raise HeroYieldPending()
     if recovery["action"] == "deliver_committed_events":
         recovered_characters = _load_characters(character_paths, context_sheets)
         delivered = _deliver_committed_turn(
@@ -5080,7 +5094,10 @@ def execute_agentic_turn(
         })
         return delivered
 
-    if recovery["action"] == "regenerate_intent":
+    if yield_answer is not None:
+        # The replacement is already the claim's sole live input.
+        immutable_voice_intents = _immutable_voice_intents(None)
+    elif recovery["action"] == "regenerate_intent":
         pending = recovery["pendingTurn"]
         encounter = safe_json_load(encounter_path)
         if not isinstance(encounter, dict):
