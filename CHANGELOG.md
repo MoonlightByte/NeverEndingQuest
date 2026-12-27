@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.63] - 2026-12-26
+
 ### Fixed
 - When a companion or a foe makes an attack, the game now rolls for them wherever it knows the numbers for it, also where the storyteller's helper had asked you for those dice. Until now that plan was sent back, and the next one could land the attack without a roll (#2577).
 - When the storyteller's helper simply states the damage of a companion's or a foe's attack spell, the game now rolls the spell itself wherever it knows the numbers for it, so the spell can miss. Until now the stated damage counted (#2577).
