@@ -1702,6 +1702,33 @@ def camp(game):
     return ids, [(rows[oid]["attitude"], rows[oid].get("count")) for oid in ids]
 
 
+@pytest.fixture
+def player_lines(monkeypatch):
+    from web import shared_state
+
+    lines = []
+    monkeypatch.setattr(shared_state, "_player_output_sink", lambda row: lines.append((row["type"], row["content"])))
+    return lines
+
+
+@CAMP
+def test_three_rounded_shares_make_one_notice_after_the_story(quest_game, player_lines, monkeypatch):
+    import json
+    import main
+
+    game = quest_game
+    game.sheet("Tam")
+    game.tracker(partyNPCs=[{"name": "Tam"}])
+    reply = json.dumps({"narration": "Peace.", "actions": [stand_down(oid) for oid in camp(game)[0]]})
+    history = [{"role": "user", "content": "Player: Parley."}]
+    monkeypatch.setattr(main, "display_dm_narration", lambda text: player_lines.append(("story", text)))
+    main.process_ai_response(reply, game.party, {}, history, player_input="Parley.", review_context={
+        "candidate": reply, "event_xp_approval": game.xp.Approval(reply, game.xp.freeze(game.party))})
+    assert game.xp_of("Mara", "Hilda", "Tam") == [66 + 16 + 66] * 3
+    assert player_lines == [("story", "Peace."), ("system", "Each of you gains 148 experience: trouble settled without a fight.")]
+    assert player_lines[-1][1] not in json.dumps(history)
+
+
 @CAMP
 @pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)])
 def test_a_camp_stands_down_together(group_game, order):
@@ -2612,7 +2639,7 @@ def test_sylara_may_just_go_until_she_is_a_foe(group_game, tmp_path, hostile, ou
 
 @CAMP
 @pytest.mark.parametrize("puzzle_first", [True, False])
-def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first):
+def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, monkeypatch, tmp_path, puzzle_first, player_lines):
     import json
     import main
 
@@ -2630,6 +2657,9 @@ def test_a_solved_puzzle_and_its_guardian_standing_down_pay_once(group_game, mon
     main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Player: Moonrise."}], player_input="Moonrise.",
                              review_context={"candidate": reply, "event_xp_approval": game.xp.Approval(reply, origin)})
     assert camp(game)[1][0] == ("indifferent", 1) and game.each() == [100, 100]
+    # The first deed pays. The second is booked for zero.
+    reason = "a puzzle solved" if puzzle_first else "trouble settled without a fight"
+    assert player_lines == [("system", f"Each of you gains 100 experience: {reason}.")]
 
 
 @pytest.mark.parametrize("count, outcome, method, members", [
@@ -4630,7 +4660,7 @@ def test_only_leading_settlements_may_share_a_reply_with_the_move(group_game):
 
 
 @pytest.mark.parametrize("plan_ok", [True, False])
-def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, plan_ok):
+def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, plan_ok, player_lines):
     import json
     from types import SimpleNamespace
     import main
@@ -4659,7 +4689,9 @@ def test_settlement_is_paid_and_shown_before_the_move(group_game, monkeypatch, p
     again = result["review_context"]["candidate"]
     if not plan_ok:
         assert seen == [] and game.each() == [0, 0] and again == reply
+        assert not player_lines
         return
+    assert player_lines == [("system", "Each of you gains 25 experience: trouble settled without a fight.")]
     assert seen == ["They agree and go.", ("transitionLocation", [25, 25], ["updateTime"])]
     # The move alone goes back to review; what was paid stays in the story.
     assert [a["action"] for a in json.loads(again)["actions"]] == ["transitionLocation", "updateTime"]
@@ -5431,7 +5463,87 @@ def test_a_stop_while_paying_for_sylara_books_her_with_her_quest(sylara_game, mo
     assert [game.step("peace"), game.step("fight")] == [0, 0]
 
 
-def test_side_quest_pays_once_through_reopening_and_load(quest_game):
+@SMITHS
+@pytest.mark.parametrize("pending", [False, True])
+def test_fight_receipt_and_quest_share_one_notice_and_recovery_never_repeats_it(quest_game, player_lines, pending, monkeypatch):
+    import json
+    import main
+    from utils import xp_notice
+    from core.managers.combat_transaction import apply_combat_rewards
+
+    game = quest_game
+    game.tracker(partyMembers=["Mara"])
+    game.plot(lambda ident, parent, entry: ident == "SQ001" and entry.update(title="Mend the Bell", xpTier="minor"))
+    assert not game.quests.settle()
+    game.record("complete", "SQ001")
+    path = game.root / "encounter.json"
+    completion = {"pendingRewards": {"Mara": {"before": 0, "after": 50}}} if pending else {}
+    path.write_text(json.dumps({"encounterId": "iron", "creatures": [{"type": "player", "name": "Mara"}],
+                                "combatState": {"completion": completion}}))
+    paths = {"Mara": str(game.root / "characters" / "mara.json")}
+    monkeypatch.setattr(main, "display_dm_narration", lambda text: player_lines.append(("story", text)))
+    with xp_notice.batch():
+        apply_combat_rewards(str(path), paths, 999 if pending else 50)
+        assert not player_lines
+        # The quest is booked at the start of this follow-up, before its story.
+        monkeypatch.setattr(main.action_handler, "process_action", lambda *a, **k: {"status": "continue"})
+        reply = json.dumps({"narration": "It is over.", "actions": [
+            {"action": "updateTime", "parameters": {"timeEstimate": 1}}]})
+        main.process_ai_response(reply, game.party, {}, [{"role": "user", "content": "Done."}])
+    apply_combat_rewards(str(path), paths, 50)
+    assert not game.quests.settle() and game.xp_of() == [150, 0]
+    assert player_lines == [("story", "It is over."), ("system", "You gain 150 experience: the fight (50), Mend the Bell (100).")]
+
+
+def test_xp_notice_has_its_own_web_box_beside_the_travel_warning(game, monkeypatch):
+    from utils import xp_notice
+    from utils.travel_map import member_id
+    from web import shared_state
+
+    web, _ = game
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    monkeypatch.setattr(web.dm_main.action_handler, "_write_location_transition_checkpoint", lambda _: None)
+    party = {"partyMembers": ["Val"]}
+    hero, ally = ("a", member_id("Val")), ("b", member_id("Jo"))
+    checkpoint = {"narration": {"text": "Across.", "notice": "Warning.", "message_id": "passage", "status": "retained"}}
+    with xp_notice.batch():
+        xp_notice.shared(party, [hero], 0, "a puzzle solved")
+        xp_notice.shared(party, [ally], 5, "a puzzle solved")
+        xp_notice.shared(party, [hero], 12, "trouble settled without a fight")
+        assert web.dm_main._publish_transition_narration(checkpoint, None, True, None)
+    sent = []
+    web._emit_pending_game_output(lambda name, payload: sent.append(payload))
+    assert [row["content"] for row in sent] == [
+        "Across.", "Warning.", "You gain 12 experience: trouble settled without a fight."]
+    assert [row["type"] for row in sent[1:]] == ["system", "system"]
+    assert len({row["message_id"] for row in sent}) == 3
+
+
+@SMITHS
+def test_xp_notice_for_overdue_quests_waits_for_story_but_not_a_second_reply(quest_game, player_lines):
+    from contextlib import ExitStack
+    from utils import xp_notice
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    game = quest_game
+    game.plot(lambda ident, parent, entry: ident in ("SQ001", "SQ002") and entry.update(
+        title={"SQ001": "Mend the Bell", "SQ002": "Find the Ore"}[ident]))
+    assert not game.quests.settle()
+    game.record("complete", "SQ001")
+    with ExitStack() as turn:
+        turn.enter_context(xp_notice.batch(scope=LiveTurnScope()))
+        assert game.quests.settle()
+        game.record("complete", "SQ002")
+        assert game.quests.settle()
+        assert not player_lines
+        xp_notice.finish_reply()
+        assert player_lines == [("system", "Each of you gains 275 experience: Mend the Bell (225), Find the Ore (50).")]
+        assert game.settle(1) is None
+    assert player_lines[1:] == [("system", "Each of you gains 12 experience: trouble settled without a fight.")]
+
+
+def test_side_quest_pays_once_through_reopening_and_load(quest_game, player_lines):
     import json
 
     game, files = quest_game, ("live_state.json", "modules/event_xp.json", "characters/mara.json", "characters/hilda.json")
@@ -5441,6 +5553,7 @@ def test_side_quest_pays_once_through_reopening_and_load(quest_game):
     game.record("complete", "PP001")  # the main story pays nothing
     unpaid = {name: (game.root / name).read_bytes() for name in files}
     assert game.quests.settle() and game.xp_of() == [225, 225]
+    assert len(player_lines) == 1
     row = game.ledger()["subjects"]["quest:%s/SQ001" % game.module]
     assert (row["source"], row["xp"], [r["xp"] for r in row["recipients"]]) == ("quest", 450, [225, 225])
     game.record("reopen", "SQ001")
@@ -5457,6 +5570,7 @@ def test_side_quest_pays_once_through_reopening_and_load(quest_game):
         game.quests.settle()
         assert not game.quests.settle() and game.xp_of() == [225, 225]
     assert set(json.loads(paid["modules/event_xp.json"])) == {"version", "subjects", "quests"}
+    assert len(player_lines) == 2 and player_lines[0] == player_lines[1]
 
 
 @pytest.mark.parametrize("stop_after", ["nothing", "receipt", "one sheet", "all"])
@@ -5521,8 +5635,8 @@ def test_who_shares_is_fixed_before_the_reply_and_a_fight_waits(quest_game):
     assert game.quests.settle() and game.xp_of("Mara", "Kira") == [250, 250]
 
 
-def test_a_reply_that_finishes_a_quest_and_adds_a_companion(quest_game, monkeypatch):
-    """Seat 29's SQ004 reply, through the turn: the newcomer has no part, and nothing is told to anyone."""
+def test_a_reply_that_finishes_a_quest_and_adds_a_companion(quest_game, monkeypatch, player_lines):
+    """Seat 29's SQ004 reply: the newcomer has no part. Only the player gets the notice."""
     import json
     import main
     from core.ai import action_handler
@@ -5552,6 +5666,8 @@ def test_a_reply_that_finishes_a_quest_and_adds_a_companion(quest_game, monkeypa
     main.process_ai_response(reply, game.party, {}, history, player_input="Come with us.")
     assert seen == [("updatePartyNPCs", [0, 0, 0]), ("updatePlot", [0, 0, 0]), ("saveGame", [50, 50, 0])]
     assert shown == ["He is safe."] and "XP" not in json.dumps(history)
+    assert len(player_lines) == 1 and player_lines[0][1].startswith("Each of you gains 50 experience: ")
+    assert player_lines[0][1] not in json.dumps(history)
 
 
 def test_a_busy_record_waits(quest_game, monkeypatch):
@@ -5599,7 +5715,7 @@ def test_an_unexpected_fault_costs_only_the_payment_for_now(quest_game, monkeypa
 @pytest.mark.parametrize("tier, total", [("none", 0), ("minor", 100), ("standard", 200), ("major", 450),
                                          ("milestone", 1100), ("huge", 100), (None, 100)])
 @pytest.mark.parametrize("party", [1, 2, 3])
-def test_side_quest_sizes_and_shares(quest_game, tier, total, party):
+def test_side_quest_sizes_and_shares(quest_game, tier, total, party, player_lines):
     game, names = quest_game, ["Mara", "Kira", "Tam"][:party]
     for name in names:
         game.sheet(name)
@@ -5611,6 +5727,7 @@ def test_side_quest_sizes_and_shares(quest_game, tier, total, party):
     assert game.quests.settle() is (total > 0)
     assert game.xp_of(*names) == [total // party] * party
     assert game.ledger()["subjects"]["quest:%s/SQ001" % game.module]["xp"] == total
+    assert len(player_lines) == int(total > 0)
 
 
 def test_a_module_without_sizes_gets_them_from_its_own_data(quest_game):

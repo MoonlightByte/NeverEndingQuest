@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- When you gain experience, a notice shows your share and what earned it (#2577).
+
 ## [1.2.63] - 2026-12-26
 
 ### Fixed

@@ -185,6 +185,7 @@ from utils.reconcile_campaign_state import reconcile_campaign_state
 # Import training data collection
 # from simple_training_collector import log_complete_interaction  # DISABLED
 from utils.enhanced_logger import debug, info, warning, error, set_script_name, file_only
+from utils import xp_notice
 from utils.player_notice import show_player_notice, show_player_wait, show_reset_failed
 from utils.character_sheet_contract import repair_and_persist_character
 from utils.startup_handoff_state import (
@@ -4142,6 +4143,7 @@ def _resume_cross_module_root(operation_id, *, publish=True, publication=None):
     return {"status": "completed", "narration": final_text, "published_here": published_here}
 
 
+@xp_notice.batch()
 def _resume_v2_location_transition(
     operation_id, *, publish=True, publication=None, fresh_departure=None
 ):
@@ -8454,6 +8456,7 @@ _SHOWN_NARRATION_FACT = (
 )
 
 
+@xp_notice.batch()
 def process_ai_response(
     response,
     party_tracker_data,
@@ -9317,6 +9320,7 @@ def process_ai_response(
                         if result_status == "needs_response":
                             if sent_back:
                                 return _refused_again(action, result)
+                            xp_notice.finish_reply()
                             followup_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                                 followup_history
                             )
@@ -9356,6 +9360,7 @@ def process_ai_response(
                         location_data = get_location_data_from_party_tracker(
                             party_tracker_data
                         )
+                        xp_notice.finish_reply()
                         ai_response = run_outside_response_fence(
                             get_ai_response, followup_history, detached_context=detached_context,
                         )
@@ -9931,6 +9936,7 @@ def process_ai_response(
                     conversation_history, main_rulebook = _prepare_rebuilt_history_for_t067(
                         conversation_history
                     )
+                    xp_notice.finish_reply()
                     ai_response = run_outside_response_fence(
                         get_ai_response, conversation_history, detached_context=detached_context,
                     )
@@ -9971,6 +9977,7 @@ def process_ai_response(
                 
                 action_handler.process_action.level_up_summaries = []
                 
+                xp_notice.finish_reply()
                 ai_response = run_outside_response_fence(
                     get_ai_response, conversation_history, detached_context=detached_context,
                 )
@@ -12545,6 +12552,7 @@ def _report_effects_migration(result):
     show_player_notice("\n".join(lines))
 
 
+@xp_notice.batch()
 def _resume_active_combat(
     party_tracker_data, active_encounter_id, claim, main_system_prompt_text, *, source, first_line=None
 ):
@@ -13919,6 +13927,9 @@ def _main_game_loop(startup_authority, turn_authority):
         # built, so the note shows the sheets after the rest.
         from core.managers.checks_runtime import settle_pending_rolls
 
+        # A check or an overdue quest can pay before the storyteller is
+        # called. Include both in this reply's notice, after its story.
+        turn_authority.enter_context(xp_notice.batch(scope=live_turn_scope))
         roll_settle = settle_pending_rolls(user_input_text, conversation_history)
         if roll_settle.get("providerError") is not None:
             roll_refusal = classify_provider_error(roll_settle["providerError"])
@@ -13932,12 +13943,14 @@ def _main_game_loop(startup_authority, turn_authority):
                     if roll_refusal["category"] in QUIET_RETRY_CATEGORIES
                     else decision["player_message"]
                 )
+                turn_authority.close()
                 finish_live_turn_scope(live_turn_scope)
                 continue
         if not user_input_text.strip() and not roll_settle.get("settled"):
             # A blank line that settles nothing is skipped, never an empty turn.
             from utils.capture.live_provider_call import finish_live_turn_scope
 
+            turn_authority.close()
             finish_live_turn_scope(live_turn_scope)
             continue
         # A blank line that settles the roll is the engine's, not the player's:

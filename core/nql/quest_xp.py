@@ -18,7 +18,7 @@ import os
 import uuid
 
 from core.nql import event_xp, occupants
-from utils import quest_record
+from utils import quest_record, xp_notice
 from utils.enhanced_logger import info, warning
 from utils.state_transaction import ParticipantKind, _durable_write_json
 from utils.transient_filesystem import ReadOnlySaveStop, raise_if_save_stopped
@@ -41,6 +41,7 @@ def hold(actions, root="."):
         _run(root, True)
 
 
+@xp_notice.batch()
 def _run(root, holding):
     from core.combat.invocation import InvocationSupersededError
     from core.managers.campaign_manager import _bounded_transition_lock
@@ -85,9 +86,12 @@ def _settle_locked(root, holding):
     for module, idents in completed.items():
         due = [ident for ident in idents
                if ident not in book["closed"][module] and _key(module, ident) not in ledger["subjects"]]
-        for ident, price in _prices(root, module, due) if share and due else ():
+        for ident, price, title in _priced_quests(root, module, due) if share and due else ():
             try:
-                paid = _pay(coordinator, root, module, ident, price, share, live) or paid
+                each = _pay(coordinator, root, module, ident, price, share, live)
+                if each:
+                    paid = True
+                    xp_notice.shared(tracker, share, each, title, quest=(module, ident))
             except (InvocationSupersededError, LiveProviderSuperseded, ReadOnlySaveStop):
                 raise
             except Exception as exc:  # who shares is still refreshed below
@@ -151,7 +155,7 @@ def _pay(coordinator, root, module, ident, price, share, live):
     parts += event_xp._sheet_parts(coordinator, share, each, "quest-xp:" + uuid.uuid4().hex)
     event_xp._execute(coordinator, "quest-xp", parts, raise_if_save_stopped, root)
     info("QUEST XP: %s/%s paid %d, %d each" % (module, ident, price, each), category="xp_tracking")
-    return each > 0
+    return each
 
 
 def _reward_occupant(root, module, ident, live):
@@ -172,15 +176,22 @@ def _reward_occupant(root, module, ident, live):
 
 def _prices(root, module, idents):
     """[(id, total XP)] of the side quests among these ids, in authored order."""
+    return [(ident, price) for ident, price, _ in _priced_quests(root, module, idents)]
+
+
+def _priced_quests(root, module, idents):
     rows = quest_record.entries(quest_record.authored_plot(root, module))
     points = {ident: record for ident, parent, record in rows if parent is None}
     result = []
+    seen = set()
     for ident, parent, record in rows:
-        if parent is not None and ident in idents and ident not in dict(result):
+        if parent is not None and ident in idents and ident not in seen:
+            seen.add(ident)
             tier = record.get(FIELD)
             if tier not in TIERS:
                 tier = _default_tier(root, module, record, points.get(parent) or {})
-            result.append((ident, 0 if tier == "none" else get_xp_for_cr(event_xp.PUZZLE_CR[tier])))
+            price = 0 if tier == "none" else get_xp_for_cr(event_xp.PUZZLE_CR[tier])
+            result.append((ident, price, str(record.get("title") or ident)))
     return result
 
 
