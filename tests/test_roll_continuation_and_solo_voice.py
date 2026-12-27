@@ -3404,7 +3404,7 @@ def test_the_notice_and_the_journal_keep_the_same_secret(smith_game, step_line, 
     assert step_line() == 'Your journal: "Light the Cold Forges" is done. Next: "What Sleeps Under the Spring", at Frozen Spring.'
     assert game.ask() == [SPRING + " Head toward Frozen Spring via Stonebrow Smithy."]
     game.moves = [("S00", "S03", 10), ("S03", "H01", 11)]
-    assert game.ask() == [SPRING + " You're at Frozen Spring."]  # a visit is no pickup
+    assert game.ask() == ["Main quest: Take the sealed box. You're at Frozen Spring."]
     assert all("Take the sealed box" in line for line in game.ask(game.module.notes))
 
 

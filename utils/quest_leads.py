@@ -1042,7 +1042,8 @@ def _made(rows, authored, atlas, spent, root, *, active=()) -> Tuple[Dict[str, d
         if key in active and own:
             try:
                 place, stops, at = atlas.waypoint(way)
-                if place and (at or stops and None not in stops):
+                # Naming the current room cannot replace the player's instructions.
+                if place and not at and stops and None not in stops:
                     hidden = quest_parts.unseen(own, view, atlas, seen)
                     if hidden is not None:
                         way["withheld"] = hidden

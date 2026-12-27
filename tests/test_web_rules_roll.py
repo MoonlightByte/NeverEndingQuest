@@ -9543,7 +9543,7 @@ def test_which_places_a_step_still_waits_for():
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
-def test_the_journal_hides_the_item_until_acquisition_even_in_the_room(smithies, salt_road):
+def test_the_journal_keeps_the_account_on_arrival_before_pickup(smithies, salt_road):
     import json
     from utils import quest_parts, quest_record
 
@@ -9570,13 +9570,40 @@ def test_the_journal_hides_the_item_until_acquisition_even_in_the_room(smithies,
     assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
     from core.nql import travel
     travel.realign()
-    assert _journal_page()["PP001"] == ("in progress", "") and not _journal_data()["plotPoints"][0].get("parts")
+    assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
+    assert _journal_data()["plotPoints"][0]["parts"] == quest_parts.journal(game.module)["PP001"]
     game.take("Mara", "coke")
     game.look()
     assert _journal_page()["PP001"] == ("in progress", "You heard about some coke.")
     assert quest_parts.journal(game.module)["PP001"] == [
         dict(label="Take the coke", state="done"), dict(label="Mend the upper forge", state="open")]
     assert path.read_bytes() == saved and quest_record.played_parts(".", game.module)["PP001"]
+
+
+@pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
+@pytest.mark.parametrize("pickup_first", [True, False])
+def test_local_deeds_keep_the_phone_account_in_either_order(smithies, salt_road, pickup_first):
+    import json
+    from core.nql import travel
+
+    game = salt_road
+    parts = [dict(id="get", label="Collect the fuel", locationId="RO04", done=dict(found=["coke"])),
+             dict(id="repair", label="Mend the broken winch", locationId="RO04")]
+    if not pickup_first:
+        parts.reverse()
+    game.begin((None, None), ("RO001", None), parts={1: parts})
+    assert game.tell(1) == "applied"
+    account = "Mend the broken winch at the tower."
+    path = game.root / "modules" / game.module / ("player_quests_" + game.module + ".json")
+    path.write_text(json.dumps(dict(quests=dict(PP001=dict(
+        id="PP001", status="in progress", playerDescription=account)))))
+    game.go("RO04")
+    travel.realign()
+    page = _journal_data()
+    point = page["plotPoints"][0]
+    assert point["description"] == account and "lead" not in point
+    assert point["parts"] == [dict(label=p["label"], state="open") for p in parts]
+    assert page["leads"][0] == "Main quest: %s. You're at Scout's Watch at the East Tower." % parts[0]["label"]
 
 
 @pytest.mark.parametrize("group_game", ["Three_Cold_Forges"], indirect=True)
@@ -9696,9 +9723,9 @@ def test_journal_withholds_only_beside_a_direction(smithies, salt_road, monkeypa
         assert sum("lead" in q for q in active) == min(sides, 2)
         if sides == 3:
             assert active[2]["description"] == ordinary and len(active[2]["parts"]) == 2
-    elif case in ("road", "other", "apart", "never", "partial", "notice", "noentry", "badjournal"):
+    elif case in ("road", "other", "apart", "notice", "noentry", "badjournal"):
         assert point["lead"] in page["leads"] and not point["description"]
-        assert len(point.get("parts", [])) == int(case == "partial")
+        assert not point.get("parts")
     else:
         assert point["description"] == ordinary and "lead" not in point
     if index == 2:
