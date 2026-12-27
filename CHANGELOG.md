@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- In combat, the game now rolls separate damage dice when a companion spends a spell slot on a verified single-target saving throw spell against one opponent (#2577).
+
 ## [1.2.65] - 2026-12-27
 
 ### Added

@@ -66,6 +66,7 @@ from core.managers.combat_state import (
     incapacitated,
     is_combatant_targetable,
     is_hostile,
+    is_party_member,
     is_turn_eligible,
     normalize_status,
     resolve_creature_controller,
@@ -143,6 +144,12 @@ class DeterministicRollSource(object):
 
     def remaining(self, die):
         return len(self._pools.get(die, []))
+
+    def companion_spell_faces(self, die, count):
+        key = "companion:" + die
+        if self.remaining(key) < count:
+            return None
+        return [self.take(key) for _ in range(count)]
 
     def peek(self, die, count):
         """The next ``count`` values for that die, not consumed."""
@@ -4587,6 +4594,84 @@ def _spell_save_rule(encounter, characters, proposal, save_spec, targets, event)
             "kind": record["damageKind"], "dice": dice}
 
 
+def _companion_save_damage(encounter, characters, actor, proposal, target, rolls, event):
+    """Roll only a verified, slot-paid companion spell against one opponent."""
+    from core.ai import srd_roll_contracts, srd_spell_saves
+
+    # An effect may change HP independently of targets, even on removal.
+    # Leave compound intents to the existing adjudication.
+    if (proposal.get("action") != "cast" or proposal.get("abilityRow") is not None
+            or proposal.get("requiresPlayerInput") or proposal.get("answeredRolls")
+            or proposal.get("effects") or len(proposal["targets"]) != 1):
+        return None
+    if (not is_party_member(actor)
+            or resolve_creature_controller(actor, encounter.get("combatState")) != "actor_agent"):
+        return None
+    sheet = _sheet_backed_target(characters, actor)
+    if not sheet or type(sheet.get("level")) is not int or not 1 <= sheet["level"] <= 20:
+        return None
+    target_id = target["combatantId"]
+    if (target_id not in initiative_eligible_ids(encounter) or has_left_fight(target)
+            or not is_hostile(target) or is_party_member(target) or target.get("type") == "player"
+            or resolve_creature_controller(target, encounter.get("combatState")) == "human"):
+        return None
+    # A declared slotLevel alone is not payment. Only the owner's single
+    # debit can select the level, and the pool must exist before the spend.
+    resources = proposal.get("resources")
+    if not isinstance(resources, list) or len(resources) != 1:
+        return None
+    paid = srd_roll_contracts._spent_slot_level(proposal, actor["name"])
+    if paid is None or resources[0]["delta"] != -1:
+        return None
+    casting = sheet.get("spellcasting")
+    slots = casting.get("spellSlots") if isinstance(casting, dict) else None
+    pool = slots.get("level%d" % paid) if isinstance(slots, dict) else None
+    if (not isinstance(pool, dict) or type(pool.get("current")) is not int
+            or type(pool.get("max")) is not int or not 0 < pool["current"] <= pool["max"]):
+        return None
+    # settle_cast may have supplied the row. In either case require the
+    # resolver's one accepted debit, never charge here or trust a claim alone.
+    if event["resources"] != [{"owner": actor["name"], "kind": "spellSlot", "name": "level%d" % paid,
+                               "delta": -1, "before": pool["current"], "after": pool["current"] - 1}]:
+        return None
+    # The sheet lists spells, not their scope. Require positive evidence
+    # from the listed spell's verified damage phase, never its description.
+    status, record, phase = srd_spell_saves.lookup(proposal.get("ability"))
+    if status != "recorded" or not phase or phase.get("targetScope") != "single":
+        return None
+    # A slot settled from ability does not resolve conflicting spell identities.
+    if (proposal.get("featureName") or proposal.get("weaponName")
+            or proposal.get("ruleId") not in (None, "spell:" + record["contractKey"])
+            or any(proposal.get(k) is not None and srd_spell_saves.lookup(proposal[k])[1] != record
+                   for k in ("spellName", "spell"))):
+        return None
+    base = srd_roll_contracts.spell_base_level(proposal)
+    if base is None or paid < base:
+        return None
+    entry = proposal["targets"][0]
+    if type(entry.get("hpDelta")) is not int or entry["hpDelta"] >= 0:
+        return None
+    cast = dict(proposal, targets=[dict(entry, hpDelta=0)])
+    if player_spell_save_entry(encounter, characters, cast) is None:
+        return None
+    dice = srd_spell_saves.damage_dice(phase, slot_level=paid)
+    if dice is None:
+        return None
+    count, sides = dice
+    draw = getattr(rolls, "companion_spell_faces", None)
+    if not callable(draw) or not 1 <= count <= 100 or sides < 2:
+        return None
+    die = "d%d" % sides
+    faces = draw(die, count)
+    if faces is None:
+        return None
+    event["rolls"].extend({"die": die, "purpose": "damage", "combatantId": target_id, "value": face}
+                          for face in faces)
+    event["intent"].pop("description", None)
+    event["outcome"].pop("description", None)
+    return sum(faces)
+
+
 def _spell_save_target(encounter, characters, proposal, target, spell_save, hp_delta, rolls, event):
     """#703: one target's save against a recorded spell: (saved, hp_delta, save_line).
 
@@ -5684,6 +5769,13 @@ def resolve_adjudicated(encounter, characters, proposal, rolls, event_id, clamp_
             hp_delta = -stated_damage
         spell_scored = None
         if spell_save is not None and save_spec and hp_delta <= 0:
+            if (actor_creature and actor_creature.get("type") == "npc" and hp_delta < 0
+                    and spell_save["dice"] and not added_by_riders):
+                damage = _companion_save_damage(
+                    encounter, characters, actor_creature, proposal, target, rolls, event)
+                if damage is not None:
+                    hp_delta = -damage
+                    event["intent"]["targets"][0]["hpDelta"] = hp_delta
             spell_scored = _spell_save_target(encounter, characters, proposal, target, spell_save,
                                               hp_delta, rolls, event)
         if spell_scored is not None:

@@ -4917,6 +4917,299 @@ def test_only_the_planners_own_question_about_the_players_cast_gets_the_line():
     assert spell(characters=None) is None and spell(characters={"Mira": {"spellcasting": None}}) is None
 
 
+@pytest.mark.parametrize("slot,face,damage", [(1, 2, 6), (2, 2, 9), (1, 19, 3)])
+@pytest.mark.parametrize("crash", [None, "apply_staged_turn"])
+def test_companion_spell_rolls_paid_damage_before_the_existing_save(tmp_path, monkeypatch, slot, face, damage, crash):
+    from core.combat.rolls import PersistedPrerollSource
+    monkeypatch.setattr(PersistedPrerollSource, "companion_spell_faces", lambda self, die, n: [3] * n)
+    plan = {"action": "cast", "ability": "Inflict Wounds", "description": "Five points.",
+            "resources": _paid(slot), "targets": [{"combatantId": "g0", "hpDelta": -5}]}
+
+    def dc(encounter, sheet):
+        sheet["spellcasting"]["spellSaveDC"] = 13
+
+    told, event, facts = _own_row_turn(tmp_path, monkeypatch, [plan], face=face, rows=HOOK, crash=crash,
+        change=_listed(level1=("Inflict Wounds",), level=3, more=dc))
+    assert told == [None] and "Five points" not in facts
+    count = slot + 1
+    assert [r["value"] for r in event["rolls"] if r["purpose"] == "damage"] == [3] * count
+    save, = [r for r in event["rolls"] if r["purpose"] == "save"]
+    assert save["faces"] == [face] and save["damageRolled"] == 3 * count
+    assert event["outcome"]["targets"][0]["hpAfter"] == 27 - damage
+    assert event["intent"]["targets"][0]["hpDelta"] == -3 * count
+
+
+@pytest.mark.parametrize("case", ["absent", "empty", "explicit", "retry", "switch", "resume", "matching",
+                                  "spellName", "spell", "ruleId", "featureName", "weaponName"])
+def test_companion_spell_counts_one_settled_payment_once(tmp_path, monkeypatch, case):
+    """A slot supplied for a listed cast counts just like a stated one. A
+    later invalid actor or a restart must not advance either counter twice."""
+    from core.managers import combat_orchestrator as co
+
+    monkeypatch.chdir(tmp_path)
+    fight, owner = tmp_path / "fight.json", "Orrin Vashti"
+    encounter, sheets = world()
+    hero, enemy = encounter["creatures"]
+    foe = enemy["combatantId"]
+    encounter["combatState"].update(pipelineMode="agentic")
+    hero.update(initiative=25)
+    enemy.update(currentHitPoints=65, maxHitPoints=65, initiative=5)
+    encounter["creatures"].append(dict(hero, name=owner, type="npc", combatantId="o", initiative=20,
+                                       currentHitPoints=9, maxHitPoints=9))
+    sheets[owner] = deepcopy(sheets["Mira"])
+    encounter["preroll_cache"] = {"rolls": "d8: [1,5,8,7] d20: [2,3,1,5,5,5,5,5,5,5]",
+                                  "agenticRollReserve": {"saves": {foe: {"CON": [2, 3, 1, 1]}}}}
+    sheets[owner].update(name=owner, hitPoints=9, maxHitPoints=9, equipment=[])
+    sheets[owner]["spellcasting"].update(spellSaveDC=13, spells={"level1": ["Inflict Wounds", "Guiding Bolt"]},
+                                         spellSlots={"level1": {"current": 2, "max": 2}})
+    files = {name: str(tmp_path / (name + ".json")) for name in (owner, "Mira")}
+    for name, path in files.items():
+        Path(path).write_text(json.dumps(sheets[name]))
+    fight.write_text(json.dumps(encounter))
+    tries = []
+
+    def plan(enc, *args, **kwargs):
+        tries.append(kwargs.get("correction"))
+        cast = dict(actorId="o", mode="adjudicated", action="cast", ability="Inflict Wounds",
+                    targets=[dict(combatantId=foe, hpDelta=-7)])
+        if case == "empty":
+            cast["resources"] = []
+        elif case == "explicit":
+            cast["resources"] = _paid(1)
+        elif case == "matching":
+            cast.update(spellName="Inflict Wounds", ruleId="spell:inflict_wounds")
+        elif case in ("spellName", "spell", "featureName", "weaponName"):
+            cast[case] = "Guiding Bolt"
+        elif case == "ruleId":
+            cast["ruleId"] = "spell:guiding_bolt"
+        wait = dict(actorId=foe, mode="known", action="defend")
+        if case in ("retry", "switch"):
+            # Only a refusal at the caster lets a replacement discard the cast.
+            if len(tries) == 1:
+                bad = wait if case == "retry" else cast
+                bad.update(mode="adjudicated", targets=[dict(combatantId="missing", hpDelta=-1)])
+            else:
+                cast = dict(actorId="o", mode="known", action="defend")
+        player = dict(actorId="p", mode="adjudicated", action="defend", targets=[])
+        return dict(stateVersion=enc["combatState"]["revision"], intents=[player, cast, wait])
+
+    def narrate(enc, events, *args, **kwargs):
+        return dict(narration="Told.", coveredEventIds=[event["eventId"] for event in events])
+
+    def play():
+        return co.execute_agentic_turn(str(fight), ["p", "o", foe], files, {}, "I wait.",
+                                       intent_provider=plan, narrator=narrate)
+
+    if case == "resume":
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as interrupted, pytest.raises(KeyboardInterrupt):
+            interrupted.setattr(co, "apply_staged_turn", stop)
+            play()
+    event, = [e for e in play()["events"] if e["actorId"] == "o"]
+    assert len(tries) == (2 if case in ("retry", "switch") else 1)
+    state = json.loads(fight.read_text())
+    spent = state["preroll_cache"]["consumed"]
+    left = json.loads(Path(files[owner]).read_text())["spellcasting"]["spellSlots"]["level1"]["current"]
+    if case == "switch":
+        assert event["intent"]["action"] == "defend" and event["resources"] == [] and left == 2
+        assert not spent.get("companionSpells") and not spent["saves"]
+        assert state["creatures"][1]["currentHitPoints"] == 65
+        return
+    assert event["resources"] == [dict(_paid(1)[0], before=2, after=1)] and left == 1
+    conflict = case in ("spellName", "spell", "ruleId", "featureName", "weaponName")
+    rolled = [r["value"] for r in event["rolls"] if r["purpose"] == "damage"]
+    assert rolled == ([] if conflict else [1, 4])
+    assert spent.get("companionSpells", 0) == (0 if conflict else 1)
+    assert spent["saves"][foe]["CON"] == 1
+    assert state["creatures"][1]["currentHitPoints"] == (58 if conflict else 60)
+
+
+@pytest.mark.parametrize("case", ["companion", "hero", "foe", "bystander", "two", "other target", "other spell",
+                                  "row name only", "feat name only", "no dc", "not cast", "no draw", "human"])
+def test_companion_spell_damage_is_only_for_one_opponent_and_a_verified_spell(case):
+    encounter, sheets, foe = _orrins_table()
+    sheet = sheets["Orrin Vashti"]
+    sheet["spellcasting"].update(spells={"level1": ["Inflict Wounds"]}, spellSaveDC=13)
+    sheet["spellcasting"]["spellSlots"] = {"level1": {"current": 2, "max": 2}}
+    actor = encounter["creatures"][-1]
+    if case == "human":
+        actor["type"] = "player"
+    if case in ("row name only", "feat name only"):
+        sheet["spellcasting"]["spells"] = {}
+        key = "attacksAndSpellcasting" if case == "row name only" else "feats"
+        sheet[key] = [{"name": "Inflict Wounds", "type": "melee"}]
+    if case == "no dc":
+        del sheet["spellcasting"]["spellSaveDC"]
+    if case == "foe":
+        actor.update(type="enemy", faction="hostile")
+    target = {"hero": "p", "foe": "p", "bystander": "b0"}.get(case, foe)
+    plan = {"mode": "adjudicated", "actorId": "o", "action": "cast", "ability": "Inflict Wounds",
+            "resources": _paid(1), "save": dict(SAVE), "targets": [{"combatantId": target, "hpDelta": -5}]}
+    if case == "not cast":
+        plan["action"] = "ability"
+    if case == "other spell":
+        plan["ability"] = "Orchard Spark"
+    if case == "two":
+        plan["targets"].append({"combatantId": "g1", "hpDelta": -5})
+    if case == "other target":
+        plan["targetId"] = "g1"
+    pool = r.DeterministicRollSource({"d20": [1, 1], "d10": [8], "companion:d10": [] if case == "no draw" else [1, 1]})
+    event = r.resolve_adjudicated(encounter, sheets, plan, pool, "test")["event"]
+    assert pool.remaining("d10") == 1
+    assert pool.remaining("companion:d10") == (0 if case in ("companion", "no draw") else 2)
+    assert event["intent"]["targets"][0]["hpDelta"] == (-2 if case == "companion" else -5)
+    assert plan["targets"][0]["hpDelta"] == -5
+
+
+@pytest.mark.parametrize("case", ["no scope", "several", "no payment", "another payer", "two slots",
+                                  "two rows", "empty", "missing", "unsupported", "different level"])
+def test_companion_spell_requires_single_scope_and_one_verified_debit(monkeypatch, case):
+    from core.ai import srd_spell_saves
+
+    encounter, sheets, foe = _orrins_table()
+    casting = sheets["Orrin Vashti"]["spellcasting"]
+    casting.update(spellSaveDC=13, preparedSpells=["Inflict Wounds"],
+                   spellSlots={"level1": {"current": 2, "max": 2}})
+    plan = dict(mode="adjudicated", actorId="o", action="cast", ability="Inflict Wounds",
+                resources=_paid(1), targets=[dict(combatantId=foe, hpDelta=-10)])
+    if case in ("no scope", "several"):
+        _, _, phase = srd_spell_saves.lookup(plan["ability"])
+        if case == "no scope":
+            monkeypatch.delitem(phase, "targetScope")
+        else:
+            monkeypatch.setitem(phase, "targetScope", "multiple")
+    elif case == "no payment":
+        plan.update(resources=[], slotLevel=1)
+    elif case == "another payer":
+        plan.update(resources=_paid(1, "Mira"), slotLevel=1)
+    elif case == "two slots":
+        plan["resources"][0]["delta"] = -2
+    elif case == "two rows":
+        plan["resources"] += _paid(1)
+    elif case == "empty":
+        casting["spellSlots"]["level1"]["current"] = 0
+    elif case == "missing":
+        casting["spellSlots"] = {}
+    elif case == "unsupported":
+        casting["spellSlots"]["level10"] = {"current": 1, "max": 1}
+        plan.update(resources=_paid(10), slotLevel=10)
+    elif case == "different level":
+        plan.update(slotLevel=2)
+    pool = r.DeterministicRollSource({"d20": [1], "companion:d10": [4] * 12})
+    event = r.resolve_adjudicated(encounter, sheets, plan, pool, "test")["event"]
+    assert pool.remaining("companion:d10") == 12
+    assert event["intent"]["targets"] == plan["targets"]
+
+
+@pytest.mark.parametrize("spell,case,face,hp", [
+    ("Fireball", "effect", 1, 17), ("Fireball", "effect", 19, 22),
+    ("Fireball", "scroll", 1, 17), ("Fireball", "area", 1, 17),
+    ("Inflict Wounds", "effect", 1, 17), ("Inflict Wounds", "scroll", 1, 17),
+])
+def test_companion_spell_compound_area_and_scroll_keep_the_plan(tmp_path, monkeypatch, spell, case, face, hp):
+    import random
+    from core.combat.rolls import ensure_agentic_roll_reserve
+
+    plan = dict(action="cast", ability=spell, resources=_paid(3),
+                targets=[dict(combatantId="g0", hpDelta=-10)])
+    if case == "effect":
+        plan["effects"] = [dict(op="add", combatantId="g1", applyOn="always",
+                                effect=dict(name="Fire", description="Flames spread.", roundsRemaining=1,
+                                            tickTrigger="end_of_round", onApply=[dict(stat="hitPoints", delta=-3)]))]
+    if case == "scroll":
+        plan.update(slotLevel=10, resources=[dict(owner="Orrin Vashti", kind="item",
+                                                 name="Scroll of " + spell, delta=-1)])
+
+    def caster(encounter, sheet):
+        encounter["creatures"].append(dict(encounter["creatures"][1], combatantId="g1", name="Second"))
+        sheet.update(level=5, equipment=[dict(item_name="Scroll of " + spell, quantity=1)])
+        sheet["spellcasting"].update(spellSaveDC=13, preparedSpells=[spell],
+                                     spellSlots={"level3": {"current": 1, "max": 2}})
+        state = random.getstate()
+        try:
+            random.seed(78)
+            ensure_agentic_roll_reserve(encounter, ["o"])
+        finally:
+            random.setstate(state)
+
+    told, event, _ = _own_row_turn(tmp_path, monkeypatch, [plan], face=face, rows=HOOK, change=caster)
+    assert told == [None]
+    assert event["outcome"]["targets"][0]["hpAfter"] == hp
+    assert not any(row["purpose"] == "damage" for row in event["rolls"])
+    fight = json.loads((tmp_path / "fight.json").read_text())
+    second = next(c for c in fight["creatures"] if c["combatantId"] == "g1")
+    assert second["currentHitPoints"] == (24 if case == "effect" else 27)
+    assert not fight["preroll_cache"]["consumed"].get("companionSpells")
+
+
+@pytest.mark.parametrize("cast", [True, False])
+def test_companion_save_spell_leaves_the_next_bandit_and_hero_dice_in_place(cast):
+    import random
+    from core.combat.rolls import PersistedPrerollSource
+
+    encounter, sheets = ambush(1, 1)
+    sheets["Kira"].update({"class": "Cleric", "level": 2, "abilities": {"wisdom": 16},
+                           "spellcasting": {"ability": "wisdom", "spells": {"level1": ["Inflict Wounds"]},
+                                            "spellSlots": {"level1": {"current": 1, "max": 1}},
+                                            "spellSaveDC": 13}})
+    sheets["Bandit 0"]["actions"][0].update(damageDice="1d8")
+    first = {"actorId": "Kira", "mode": "known", "action": "defend"}
+    if cast:
+        first.update(mode="adjudicated", action="cast", ability="Inflict Wounds", resources=_paid(1, "Kira"),
+                     targets=[dict(combatantId="foe0", hpDelta=-5)])
+    attack = dict(mode="known", action="attack", actorId="foe0", targetId="Mira", ability="Mace",
+                  abilityRow=dict(combatantId="foe0", family="actions", index=0))
+    order = ["Kira", "foe0", "Mira"]
+    encounter["combatState"]["initiativeOrder"] = order
+    encounter["preroll_cache"] = {"agenticRollReserve": {"saves": {"foe0": {"CON": [19]}}}}
+    rolls = PersistedPrerollSource("d8: [1,5,8,7] d20: [15]", encounter)
+    state = random.getstate()
+    events = resolve_claimed_window(encounter, sheets, dict(baseRevision=1, round=1, turnId="t", actorIds=order[:2]),
+                                    dict(stateVersion=1, intents=[first, attack]), rolls)[0]
+    assert random.getstate() == state
+    assert len(events[0]["rolls"]) == (3 if cast else 0)
+    assert [r["value"] for r in events[1]["rolls"]] == [15, 1]
+    assert events[1]["outcome"]["targets"][0]["hpAfter"] == 5
+    assert rolls.take("d8") == 5
+    assert rolls.consumption().get("companionSpells") == (1 if cast else None)
+
+
+@pytest.mark.parametrize("face,after", [(1, 22), (19, 27)])
+def test_sacred_flame_without_a_slot_preserves_the_foe_save_and_dc(face, after):
+    encounter, sheets, foe = _orrins_table()
+    sheets["Orrin Vashti"]["level"] = 5
+    sheets["Orrin Vashti"]["spellcasting"].update(spellSaveDC=13, spells={"cantrips": ["Sacred Flame"]})
+    plan = dict(mode="adjudicated", action="cast", actorId="o", ability="Sacred Flame",
+                save=dict(SAVE, type="dexterity", dc=22), targets=[dict(combatantId=foe, hpDelta=-5)])
+    rolls = r.DeterministicRollSource({"d8": [1], "companion:d8": [2, 6], "d20": [face, 9]})
+    event = r.resolve_adjudicated(encounter, sheets, plan, rolls, "test")["event"]
+    assert next(x for x in event["normalizations"] if x["kind"] == "spellSave")["applied"]["dc"] == 13
+    assert [x["value"] for x in event["rolls"]] == [face]
+    assert rolls.remaining("companion:d8") == 2
+    assert event["outcome"]["targets"][0]["hpAfter"] == after
+    assert rolls.take("d8") == 1 and rolls.take("d20") == 9
+
+
+@pytest.mark.parametrize("name", ["Mace", "Supreme Healing"])
+def test_companion_spell_healing_keeps_the_planned_amount_and_takes_no_dice(name):
+    encounter, sheets, _ = _orrins_table()
+    caster = sheets["Orrin Vashti"]
+    caster.update({"class": "Bard", "level": 4, "abilities": {"charisma": 18},
+                   "attacksAndSpellcasting": [{"name": name, "type": "melee"}]})
+    caster["spellcasting"].update(ability="charisma", spells={"level1": ["Cure Wounds"]},
+                                  spellSlots={"level1": {"current": 1, "max": 2}})
+    plan = dict(mode="adjudicated", action="cast", actorId="o", ability="Cure Wounds",
+                resources=_paid(1), targets=[dict(combatantId="p", hpDelta=3)])
+    pool = r.DeterministicRollSource({"companion:d8": [6, 6]})
+    event = r.resolve_adjudicated(encounter, sheets, plan, pool, "test")["event"]
+    assert pool.remaining("companion:d8") == 2 and not event["rolls"]
+    assert event["intent"]["targets"] == plan["targets"]
+    target, = event["outcome"]["targets"]
+    assert target["hpAfter"] == target["hpBefore"] + 3
+
+
 def _read_as(sheet, intent, kind="player"):
     from core.combat.listed_casts import read_spells_as_casts
 

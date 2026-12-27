@@ -10490,3 +10490,49 @@ def test_an_update_holds_back_the_waiting_provider_child_while_pip_runs(monkeypa
     finally:
         waiting_child.release()
         waiting_child.drop()
+
+
+@pytest.mark.parametrize("group_game", ["The_Thornwood_Watch"], indirect=True)
+def test_companion_spell_draw_replays_from_a_save_without_moving_shared_dice(group_game, tmp_path):
+    import json
+    from core.combat import resolver
+    from core.combat.rolls import ensure_agentic_roll_reserve
+    from core.managers.combat_orchestrator import _fresh_rolls
+    from updates.save_game_manager import SaveGameManager
+
+    encounter = {"encounterId": "E", "combatState": {"pipelineMode": "agentic"}, "creatures": [
+        dict(name="Oda", combatantId="a", type="npc", faction="party", status="alive", currentHitPoints=10),
+        dict(name="Hound", combatantId="b", type="enemy", faction="hostile", status="alive", currentHitPoints=20)]}
+    sheets = {"Oda": {"name": "Oda", "level": 5, "spellcasting": {
+        "spellSaveDC": 13, "spells": {"level1": ["Inflict Wounds"]},
+        "spellSlots": {"level1": {"current": 2, "max": 2}}}}}
+    cast = dict(actorId="a", action="cast", ability="Inflict Wounds",
+                resources=[dict(owner="Oda", kind="spellSlot", name="level1", delta=-1)],
+                targets=[dict(combatantId="b", hpDelta=-5)])
+    encounter["preroll_cache"] = {"consumed": {"generic": {"d8": 2}}}
+    ensure_agentic_roll_reserve(encounter, ["a"])
+    fight = tmp_path / "modules" / "encounters" / "encounter_E.json"
+    fight.parent.mkdir(exist_ok=True)
+    fight.write_text(json.dumps(encounter))
+    party = tmp_path / "party_tracker.json"
+    tracker = json.loads(party.read_text())
+    tracker["worldConditions"]["activeCombatEncounter"] = "E"
+    party.write_text(json.dumps(tracker))
+
+    def draw():
+        local = json.loads(fight.read_text())
+        source = _fresh_rolls(local)
+        result = resolver.resolve_adjudicated(local, sheets, cast, source, "test")
+        assert not result["violations"] and len(result["event"]["rolls"]) == 3
+        consumed = local["preroll_cache"]["consumed"] = source.consumption()
+        assert consumed["generic"]["d8"] == 2
+        fight.write_text(json.dumps(local))
+        return result["event"]["rolls"], result["creatureDeltas"], consumed["companionSpells"]
+
+    assert draw()[2] == 1
+    manager = SaveGameManager()
+    assert manager.create_save_game("Fight.")[0]
+    second = draw()
+    assert second[2] == 2
+    assert manager.restore_save_game(manager.list_save_games()[0]["save_folder"])[0]
+    assert draw() == second

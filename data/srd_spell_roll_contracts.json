@@ -1686,6 +1686,7 @@
       "phases": [
         {
           "id": "damage",
+          "targetScope": "area",
           "purpose": "damage",
           "playerRoll": true,
           "trigger": "save_for_half",
@@ -2389,6 +2390,7 @@
       "phases": [
         {
           "id": "damage",
+          "targetScope": "single",
           "purpose": "damage",
           "playerRoll": true,
           "trigger": "save_for_half",
