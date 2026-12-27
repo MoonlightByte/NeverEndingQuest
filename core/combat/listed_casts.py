@@ -272,6 +272,45 @@ def _slots(sheet: Dict[str, Any]) -> Dict[int, Tuple[int, int]]:
     return {level: counts for level, counts in found.items() if counts}
 
 
+def ready_with_a_slot(sheet: Any, intent: Dict[str, Any]) -> Optional[str]:
+    """The name of the levelled spell this cast names, when the sheet has it
+    ready and has a slot left that fits, of the level the cast names if it
+    names one; else None, also for a spell that takes no Action or Bonus
+    Action."""
+    from core.ai.srd_reference import load_srd_reference_index
+    from core.ai.srd_roll_contracts import _slot_level
+
+    if not isinstance(sheet, dict) or intent.get("action") != "cast":
+        return None
+    try:
+        index = load_srd_reference_index()
+    except (OSError, ValueError):
+        return None  # without the rulebook nothing is sure
+    key = index.resolve_key(intent.get("ability") or intent.get("spellName"))
+    level = index.entries[key]["level"] if key in index.entries else 0
+    if level and str(index.entries[key]["casting_time"]).split(" or ")[0] not in ("Action", "Bonus Action"):
+        return None
+    if not level:
+        return None
+    try:
+        bound = _slot_level(intent, intent.get("requiresPlayerInput") or {}, sheet.get("name"))
+        slots = _slots(sheet)
+    except (TypeError, ValueError, OverflowError):
+        # An unreadable count cannot support the optional line. Leave the
+        # resolver's own resource and payment checks alone.
+        return None
+    if not any(rank >= level and (bound is None or rank == bound) and now > 0
+               for rank, (now, _most) in slots.items()):
+        return None
+    try:
+        ready = {index.resolve_key(name) for name in ready_spells(sheet)}
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    if key not in ready:
+        return None
+    return index.entries[key]["name"]
+
+
 def _own_slot(intent: Dict[str, Any], owner: Any) -> Optional[int]:
     from core.ai.srd_roll_contracts import _spent_slot_level
 

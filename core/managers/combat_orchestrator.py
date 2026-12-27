@@ -138,9 +138,10 @@ class CombatTurnPaused(RuntimeError):
     ``player_message`` is the DM's words; ``card`` is a code-issued roll's dice
     record, shown as a system record under ``card_id`` (#1118, D-1118-8 D)."""
 
-    def __init__(self, technical_message, player_message=None, card=None, card_id=None):
+    def __init__(self, technical_message, player_message=None, card=None, card_id=None, *, player_notice=None):
         super().__init__(technical_message)
         self.player_message = player_message
+        self.player_notice = player_notice  # Display only, never part of the DM's narration.
         self.card = card
         self.card_id = card_id
 
@@ -609,6 +610,33 @@ def _asked_slot_level(encounter, batch, actor_id, request):
     level = srd_roll_contracts._slot_level(intent, request if isinstance(request, dict) else {},
                                            actor.get("name"))
     return level if type(level) is int and 1 <= level <= 9 else None
+
+
+def _sole_human(encounter, pending):
+    """The exchange names no caster, so the window must identify just one player."""
+    humans = [actor for actor in encounter.get("creatures") or []
+              if actor.get("combatantId") in (pending.get("actorIds") or [])
+              and _is_human_controlled(encounter, actor)]
+    return humans[0] if len(humans) == 1 else None
+
+
+def _asked_ready_spell(encounter, characters, batch, actor_id, request, *, pending=None):
+    """The spell the planner's own question stands in the way of: the player's
+    cast came back as a question of kind choice, while their sheet has the
+    spell ready with a slot left (its name), else None. Typed fields only: the
+    question may be right for another reason, so it is never taken back."""
+    from core.combat.listed_casts import ready_with_a_slot
+
+    actor = combatant_by_id(encounter, actor_id) if isinstance(actor_id, str) else None
+    intents = batch.get("intents") if isinstance(batch, dict) else None
+    intent = next((item for item in intents or []
+                   if isinstance(item, dict) and item.get("actorId") == actor_id), None)
+    if (actor is None or intent is None or not _is_human_controlled(encounter, actor)
+            or (pending is not None and actor is not _sole_human(encounter, pending))
+            or not isinstance(request, dict) or request.get("kind") != "choice"
+            or request != intent.get("requiresPlayerInput")):
+        return None
+    return ready_with_a_slot((characters or {}).get(actor.get("name")), intent)
 
 
 def _asked_save_dc(request):
@@ -1485,7 +1513,23 @@ _OFFERED_ACTION_NOTE = (
 )
 
 
-def _composed_player_input(pending, fallback):
+_READY_SPELL_LINE = "By your sheet, %s is ready and you have a spell slot left for it."
+
+
+def _still_ready(encounter, characters, pending, exchange):
+    """Use the sheets loaded for this pass. The exchange names no caster,
+    so only a single human in this window can confirm the earlier offer."""
+    from core.combat.listed_casts import ready_with_a_slot
+
+    actor = _sole_human(encounter, pending)
+    if actor is None:
+        return False
+    sheet = (characters or {}).get(actor.get("name"))
+    cast = {"action": "cast", "ability": exchange["readySpell"], "slotLevel": exchange.get("requestedSlotLevel")}
+    return ready_with_a_slot(sheet, cast) == exchange["readySpell"]
+
+
+def _composed_player_input(pending, fallback, *, encounter=None, characters=None):
     """Render the complete retained action/clarification chain for T096."""
     exchanges = pending.get("playerExchanges") if isinstance(pending, dict) else None
     if not isinstance(exchanges, list) or not exchanges:
@@ -1526,6 +1570,10 @@ def _composed_player_input(pending, fallback):
             asked_dc = exchange.get("requestedDc")
             if type(asked_dc) is int and asked_dc > 0:
                 request_text = "%s (save DC %d)" % (request_text, asked_dc)
+            if isinstance(exchange.get("readySpell"), str) and (
+                    encounter is None or _still_ready(encounter, characters, pending, exchange)):
+                # A question that denied the slot against the sheet was repeated from this record.
+                request_text = _join_ask(request_text, _READY_SPELL_LINE % exchange["readySpell"])
             lines.append("DM requested: %s" % request_text)
         live_seen = live_seen or bool(player_text or request_text)
     return "\n".join(lines) or str(fallback or "")
@@ -4082,7 +4130,7 @@ def _open_roll_reply(encounter, pending, line, request, reply, *, follow_up, unf
         open_reply["mainSwing"] = main_swing
     if allow_drop:
         open_reply["dropAllowed"] = True
-    provider_input = _composed_player_input(pending, line)
+    provider_input = _composed_player_input(pending, line, encounter=encounter, characters=reply.get("characters"))
     if follow_up:
         # A code phase never stores the line it is answering.
         provider_input = "\n".join(part for part in (provider_input, "Player follow-up: %s" % line) if part)
@@ -5214,7 +5262,7 @@ def execute_agentic_turn(
         pending, events, roll_consumption, _preview_characters, captured_targets = _resolve_ready_phase(
             encounter_path, encounter, characters, pending, character_paths, invocation_claim,
         )
-    provider_player_input = _composed_player_input(pending, player_input)
+    provider_player_input = _composed_player_input(pending, player_input, encounter=encounter, characters=characters)
     if scored_cast is not None:
         # #652: darts always land, so T096 rules the rest of the window after
         # the dice, knowing what they did (the owner's call-cut rule).
@@ -5491,7 +5539,8 @@ def execute_agentic_turn(
                 if not isinstance(encounter, dict):
                     raise CombatTurnPaused("Could not reload the pending encounter")
                 pending = deepcopy((encounter.get("combatState") or {}).get("pendingTurn"))
-                provider_player_input = _composed_player_input(pending, player_input)
+                provider_player_input = _composed_player_input(
+                    pending, player_input, encounter=encounter, characters=characters)
                 correction = None
                 game_roll_rerule = True
                 # The re-rule answers a new input (the game's roll).
@@ -5783,6 +5832,7 @@ def execute_agentic_turn(
                            and request.get("kind") == "choice")
             weapon_roll = exc.feedback.get("weaponRoll") or weapon_rolls.get(exc.actor_id)
             offer = _rider_offer(encounter, characters, pending, batch, exc.actor_id, request, weapon_roll)
+            ready_spell = _asked_ready_spell(encounter, characters, batch, exc.actor_id, request, pending=pending)
             shown = player_message
             if offer:
                 extra = _rider_sentence(offer, _roll_die_terms(typed_roll))
@@ -5798,6 +5848,7 @@ def execute_agentic_turn(
                 requested_check=request if typed_roll else None,
                 requested_slot_level=_asked_slot_level(encounter, batch, exc.actor_id, request),
                 requested_dc=_asked_save_dc(request),
+                ready_spell=ready_spell,
                 rider_offer=offer,
                 weapon_roll=weapon_roll,
                 verified_faces=accepted_faces.get(len(pending.get("playerExchanges") or []) - 1),
@@ -5810,6 +5861,7 @@ def execute_agentic_turn(
             raise CombatTurnPaused(
                 "Combat resolution requires more player input",
                 player_message=shown,
+                player_notice=_READY_SPELL_LINE % ready_spell if ready_spell else None,
             ) from exc
         except (CombatIntentError, IndexError, TypeError, ValueError) as exc:
             refused = (getattr(exc, "feedback", None) or {}).get("playerChargeRefusal") \

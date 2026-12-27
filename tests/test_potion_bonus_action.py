@@ -1522,6 +1522,7 @@ def marking(tmp_path, monkeypatch):
 
             def scripted(encounter, characters, pending, player_input, **kwargs):
                 self.corrections.append((kwargs["correction"] or {}).get("error"))
+                self.heard = player_input
                 answer = {"actorId": "p", "mode": "adjudicated", "action": "cast", "ability": "Eldritch Blast",
                           "targetId": "g0", "targets": [], "resources": [], **deepcopy(answers[len(self.corrections) - 1])}
                 return {"stateVersion": encounter["combatState"]["revision"], "intents": [answer] + [
@@ -1539,6 +1540,7 @@ def marking(tmp_path, monkeypatch):
                 return "turn played"
             except co.CombatTurnPaused as pause:
                 self.card = pause.card  # the dice, shown beside the words
+                self.notice = pause.player_notice
                 pending = json.loads(fight.read_text())["combatState"]["pendingTurn"]
                 return pause.player_message or pending["weaponAttack"]["prompt"]
 
@@ -4721,6 +4723,199 @@ def test_the_heros_spell_ends_alike_under_either_label(marking, answers):
         assert ends[1][2][0] == 0  # the slot is taken
     elif len(answers) == 1 and "requiresPlayerInput" not in answers[0]:
         assert "d20" in ends[1][0]
+
+
+SHEET_SAYS = "By your sheet, %s is ready and you have a spell slot left for it."
+
+
+@pytest.mark.parametrize("plan,slots,named", [
+    ({"ability": "Cure Wounds", "targetId": "p"}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "Cure Wounds", "targetId": "p", "action": "adjudicated"}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "cure  WOUNDS", "targetId": None}, {"level1": (1, 2)}, "Cure Wounds"),
+    ({"ability": "Guiding Bolt"}, {"level1": (0, 2), "level2": (1, 1)}, "Guiding Bolt"),  # a higher slot fits
+    ({"ability": "Guiding Bolt", "slotLevel": 1}, {"level1": (0, 4), "level2": (1, 2)}, None),
+    ({"ability": "Scorching Ray", "slotLevel": 1}, {"level1": (1, 4), "level2": (1, 2)}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": ("unknown", 4), "level2": (1, 2)}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": (1, "unknown")}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": ([1], 4)}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": (0, 2)}, None),                    # it is true: no slot is left
+    ({"ability": "Scorching Ray"}, {"level1": (2, 2), "level2": (0, 1)}, None),  # what is left does not fit
+    ({"ability": "Cure Wounds", "slotLevel": 2}, {"level1": (1, 2), "level2": (1, 1)}, "Cure Wounds"),
+    ({"ability": "Cure Wounds", "slotLevel": 3}, {"level1": (1, 2), "level3": (0, 1)}, None),  # the named slot is gone
+    ({"ability": "Cure Wounds", "resources": [{"owner": "Mira", "kind": "spellSlot", "name": "level3", "delta": -1}]},
+     {"level1": (1, 2), "level3": (0, 1)}, None),
+    ({"ability": "Healing Word"}, {"level1": (1, 2)}, "Healing Word"),          # a Bonus Action
+    ({"ability": "Detect Magic"}, {"level1": (1, 2)}, "Detect Magic"),          # an Action or a Ritual
+    ({"ability": "Shield"}, {"level1": (1, 2)}, None),                          # a reaction
+    ({"ability": "Prayer of Healing"}, {"level2": (1, 1)}, None),               # takes ten minutes
+    ({"ability": "Magic Missile"}, {"level1": (1, 2)}, None),                   # not on the sheet
+    ({"ability": "Eldritch Blast"}, {"level1": (1, 2)}, None),                  # needs no slot
+    ({"ability": "Wave the lantern"}, {"level1": (1, 2)}, None),
+    ({"ability": "Cure Wounds", "action": "defend"}, {"level1": (1, 2)}, None),  # no cast
+])
+def test_a_question_instead_of_a_ready_cast_goes_on_with_what_the_sheet_says(marking, plan, slots, named):
+    path = next(path for path, _text in marking.files if path.name == "mira.json")
+    fight = next(path for path, _text in marking.files if path.name == "fight.json")
+    sheet = marking.sheet()
+    sheet["spellcasting"].update(
+        spells={"cantrips": ["Eldritch Blast"], "level1": ["Guiding Bolt", "Cure Wounds", "Healing Word", "Detect Magic", "Shield"],
+                "level2": ["Scorching Ray", "Prayer of Healing"]},
+        spellSlots={level: {"current": left, "max": most} for level, (left, most) in slots.items()})
+    path.write_text(json.dumps(sheet))
+    line = " " + SHEET_SAYS % named if named else ""
+    # The player reads it behind the question; the record keeps the question alone.
+    assert marking.turn("I cast it.", {**plan, **CHOICE}) == "What instead?" and marking.corrections == [None]
+    assert marking.notice == (SHEET_SAYS % named if named else None)
+    asked = json.loads(fight.read_text())["combatState"]["pendingTurn"]["playerExchanges"][-1]
+    assert (asked["dmRequest"], asked.get("readySpell")) == ("What instead?", named)
+    # The next request has it behind that question; a later question of another kind has none.
+    assert marking.turn("I cast it again.", {"action": "defend", **CHOICE}) == "What instead?"
+    assert marking.notice is None
+    assert marking.heard == ("Original player action: I cast it.\nDM requested: What instead?%s\n"
+                             "Player follow-up: I cast it again." % line)
+    if any(type(count) is not int for pair in slots.values() for count in pair):
+        # Both questions survived. Committing a turn requires a valid sheet.
+        assert marking.sheet() == sheet
+        return
+    assert marking.turn("Then I wait.", {"action": "defend"}) == "turn played"
+    assert marking.heard.endswith("again.\nDM requested: What instead?\nPlayer follow-up: Then I wait.")
+    assert marking.heard.count("By your sheet") == bool(named)
+    # The storyteller gets the question as before.
+    assert "readySpell" not in json.dumps(json.loads(fight.read_text())["combatState"].get("pendingDelivery"))
+    assert marking.sheet()["spellcasting"]["spellSlots"] == sheet["spellcasting"]["spellSlots"]
+
+
+@pytest.mark.parametrize("left,after", [(0, 0), (1, 0), (1, 1), (1, "unknown")])
+def test_ready_cast_uses_the_bound_slot_on_each_read(marking, left, after):
+    path = next(path for path, _ in marking.files if path.name == "mira.json")
+    sheet = marking.sheet()
+    sheet["level"] = 3
+    sheet["spellcasting"].update(spells={"level1": ["Magic Missile"]}, spellSlots={
+        "level1": {"current": left, "max": 4}, "level2": {"current": 1, "max": 2}})
+    path.write_text(json.dumps(sheet))
+    plan = {"ability": "Magic Missile", "slotLevel": 1, **CHOICE}
+    line = " " + SHEET_SAYS % "Magic Missile"
+    assert marking.turn("I cast.", plan) == "What instead?"
+    assert marking.notice == (SHEET_SAYS % "Magic Missile" if left else None)
+    sheet["spellcasting"]["spellSlots"]["level1"]["current"] = after
+    path.write_text(json.dumps(sheet))
+    assert marking.turn("Again.", {"action": "defend", **CHOICE}) == "What instead?"
+    assert marking.heard == ("Original player action: I cast.\nDM requested: What instead?%s\n"
+                             "Player follow-up: Again." % (line if after == 1 else ""))
+
+
+def test_ready_spell_notice_and_planner_require_one_human_in_this_window():
+    from core.managers.combat_orchestrator import _asked_ready_spell, _composed_player_input
+
+    encounter, sheets = world()
+    encounter["creatures"].append(dict(encounter["creatures"][0], name="Finn", combatantId="f"))
+    intent = {"actorId": "p", "action": "cast", "ability": "Magic Missile", **CHOICE}
+    for ids, expected in [(["p", "g"], "Magic Missile"), (["p", "f"], None), (["f"], None)]:
+        pending = {"actorIds": ids}
+        name = _asked_ready_spell(encounter, sheets, {"intents": [intent]}, "p",
+                                  intent["requiresPlayerInput"], pending=pending)
+        assert name == expected
+        pending["playerExchanges"] = [{"dmRequest": "Which?", "readySpell": "Magic Missile"}]
+        line = _composed_player_input(pending, "", encounter=encounter, characters=sheets)
+        assert line == "DM requested: Which?" + (" " + SHEET_SAYS % expected if expected else "")
+
+
+def test_ready_spell_is_shown_once_but_never_saved_as_narration(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from core.managers import combat_manager as cm
+    from web import shared_state
+
+    monkeypatch.chdir(tmp_path)
+    encounter, sheets = world()
+    encounter["combatState"].update(pipelineMode="agentic", phase="awaiting_actor")
+    encounter["creatures"][0].update(initiative=16)
+    encounter["creatures"][1].update(initiative=10, monsterType="Gorvek")
+    party = {"module": "Bridge", "partyMembers": ["Mira"], "worldConditions": {"activeCombatEncounter": "E"}}
+    history = Path(cm.conversation_history_file)
+    for path, value in [
+        ("party_tracker.json", party), ("modules/encounters/encounter_E.json", encounter),
+        ("characters/mira.json", sheets["Mira"]), ("modules/Bridge/monsters/gorvek.json", sheets["Gorvek"]),
+        (history, [{"role": "system", "content": text} for text in
+                   ("Rules", "Current Combat Encounter: E", "Mira", "Gorvek", "Location: Bridge")]),
+    ]:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(value))
+
+    class AskedAgain(Exception):
+        pass
+
+    lines = iter(["Magic Missile"])
+
+    def answer(prompt):
+        line = next(lines, None)
+        if line is None:
+            raise AskedAgain
+        return line
+
+    def plan(encounter, characters, pending, player_input, **kwargs):
+        return {"stateVersion": encounter["combatState"]["revision"], "intents": [
+            {"actorId": "p", "mode": "adjudicated", "action": "cast", "ability": "Magic Missile",
+             "targetId": "g", "targets": [], "resources": [], **CHOICE},
+            {"actorId": "g", "mode": "known", "action": "defend"}]}
+
+    shown = []
+    resume = json.dumps({"combat_round": 1, "narration": "Ready.", "actions": []})
+    execute = cm.execute_agentic_turn
+    monkeypatch.setattr(cm, "capture_and_fanout", lambda *a, **k: SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=resume))]))
+    monkeypatch.setattr(cm, "execute_agentic_turn", lambda *a, **k: execute(*a, **k, intent_provider=plan))
+    monkeypatch.setattr(shared_state, "_player_output_sink", shown.append)
+    monkeypatch.setattr("builtins.input", answer)
+    with pytest.raises(AskedAgain):
+        cm.run_combat_simulation("E", party, {"name": "Bridge"})
+    line = SHEET_SAYS % "Magic Missile"
+    assert [(row["type"], row["content"], row.get("session_only")) for row in shown
+            if row["content"] in ("What instead?", line)] == [
+        ("narration", "What instead?", None), ("system", line, True)]
+    assert json.loads(json.loads(history.read_text())[-1]["content"])["narration"] == "What instead?"
+    assert line not in history.read_text()
+
+
+def test_ready_spell_recheck_needs_the_current_player_sheet():
+    from core.managers.combat_orchestrator import _composed_player_input
+
+    encounter, sheets = world()
+    ask = {"dmRequest": "Which?", "readySpell": "Magic Missile"}
+    pending = {"actorIds": ["p", "g"], "playerExchanges": [ask]}
+
+    def render():
+        return _composed_player_input(pending, "", encounter=encounter, characters=sheets)
+
+    plain = "DM requested: Which?"
+    assert render() == plain + " " + SHEET_SAYS % "Magic Missile"
+    pending["actorIds"] = ["g"]
+    assert render() == plain
+    pending["actorIds"] = ["p"]
+    sheets["Mira"]["spellcasting"]["preparedSpells"] = ["Shield"]
+    assert render() == plain
+    sheets["Mira"]["spellcasting"]["preparedSpells"] = 42
+    assert render() == plain
+    assert ask["readySpell"] == "Magic Missile"
+
+
+def test_only_the_planners_own_question_about_the_players_cast_gets_the_line():
+    from core.managers.combat_orchestrator import _asked_ready_spell
+
+    encounter, sheets = world()
+    asked = CHOICE["requiresPlayerInput"]
+    intent = {"actorId": "p", "action": "cast", "ability": "Magic Missile", "requiresPlayerInput": asked}
+
+    def spell(request=asked, actor="p", batch=None, characters=sheets):
+        return _asked_ready_spell(encounter, characters, {"intents": [intent]} if batch is None else batch, actor, request)
+
+    assert spell() == "Magic Missile"
+    # A question that code wrote, a roll, somebody else's cast, and nothing to read.
+    assert spell({"kind": "choice", "prompt": "Which of the two?"}) is None and spell({"kind": "choice"}) is None
+    roll = {"kind": "roll", "prompt": "Roll.", "die": "1d20"}
+    assert spell(roll, batch={"intents": [dict(intent, requiresPlayerInput=roll)]}) is None
+    assert spell(actor="g", batch={"intents": [dict(intent, actorId="g")]}, characters={"Gorvek": sheets["Mira"]}) is None
+    assert spell(actor=None) is None and spell(batch={"intents": [None]}) is None and spell(None) is None
+    assert spell(characters=None) is None and spell(characters={"Mira": {"spellcasting": None}}) is None
 
 
 def _read_as(sheet, intent, kind="player"):

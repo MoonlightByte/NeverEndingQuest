@@ -497,13 +497,13 @@ os.makedirs("combat_logs", exist_ok=True)
 HISTORY_TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 
 
-def _display_combat_notice(text):
+def _display_combat_notice(text, *, session_only=False):
    """#1615: an operational combat line (a pause, the party-defeat stop, a
    rejected action, the downed player's control line) as the typed system
    notice, never a Dungeon Master card."""
    from utils.player_notice import show_player_notice
 
-   return show_player_notice(text, color="yellow")
+   return show_player_notice(text, color="yellow", session_only=session_only)
 
 
 def _display_combat_narration(narration, message_id=None):
@@ -6536,6 +6536,8 @@ This is narration only. Do not advance the round or apply any combat action."""
                    else:
                        # #1615: the engine's fallback, not the DM's words.
                        _display_combat_notice(pause_narration)
+               if getattr(exc, "player_notice", None):
+                   _display_combat_notice(exc.player_notice, session_only=True)
                if (
                    agentic_recovery["action"] == "apply_staged_events"
                    and isinstance(exc, CombatTransactionError)
