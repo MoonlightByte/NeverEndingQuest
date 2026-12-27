@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The adventure maker's build report now lists the quest faults it finds without changing the adventure (#2577).
+
 ## [1.2.66] - 2026-12-27
 
 ### Changed

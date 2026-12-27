@@ -848,6 +848,65 @@ def _mend_ending(quest):
         deed["after"] = [ident for ident in deed["after"] if ident != quest.get("ending")]
 
 
+def _item_order(adv, module, answer, rounds):
+    """Report a possible gift before a different main step needs the same stock.
+    List order does not close a step. Use the engine's actual prerequisites."""
+    from utils import quest_parts, quest_record
+
+    plot = _write_plot(copy.deepcopy(adv.plot), answer)
+    live = quest_record.declare(module, plot, [], parts=quest_parts.declared(plot))
+    main = {row.id: row for row in live.values() if row.parent is None}
+    earlier = {}
+    for ident, row in main.items():
+        seen, todo = set(), list(row.requires)
+        while todo:
+            key = todo.pop()
+            if key in main and key not in seen:
+                seen.add(key)
+                todo.extend(main[key].requires)
+        earlier[row.ident] = {main[key].ident for key in seen}
+
+    def issues(rows, stage):
+        gifts = {(row["id"], key) for row in rows for deed in row["deeds"]
+                 for key in deed.get("handedOver") or [] if row["id"] in earlier}
+        needs_at = {(row["id"], key) for row in rows for deed in row["deeds"]
+                    for key in needs(deed) if row["id"] in earlier}
+        for given, key in sorted(gifts):
+            for used, item in sorted(needs_at):
+                if key == item and used != given and used not in earlier[given]:
+                    yield dict(code="itemOrder", stage=stage, itemKey=key, needsAt=used, givenAt=given)
+
+    # A repair or fallback may already have removed the need. Distinguish
+    # a proposed conflict from one still present at publication.
+    proposed = {}
+    for number, batch in enumerate(rounds, 1):
+        proposed.update((row["id"], row) for row in batch)
+        yield from issues(proposed.values(), number)
+    yield from issues(answer["quests"], "published")
+
+
+def _report_item_order(builder, folder, adv, module, answer):
+    from core.generators.module_generator import _write_typed_loot
+
+    try:
+        rows = list(_item_order(adv, module, answer, getattr(builder, "_quest_rounds", ())))
+    except _stops():
+        raise
+    except Exception:
+        rows = [dict(code="detectorFailed", detector="_item_order")]
+
+    try:
+        if rows:
+            path = folder / "validation_report.json"
+            report = json.loads(path.read_bytes()) if path.exists() else {}
+            report["itemOrderAdvisories"] = rows
+            _write_typed_loot({path: report}, folder, None)
+    except _stops():
+        raise
+    except Exception as exc:
+        warning(f"QUESTS: item report unavailable ({type(exc).__name__})", category="module_creation")
+
+
 def _without_lost(adv, quests):
     """The same quests. A check whose thing cannot be had by then needs nothing: anybody can try it, as any other check."""
     lost = {row[:2] for row in _needs_faults(adv, quests, adv.reached(), _added(quests))}
@@ -1573,6 +1632,7 @@ def _publish_quests(builder, folder, module, normalization):
         if not answer["quests"] and not answer["said"]:
             return []
         _write_typed_loot(_documents(folder, adv, module, answer), folder, folder / DECLARATION)
+        _report_item_order(builder, folder, adv, module, answer)
         debug(f"QUESTS: written into {module}: {[quest['id'] for quest in answer['quests']]}", category="module_creation")
         return [quest["id"] for quest in answer["quests"]]
     except _stops():
