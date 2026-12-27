@@ -1553,14 +1553,25 @@ def _search_clues(adv, batches):
 
     public = roads(adv.rooms, adv.declaration, openly=True)
     entries = {key: entry for key, _, entry in quest_record.entries(adv.plot)}
+
+    def blocked(goals, sources):
+        return len(sources) < 2 or any(len(sources & reachable(public, adv.start, {end})) < 2
+                                       for end in goals if end != adv.start)
+
+    # Check the journal even if the optional copies of the proposals are absent.
+    for key, entry in entries.items():
+        sources = set(quest_parts.tellers(entry))
+        if sources and blocked(quest_parts.goals(entry), sources):
+            yield dict(questId=key, code="blockedSearchClue")
+
+    # A proposed search may have lost all its tellers at publication.
     for rows in batches:
         for quest in rows:
             key = quest["id"]
             if quest["search"]:
                 goals = quest_parts.goals(entries[key]) | {d["locationId"] for d in quest["deeds"]}
                 sources = {t["locationId"] for t in quest["tells"]} - goals
-                if len(sources) < 2 or any(len(sources & reachable(public, adv.start, {end})) < 2
-                                           for end in goals if end != adv.start):
+                if blocked(goals, sources):
                     yield dict(questId=key, code="blockedSearchClue")
 
 

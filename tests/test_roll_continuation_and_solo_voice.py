@@ -10147,6 +10147,29 @@ def test_a_hidden_clue_costs_neither_a_call_nor_a_deed(forge_writer, broken_repo
         {"questId": "PP002", "code": "blockedSearchClue"}]
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+def test_published_clues_are_checked_even_without_the_drafts(forge_writer, hidden):
+    from utils import quest_parts
+
+    it, answer = forge_writer, _forge_answer()
+    if hidden:
+        declared = it.builder.declared_facts(it.folder)
+        declared["hiddenWays"] = [{"from": "A01", "to": "A02"}]
+        it.builder.declared_facts = lambda folder: declared
+    answer["PP002"].update(search=True, tells=[dict(locationId=place, line="Try the old smithy.")
+                                               for place in ("A01", "A02")])
+    assert it.plan(answer)
+    del it.builder._quest_rounds
+    folder, written = it.publish()
+    assert written == ["PP001", "SQ001", "PP002"] and len(it.sent) == 1
+    assert quest_parts.tellers(_forge_read(folder, "module_plot.json")["plotPoints"][1]) == ["A01", "A02"]
+    if hidden:
+        assert _forge_read(folder, "validation_report.json")["questAdvisories"] == [
+            {"questId": "PP002", "code": "blockedSearchClue"}]
+    else:
+        assert not (folder / "validation_report.json").exists()
+
+
 def test_the_author_checks_every_approach_and_every_local_pointer(tmp_path):
     from core.generators.quest_writer import progression_faults
 
