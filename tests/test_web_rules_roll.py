@@ -5463,6 +5463,14 @@ def test_a_stop_while_paying_for_sylara_books_her_with_her_quest(sylara_game, mo
     assert [game.step("peace"), game.step("fight")] == [0, 0]
 
 
+def _play_quest_plot(game):
+    folder = game.root / "modules" / game.module
+    played = folder / "module_plot.json"
+    played.write_bytes((folder / "module_plot_BU.json").read_bytes())
+    game.record("start", "PP001")
+    return played
+
+
 @SMITHS
 @pytest.mark.parametrize("pending", [False, True])
 def test_fight_receipt_and_quest_share_one_notice_and_recovery_never_repeats_it(quest_game, player_lines, pending, monkeypatch):
@@ -5474,6 +5482,7 @@ def test_fight_receipt_and_quest_share_one_notice_and_recovery_never_repeats_it(
     game = quest_game
     game.tracker(partyMembers=["Mara"])
     game.plot(lambda ident, parent, entry: ident == "SQ001" and entry.update(title="Mend the Bell", xpTier="minor"))
+    _play_quest_plot(game)
     assert not game.quests.settle()
     game.record("complete", "SQ001")
     path = game.root / "encounter.json"
@@ -5529,6 +5538,7 @@ def test_xp_notice_for_overdue_quests_waits_for_story_but_not_a_second_reply(que
     game = quest_game
     game.plot(lambda ident, parent, entry: ident in ("SQ001", "SQ002") and entry.update(
         title={"SQ001": "Mend the Bell", "SQ002": "Find the Ore"}[ident]))
+    _play_quest_plot(game)
     assert not game.quests.settle()
     game.record("complete", "SQ001")
     with ExitStack() as turn:
@@ -5541,6 +5551,70 @@ def test_xp_notice_for_overdue_quests_waits_for_story_but_not_a_second_reply(que
         assert player_lines == [("system", "Each of you gains 275 experience: Mend the Bell (225), Find the Ore (50).")]
         assert game.settle(1) is None
     assert player_lines[1:] == [("system", "Each of you gains 12 experience: trouble settled without a fight.")]
+
+
+@SMITHS
+@pytest.mark.parametrize("quit_at_prompt", [False, True])
+def test_xp_notice_precedes_the_first_fight_prompt_even_on_quit(quest_game, player_lines, quit_at_prompt):
+    from core.managers.combat_manager import _display_combat_opening
+    from utils import xp_notice
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    game, scope = quest_game, LiveTurnScope()
+    game.tracker(partyMembers=["Mara"])
+    assert not game.quests.settle()
+    game.record("complete", "SQ002")
+    first = [("narration", "Roll initiative."), ("system", "You gain 100 experience: a side quest completed.")]
+    with xp_notice.batch(scope=scope):
+        assert game.quests.settle() and not player_lines
+        _display_combat_opening("Roll initiative.", None)
+        assert player_lines == first
+        if quit_at_prompt:
+            assert scope.request_supersession("quit")["accepted"]
+        else:
+            xp_notice.fight({"creatures": [{"type": "player", "name": "Mara"}]}, {"Mara": 8})
+            assert player_lines == first
+    if quit_at_prompt:
+        assert not game.quests.settle() and player_lines == first
+    else:
+        assert player_lines == first + [("system", "You gain 8 experience: the fight.")]
+
+
+@SMITHS
+@pytest.mark.parametrize("visible", [False, True])
+def test_xp_notice_uses_only_the_played_side_title_shown_by_the_journal(quest_game, game, monkeypatch, visible):
+    import json
+    from utils import quest_record
+    from web import shared_state
+
+    g, (web, _) = quest_game, game
+    played = _play_quest_plot(g)
+    plot = json.loads(played.read_bytes())
+    side = next(row for key, _, row in quest_record.entries(plot) if key == "SQ004")
+    side.update(title="Save the Smiths", xpTier="none")  # the authored price still applies
+    played.write_text(json.dumps(plot))
+    if visible:
+        g.record("complete", "PP001")
+        g.record("start", "PP002")
+    assert not g.quests.settle()
+    monkeypatch.setattr(shared_state, "_player_output_sink", web._queue_safe_player_output)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    client = web.socketio.test_client(web.app)
+    try:
+        client.get_received()
+        g.record("complete", "SQ004")
+        assert g.quests.settle() and g.xp_of() == [50, 50]
+        web._emit_pending_game_output(web.socketio.emit)
+        lines = [row["args"][0]["content"] for row in client.get_received() if row["name"] == "game_output"]
+        client.emit("request_plot_data", {})
+        plot = received(client, "plot_data_response")["data"]
+        titles = [sq["title"] for point in plot["plotPoints"] if point["status"] != "not started"
+                  for sq in point["sideQuests"] if sq["id"] == "SQ004" and sq["status"] != "not started"]
+        assert titles == (["Save the Smiths"] if visible else [])
+        reason = titles[0] if titles else "a side quest completed"
+        assert lines == [f"Each of you gains 50 experience: {reason}."]
+    finally:
+        client.disconnect()
 
 
 def test_side_quest_pays_once_through_reopening_and_load(quest_game, player_lines):
