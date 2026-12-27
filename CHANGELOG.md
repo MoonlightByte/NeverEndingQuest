@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.64] - 2026-12-27
+
 ### Fixed
 - When you talk to a creature that cannot speak by its stat sheet, it is now less likely to answer you in words (#2577).
 - In a fight, the storyteller's helper sometimes says that you have no spell slot left although your sheet shows one. When you then say the cast again, the helper is now told what your sheet shows, and is much more likely to let you cast. Until now it often repeated its mistake (#2577).
