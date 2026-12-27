@@ -290,10 +290,23 @@ def ready_with_a_slot(sheet: Any, intent: Dict[str, Any]) -> Optional[str]:
     level = index.entries[key]["level"] if key in index.entries else 0
     if level and str(index.entries[key]["casting_time"]).split(" or ")[0] not in ("Action", "Bonus Action"):
         return None
-    if level:
-        level = max(level, _slot_level(intent, intent.get("requiresPlayerInput") or {}, sheet.get("name")) or 0)
-    if (not level or not any(rank >= level and now > 0 for rank, (now, _most) in _slots(sheet).items())
-            or key not in {index.resolve_key(name) for name in ready_spells(sheet)}):
+    if not level:
+        return None
+    try:
+        bound = _slot_level(intent, intent.get("requiresPlayerInput") or {}, sheet.get("name"))
+        slots = _slots(sheet)
+    except (TypeError, ValueError, OverflowError):
+        # An unreadable count cannot support the optional line. Leave the
+        # resolver's own resource and payment checks alone.
+        return None
+    if not any(rank >= level and (bound is None or rank == bound) and now > 0
+               for rank, (now, _most) in slots.items()):
+        return None
+    try:
+        ready = {index.resolve_key(name) for name in ready_spells(sheet)}
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    if key not in ready:
         return None
     return index.entries[key]["name"]
 

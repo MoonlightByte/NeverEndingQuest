@@ -4732,6 +4732,11 @@ SHEET_SAYS = "By your sheet, %s is ready and you have a spell slot left for it."
     ({"ability": "Cure Wounds", "targetId": "p", "action": "adjudicated"}, {"level1": (1, 2)}, "Cure Wounds"),
     ({"ability": "cure  WOUNDS", "targetId": None}, {"level1": (1, 2)}, "Cure Wounds"),
     ({"ability": "Guiding Bolt"}, {"level1": (0, 2), "level2": (1, 1)}, "Guiding Bolt"),  # a higher slot fits
+    ({"ability": "Guiding Bolt", "slotLevel": 1}, {"level1": (0, 4), "level2": (1, 2)}, None),
+    ({"ability": "Scorching Ray", "slotLevel": 1}, {"level1": (1, 4), "level2": (1, 2)}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": ("unknown", 4), "level2": (1, 2)}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": (1, "unknown")}, None),
+    ({"ability": "Guiding Bolt"}, {"level1": ([1], 4)}, None),
     ({"ability": "Guiding Bolt"}, {"level1": (0, 2)}, None),                    # it is true: no slot is left
     ({"ability": "Scorching Ray"}, {"level1": (2, 2), "level2": (0, 1)}, None),  # what is left does not fit
     ({"ability": "Cure Wounds", "slotLevel": 2}, {"level1": (1, 2), "level2": (1, 1)}, "Cure Wounds"),
@@ -4765,12 +4770,56 @@ def test_a_question_instead_of_a_ready_cast_goes_on_with_what_the_sheet_says(mar
     assert marking.turn("I cast it again.", {"action": "defend", **CHOICE}) == "What instead?"
     assert marking.heard == ("Original player action: I cast it.\nDM requested: What instead?%s\n"
                              "Player follow-up: I cast it again." % line)
+    if any(type(count) is not int for pair in slots.values() for count in pair):
+        # Both questions survived. Committing a turn requires a valid sheet.
+        assert marking.sheet() == sheet
+        return
     assert marking.turn("Then I wait.", {"action": "defend"}) == "turn played"
     assert marking.heard.endswith("again.\nDM requested: What instead?\nPlayer follow-up: Then I wait.")
     assert marking.heard.count("By your sheet") == bool(named)
     # The storyteller gets the question as before.
     assert "readySpell" not in json.dumps(json.loads(fight.read_text())["combatState"].get("pendingDelivery"))
     assert marking.sheet()["spellcasting"]["spellSlots"] == sheet["spellcasting"]["spellSlots"]
+
+
+@pytest.mark.parametrize("left,after", [(0, 0), (1, 0), (1, 1), (1, "unknown")])
+def test_ready_cast_uses_the_bound_slot_on_each_read(marking, left, after):
+    path = next(path for path, _ in marking.files if path.name == "mira.json")
+    sheet = marking.sheet()
+    sheet["level"] = 3
+    sheet["spellcasting"].update(spells={"level1": ["Magic Missile"]}, spellSlots={
+        "level1": {"current": left, "max": 4}, "level2": {"current": 1, "max": 2}})
+    path.write_text(json.dumps(sheet))
+    plan = {"ability": "Magic Missile", "slotLevel": 1, **CHOICE}
+    line = " " + SHEET_SAYS % "Magic Missile"
+    assert marking.turn("I cast.", plan) == "What instead?" + (line if left else "")
+    sheet["spellcasting"]["spellSlots"]["level1"]["current"] = after
+    path.write_text(json.dumps(sheet))
+    assert marking.turn("Again.", {"action": "defend", **CHOICE}) == "What instead?"
+    assert marking.heard == ("Original player action: I cast.\nDM requested: What instead?%s\n"
+                             "Player follow-up: Again." % (line if after == 1 else ""))
+
+
+def test_ready_spell_recheck_needs_the_current_player_sheet():
+    from core.managers.combat_orchestrator import _composed_player_input
+
+    encounter, sheets = world()
+    ask = {"dmRequest": "Which?", "readySpell": "Magic Missile"}
+    pending = {"actorIds": ["p", "g"], "playerExchanges": [ask]}
+
+    def render():
+        return _composed_player_input(pending, "", encounter=encounter, characters=sheets)
+
+    plain = "DM requested: Which?"
+    assert render() == plain + " " + SHEET_SAYS % "Magic Missile"
+    pending["actorIds"] = ["g"]
+    assert render() == plain
+    pending["actorIds"] = ["p"]
+    sheets["Mira"]["spellcasting"]["preparedSpells"] = ["Shield"]
+    assert render() == plain
+    sheets["Mira"]["spellcasting"]["preparedSpells"] = 42
+    assert render() == plain
+    assert ask["readySpell"] == "Magic Missile"
 
 
 def test_only_the_planners_own_question_about_the_players_cast_gets_the_line():
