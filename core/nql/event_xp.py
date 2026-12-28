@@ -1378,7 +1378,11 @@ def is_search(action):
     if "doorId" in params:
         from core.managers import check_doors, checks_runtime
 
-        if check_doors.match(params, checks_runtime.current_place()):
+        try:
+            place = checks_runtime.current_place()
+        except Exception:
+            return True
+        if check_doors.match(params, place):
             return False
     return True
 

@@ -10953,8 +10953,12 @@ def test_door_pair_rechecks_the_attempt(door_pair, stale):
         g.rooms[0]["doors"][0]["breakDC"] = 13
         g.master.write_text(json.dumps(dict(locations=g.rooms)))
     from core.managers import checks_runtime, checks_state
-    assert checks_runtime.settle_pending_rolls("20", [])["settled"]
-    assert not g.waiting() and not checks_state.load_checks_state()["results"]
+    outcome = checks_runtime.settle_pending_rolls("20", [])
+    if stale == "old":
+        assert not outcome["settled"] and g.waiting()
+    else:
+        assert outcome["settled"] and not g.waiting()
+    assert not checks_state.load_checks_state()["results"]
     assert not any(g.cross().values())
     assert g.view() == [True, True, True]
 
@@ -11067,8 +11071,7 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(check_doors, "_read", unreadable)
-        assert trip().reason_code == "travel_content_busy"
-        assert not commit()
+        assert trip().approved and commit()
     assert commit()
     g.install(dict(g.pair, generation=2))
     assert not commit()
@@ -11087,10 +11090,9 @@ def test_door_pair_missing_invalid_and_unavailable_are_distinct(door_pair, monke
         return read(path)
 
     monkeypatch.setattr(check_doors, "_read", intermittent)
-    failures.extend([PermissionError(), OSError()])
-    assert "error" in g.asks(**g.pick)
-    assert not g.waiting()
     failures.append(PermissionError())
+    assert "pending" in g.asks(**g.pick)
+    assert "door" not in checks_state.pop_pending()
     assert "pending" in g.asks(**g.pick)
     pending = g.waiting()
     assert pending[0]["door"]["methodId"] == "pick"
@@ -11153,3 +11155,81 @@ def test_door_pair_same_stat_as_finished_deed_is_not_a_search(door_pair, monkeyp
     g.install()
     assert event_xp.is_search(attempt)
     assert main._spent_check_refusal([attempt], party, set(), False)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("source", ["module_declaration.json", "party_tracker.json", "checks_state.json", "oda.json"])
+def test_door_pair_read_loss_cannot_spend_a_bound_roll(door_pair, monkeypatch, source, persistent):
+    from pathlib import Path
+    from core.managers import check_doors, checks_runtime, checks_state
+    from utils import encoding_utils
+
+    g = door_pair
+    assert "pending" in g.asks(**g.pick)
+    before = checks_state.load_checks_state()
+    hits = []
+
+    def deny(reader):
+        def read(path, *args, **kwargs):
+            if Path(path).name == source and (persistent or not hits):
+                hits.append(source)
+                raise PermissionError
+            return reader(path, *args, **kwargs)
+        return read
+
+    with monkeypatch.context() as patch:
+        patch.setattr(check_doors, "_read", deny(check_doors._read))
+        patch.setattr(encoding_utils, "safe_json_load", deny(encoding_utils.safe_json_load))
+        store = checks_state.damage_coordinator()
+        patch.setattr(store, "read_snapshot", deny(store.read_snapshot))
+        patch.setattr(checks_state, "damage_coordinator", lambda: store)
+        outcome = checks_runtime.settle_pending_rolls("20", [])
+        assert hits and not outcome["settled"] and outcome["readerUnavailable"]
+        assert checks_state.load_checks_state() == before
+        if persistent and source in ("module_declaration.json", "checks_state.json"):
+            assert not g.cross()
+            assert g.view() == [True, True, True]
+    g.answers("20")
+    after = checks_state.load_checks_state()
+    assert not after["pending"] and not after.get("placeWon")
+    assert len(after["doorChecks"]) == len(after["results"]) == 1
+    assert g.view() == [False, True, False]
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("source", ["module_declaration.json", "party_tracker.json", "checks_state.json"])
+def test_door_pair_dispatch_read_failure(door_pair, monkeypatch, source, declared, persistent):
+    import builtins
+    import json
+    from pathlib import Path
+    from core.ai import action_handler
+    from core.managers import check_doors, checks_state
+
+    g = door_pair
+    if not declared:
+        g.install()
+    tracker = json.loads(Path("party_tracker.json").read_text())
+    attempt = dict(action="rollCheck", parameters=dict(HARD_PULL, **g.pick))
+    hits = []
+
+    def deny(reader):
+        def read(path, *args, **kwargs):
+            if isinstance(path, (str, Path)) and Path(path).name == source and (persistent or not hits):
+                hits.append(source)
+                raise PermissionError
+            return reader(path, *args, **kwargs)
+        return read
+
+    with monkeypatch.context() as patch:
+        patch.setattr(check_doors, "_read", deny(check_doors._read))
+        patch.setattr(builtins, "open", deny(builtins.open))
+        status = action_handler.process_action(attempt, tracker, g.rooms[0], [])["status"]
+    assert hits
+    if source == "module_declaration.json":
+        assert status == "continue" and "door" not in g.waiting()[0]
+        g.answers("20")
+        assert checks_state.load_checks_state()["placeWon"]
+    else:
+        assert status == "error" and not g.waiting()
+        assert not checks_state.load_checks_state()["results"]

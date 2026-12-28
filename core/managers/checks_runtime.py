@@ -137,28 +137,44 @@ def stat_block_here(name: Any, party: Any) -> Optional[Dict[str, Any]]:
 
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
-    if "doorId" in parameters or "methodId" in parameters:
-        from core.managers import check_damage, check_doors
+    from core.managers import check_damage, check_doors
+    from core.managers.check_hazards import place_of
+    from utils.encoding_utils import safe_json_load
+    from utils.transient_filesystem import ReadOnlySaveStop
 
-        place = current_place()
-        # An unavailable first read gets the same fenced recheck as a declared door.
-        # Only a known absence can turn this into an ordinary check.
-        if place and check_doors.pairs(place[0]) != {}:
-            with check_damage.boundary(claim):
-                place = current_place()
-                if check_id:
-                    state = checks_state.load_checks_state()
-                    if check_id in state.get("doorChecks", {}) or any(
-                            e.get("doorCheckId") == check_id for e in state["pending"]):
-                        return {}
-                door = check_doors.bind(parameters, place)
-                if not door or "hazardId" in parameters or (expected_place and expected_place != place):
-                    return {"error": "The check could not be staged safely."}
-                return _stage(parameters, check_id or uuid4().hex, claim, expected_place, door)
-    return _stage(parameters, check_id, claim, expected_place, None)
+    if "doorId" not in parameters and "methodId" not in parameters:
+        return _stage(parameters, check_id, claim, expected_place, None)
+
+    # Reuse the ordinary check's tracker read. A separate, fallible place
+    # probe could turn a bound attempt into an unrelated quest check.
+    with check_damage.boundary(claim):
+        try:
+            party = safe_json_load("party_tracker.json")
+            place = place_of(party)
+            declared = check_doors.pairs(place[0]) if place else None
+            # Every booking needs this ledger, even an ordinary one. A failed
+            # read here must not get a second try as an unrelated check.
+            if declared:
+                state = checks_state.load_checks_state()
+        except ReadOnlySaveStop:
+            raise
+        except (OSError, ValueError):
+            return {"error": "The check could not be staged safely."}
+        if declared:
+            rows = state.get("doorChecks", {})
+            if not isinstance(rows, dict):
+                return {"error": "The check could not be staged safely."}
+            if check_id and (check_id in rows or any(
+                    e.get("doorCheckId") == check_id for e in state["pending"])):
+                return {}
+            door = check_doors.bind(parameters, place, party, (declared, rows))
+            if not door or "hazardId" in parameters or (expected_place and expected_place != place):
+                return {"error": "The check could not be staged safely."}
+            return _stage(parameters, check_id or uuid4().hex, claim, expected_place, door)
+    return _stage(parameters, check_id, claim, expected_place, None, party)
 
 
-def _stage(parameters, check_id, claim, expected_place, door):
+def _stage(parameters, check_id, claim, expected_place, door, party=...):
     from core.managers import check_doors
     from core.nql import event_xp
 
@@ -189,7 +205,9 @@ def _stage(parameters, check_id, claim, expected_place, door):
         return {"error": "rollCheck: roller must be player or engine."}
     from utils.encoding_utils import safe_json_load
 
-    block = None if door else stat_block_here(name, safe_json_load("party_tracker.json"))
+    if not door and party is ...:
+        party = safe_json_load("party_tracker.json")
+    block = None if door else stat_block_here(name, party)
     if door:
         binding, role, sheet = door
         resolved = binding["actor"]["name"]
