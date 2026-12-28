@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The fight planner now sees when a prepared spell still has a free feat use after the hero runs out of spell slots (#2577).
+
 ## [1.2.68] - 2026-12-27
 
 ### Changed

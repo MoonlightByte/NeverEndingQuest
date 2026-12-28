@@ -645,6 +645,84 @@ def _packet_creatures(encounter, characters=None):
     return rows
 
 
+def _grant_payment_line(spell_index, feat_index, free, slot):
+    start = (f"Engine note: For the player's prepared spell in spellActionIndex[{spell_index}], "
+             f"granted by feats[{feat_index}], ")
+    spend = "one featureUse with the feat's exact name and no spellSlot."
+    if free and slot:
+        return (start + f"a free use and a level {slot} slot are available. "
+                f"When the player asks to cast it, use the free cast first. Spend {spend}")
+    if free:
+        return (start + "no slot remains but the free use is available. "
+                f"When the player asks to cast it, spend {spend}")
+    if slot:
+        return (start + f"the free use is spent but a level {slot} slot is available. "
+                f"When the player asks to cast it, spend one level {slot} spellSlot and no featureUse.")
+    return start + "no slot or free use remains. If the player requests it, ask for another choice."
+
+
+def _grant_payment_note(encounter, payload):
+    """Only the human hero's own grants. Both indices refer to the packet just built."""
+    def remaining(pool):
+        count, maximum = pool["current"], pool["max"]
+        if type(count) is not int or type(maximum) is not int or not 0 <= count <= maximum:
+            raise ValueError
+        return count
+
+    heroes = [c for c in payload["creatures"] if c.get("type") == "player"
+              and c.get("combatantId") in payload["requiredActorIds"]
+              and resolve_creature_controller(c, encounter.get("combatState")) == "human"]
+    if len(heroes) != 1 or not payload.get("spellActionIndex"):
+        return None
+    actor = heroes[0]["name"]
+    sheet = payload["sheets"][actor]
+    feats = sheet.get("feats")
+    if not isinstance(feats, list) or not feats:
+        return None
+    grants = {}
+    for position, feat in enumerate(feats):
+        if not isinstance(feat, dict) or not feat.get("grantedSpells"):
+            continue
+        name = feat["name"]
+        if not isinstance(name, str) or not name.strip():
+            return None
+        # featureUse resolves by name, looking at class features first.
+        pools = [row for row in (sheet.get("classFeatures") or []) + feats
+                 if isinstance(row, dict) and row.get("name") == name and isinstance(row.get("usage"), dict)]
+        if len(pools) != 1 or pools[0] is not feat:
+            return None
+        free = remaining(feat["usage"])
+        for grant in feat["grantedSpells"]:
+            if grant["resource"] != name or grant["spell"] in grants:
+                return None
+            grants[grant["spell"]] = (position, free)
+    if not grants:
+        return None
+
+    casting = sheet["spellcasting"]
+    slots = casting.get("spellSlots")
+    if not isinstance(slots, dict) or not isinstance(casting.get("preparedSpells"), list):
+        return None
+    index = load_srd_reference_index()
+    prepared = {index.resolve_key(s) for s in casting["preparedSpells"] if isinstance(s, str)}
+    levels = {f"level{n}": n for n in range(1, 10)}
+    available = sorted(levels[name] for name, pool in slots.items() if remaining(pool))
+    lines = []
+    for position, row in enumerate(payload["spellActionIndex"]):
+        if row["actor"] != actor or not row["ruleId"].startswith("spell:"):
+            continue
+        key = row["ruleId"].removeprefix("spell:")
+        if key not in grants or key not in prepared:
+            continue
+        level = index.entries[key]["level"]
+        if not 1 <= level <= 9 or row["level"] != level:
+            continue
+        feat_index, free = grants[key]
+        slot = next((n for n in available if n >= level), None)
+        lines.append(_grant_payment_line(position, feat_index, free, slot))
+    return "\n".join(lines)
+
+
 def request_intent_batch(
     encounter,
     characters,
@@ -773,6 +851,13 @@ def request_intent_batch(
         {"role": "system", "content": _intent_system_prompt()},
         {"role": "user", "content": json.dumps(without_stat_block_grant_proof(payload), ensure_ascii=False)},
     ]
+    try:
+        note = _grant_payment_note(encounter, payload)
+    except Exception:
+        # Missing or unreadable evidence must leave the original request intact.
+        note = None
+    if note:
+        messages.append({"role": "system", "content": note})
     try:
         response = capture_and_fanout(
             "T096",
