@@ -292,7 +292,36 @@ _METHOD_RULE = (
 )
 
 
-def with_methods(messages, party):
+def _refresh_room(messages, module, here, view):
+    """Refresh only the outgoing host room. A roll can settle after it was built."""
+    from core.ai.conversation_utils import _is_location_message, compress_json_data
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not _is_location_message(message):
+            continue
+        header = "Current Location:\n"
+        content = message["content"]
+        if not isinstance(content, str) or not content.startswith(header):
+            return messages
+        body = content[len(header):]
+        payload = body.rstrip()
+        try:
+            room = json.loads(payload)
+            if (not isinstance(room, dict) or room.get("locationId") != here
+                    or compress_json_data(room) != payload):
+                return messages
+            current = project(module, room, view=view)
+            if current == room:
+                return messages
+            updated = dict(message, content=header + compress_json_data(current) + body[len(payload):])
+        except (ValueError, RecursionError):
+            return messages
+        return [*messages[:index], updated, *messages[index + 1:]]
+    return messages
+
+
+def with_methods(messages, party, *, refresh_room=False):
     """Append current-face methods only to the outgoing draft or review."""
     from core.managers.check_hazards import place_of
 
@@ -311,6 +340,8 @@ def with_methods(messages, party):
            or type(row.get("success")) is not bool or type(row.get("total")) is not int
            for row in rows.values()):
         return messages
+    if refresh_room and any(here in pair["faces"] for pair in declared.values()):
+        messages = _refresh_room(messages, module, here, view)
     notes = []
     for key, pair in declared.items():
         face = pair["faces"].get(here)
@@ -333,7 +364,7 @@ def with_live_methods(messages):
         party = _read(Path("party_tracker.json"))
     except Exception:
         return messages
-    return with_methods(messages, party)
+    return with_methods(messages, party, refresh_room=True)
 
 
 def roads(module, root="."):
@@ -346,12 +377,13 @@ def roads(module, root="."):
             for start, face in pair["faces"].items()}
 
 
-def project(module, location):
+def project(module, location, *, view=None):
     """Overlay the committed lock state on just the declared slots of this room."""
     doors = location.get("doors")
     if not isinstance(doors, list) or not doors or not isinstance(location.get("locationId"), str):
         return location
-    view = read_view(module)
+    if view is None:
+        view = read_view(module)
     if not view:
         return location
     declared, rows = view

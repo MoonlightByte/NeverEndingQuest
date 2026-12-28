@@ -11709,6 +11709,44 @@ def test_door_direct_arrival_only(keyed_pair, trip):
         assert g.offers() == int(closed)
 
 
+@pytest.mark.parametrize("loss", ["once", "persistent"])
+def test_door_crossing_write_retry_and_return(keyed_pair, monkeypatch, loss):
+    import json
+    from pathlib import Path
+    from core.ai import action_handler
+    from core.managers import check_doors
+
+    g = keyed_pair
+    marker = Path(action_handler.PENDING_LOCATION_TRANSITION_FILE)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+
+    def arrive(start, end):
+        g.tracker(currentLocationId=end)
+        record = dict(kind="current_transition", version=2, operation_id="one", module_name=g.module,
+                      movement_kind="within_module", origin_location_id=start, destination_location_id=end,
+                      phase="movement_committed", path=[start, end], module_handoff=None)
+        marker.write_text(json.dumps(record))
+        action_handler.commit_current_transition_arrival("one")
+
+    def busy(*args):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(check_doors, "_publish", busy)
+        arrive("M01", "M02")
+        assert g.bits() == [True, True]
+        assert not action_handler.complete_location_transition_checkpoint("unrelated")
+        if loss == "once":
+            patch.undo()
+        assert action_handler.complete_location_transition_checkpoint("one")
+    assert not marker.exists()
+    assert g.offers() == int(loss == "persistent")
+    if loss == "persistent":
+        arrive("M02", "M01")
+        assert action_handler.complete_location_transition_checkpoint("one")
+    assert g.bits() == [False, False] and not g.offers()
+
+
 @pytest.mark.parametrize("stops", [1, 2, None])
 def test_door_engine_arrival_uses_its_own_stop_count(keyed_pair, monkeypatch, stops):
     from core.ai import action_handler
@@ -11856,6 +11894,82 @@ def test_door_methods_last_in_draft_and_review(door_pair, monkeypatch):
         assert called == task
         assert messages[-1] == expected and messages.count(expected) == 1
     assert history == [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
+
+
+@pytest.mark.parametrize("die, locked", [("20", False), ("14", True)])
+def test_door_methods_result_and_retry_refresh_the_cached_room(door_pair, monkeypatch, die, locked):
+    import copy
+    import json
+    from pathlib import Path
+    from core.ai import conversation_utils
+    from core.managers import check_doors, checks_state
+
+    g = door_pair
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    g.rooms[0]["doors"][0]["lockDC"] = 16
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    for face in g.pair["faces"]:
+        face["methods"][1]["stat"] = "check:dexterity"
+    g.install(g.pair)
+    monkeypatch.setattr(conversation_utils, "current_location_data", lambda *a, **kw: g.rooms[0])
+
+    def room():
+        return conversation_utils._location_context_message(party, "SM001", "M01")
+
+    cached = room()
+    cached["content"] += "\n"
+    history = [cached, dict(role="user", content=die)]
+    before = copy.deepcopy(history)
+    assert g.asks(doorId="crossing", methodId="pick", stat="check:dexterity", dc=16)["pending"]
+    g.answers(die)
+    receipt, = checks_state.load_checks_state()["doorChecks"].values()
+    assert receipt["total"] == int(die) + 1 and receipt["success"] is not locked
+    expected = cached["content"] if locked else cached["content"].replace('"locked":true', '"locked":false', 1)
+    for attempt in (history, history + [dict(role="user", content="Try again.")]):
+        sent = check_doors.with_live_methods(attempt)
+        assert sent[0]["content"] == expected == room()["content"] + "\n"
+        assert sent[1:len(attempt)] == attempt[1:]
+        assert sent[len(attempt):] == check_doors.with_methods([], party)
+        assert len(sent) == len(attempt) + int(locked)
+        assert history == before
+
+
+@pytest.mark.parametrize("case", ["other", "slot", "user", "broken", "noncanonical", "unchanged",
+                                   "undeclared", "unreadable", "two"])
+def test_door_methods_refresh_only_matching_host_slot(door_pair, monkeypatch, case):
+    import copy
+    from core.ai.conversation_utils import compress_json_data
+    from core.managers import check_doors
+
+    g = door_pair
+    room = copy.deepcopy(g.rooms[0])
+    assert g.asks(**g.force)["pending"]
+    g.answers("20")
+    if case == "other":
+        room["locationId"] = "M02"
+    elif case == "slot":
+        room["doors"][0]["lockDC"] += 1
+    elif case == "unchanged":
+        room["doors"][0]["locked"] = False
+    elif case == "undeclared":
+        g.install()
+    elif case == "unreadable":
+        monkeypatch.setattr(check_doors, "read_view", lambda *a, **kw: None)
+    payload = compress_json_data(room)
+    if case == "noncanonical":
+        payload = " " + payload
+    if case == "broken":
+        payload = "{"
+    message = dict(role="user" if case == "user" else "system", content="Current Location:\n" + payload)
+    messages = [message, message] if case == "two" else [message]
+    before = copy.deepcopy(messages)
+    sent = check_doors.with_live_methods(messages)
+    if case == "two":
+        assert sent[0] == before[0]
+        assert sent[1]["content"] == before[1]["content"].replace('"locked":true', '"locked":false', 1)
+    else:
+        assert sent is messages
+    assert messages == before
 
 
 def test_door_methods_two_locks_and_return(door_pair):
