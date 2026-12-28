@@ -7,10 +7,11 @@
 from dataclasses import dataclass
 
 from core.ai import srd_reference, srd_spell_effect_rules
-from core.effects.model import normalize_modifier
-from core.managers import checks_state, effects_state
+from core.effects import clock, features
+from core.effects.model import normalize_modifier, validate_effect
+from core.managers import checks_state, combat_state, effects_state, rest_manager
 from core.managers.check_hazards import place_of
-from core.nql import checks
+from core.nql import checks, stats
 from utils.capture.live_provider_call import game_epoch
 from utils.module_path_manager import character_sheet_path
 from utils.state_transaction import _load_json_strict
@@ -18,13 +19,24 @@ from utils.state_transaction import _load_json_strict
 
 def _here(party):
     place = place_of(party)
-    if not place or party["worldConditions"].get("activeCombatEncounter"):
+    if not place or party["worldConditions"].get("activeCombatEncounter") != "":
         return None
     members = party["partyMembers"]
     if (not isinstance(members, list) or len(members) != 1
             or not isinstance(members[0], str) or not members[0].strip()):
         return None
-    return game_epoch(), members[0], place
+    world = party["worldConditions"]
+    # The clock reader defaults absent date fields for startup. A hint needs the actual date.
+    if (type(world.get("day")) is not int or type(world.get("year")) is not int
+            or world.get("month") not in clock.MONTHS
+            or not isinstance(world.get("time"), str) or not world["time"].strip()):
+        return None
+    try:
+        day = clock.scalar_from_calendar(world) // clock.SECONDS_PER_DAY
+    except clock.GameTimeError:
+        return None
+    visit = game_epoch(), day, rest_manager.REST_BOUNDARY, combat_state.FIGHT_BOUNDARY
+    return visit, members[0], place
 
 
 @dataclass(frozen=True)
@@ -93,7 +105,15 @@ def _available(sheet, key, level):
 
 def _can_help(sheet, stat):
     casting = sheet.get("spellcasting")
-    if not casting:
+    if not casting or stats.concentration_blocked(sheet):
+        return False
+    # Check this caster's ability to start a new effect. An existing concentration
+    # record can be replaced and does not by itself forbid the cast.
+    effects = sheet["temporaryEffects"]
+    if (not isinstance(effects, list) or any(validate_effect(effect) for effect in effects)
+            or not isinstance(sheet["classFeatures"], list)
+            or any(not isinstance(row, dict) or not row["name"].strip() for row in sheet["classFeatures"])
+            or features.forbids_concentration(sheet)):
         return False
     known = casting.get("spells", {}).get("cantrips", [])
     prepared = casting.get("preparedSpells", [])
@@ -141,8 +161,12 @@ def note(miss, party):
         return None
     for name in names:
         sheet = _load_json_strict(character_sheet_path(name))
+        gaps = []
+        states = stats.state_names(sheet, gaps)
         if (sheet["name"] != name or type(sheet["hitPoints"]) is not int or sheet["hitPoints"] <= 0
-                or sheet.get("status") != "alive" or sheet.get("condition") != "none"):
+                or sheet.get("status") != "alive" or not isinstance(sheet.get("condition_affected"), list)
+                or not isinstance(sheet.get("condition"), str) or not sheet["condition"].strip()
+                or gaps or "unconscious" in states):
             if name == hero:
                 return None
             continue

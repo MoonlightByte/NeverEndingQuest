@@ -13924,6 +13924,10 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
     "pending", "rest", "moved", "other module", "rolled", "missed again", "old save", "wrong actor",
     "missing ledger", "bad sheet", "unconscious", "bad die", "no die", "combat", "unreadable pool",
     "no slot", "slot", "other epoch", "no stat", "wrong place", "no pipeline", "broken ledger",
+    "feature", "stunned", "ally stunned", "ally unconscious", "prone", "poisoned", "blocked plus friend",
+    "other focus", "bad list", "unknown condition", "missing effects", "bad feature", "bad date",
+    "missing day", "quiet", "day", "month", "year", "departed", "other roll", "fight over",
+    "short", "long", "refused rest", "missing fight", "missing time", "stunned plus friend",
 ])
 def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, monkeypatch, case):
     import json
@@ -13935,7 +13939,8 @@ def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, m
 
     monkeypatch.chdir(tmp_path)
     party = dict(module="Kiln_Coast", partyMembers=["Mira"], partyNPCs=[dict(name="Fenn")],
-                 worldConditions=dict(currentLocationId="Kiln", currentAreaId="Cliffs", activeCombatEncounter=""))
+                 worldConditions=dict(currentLocationId="Kiln", currentAreaId="Cliffs", activeCombatEncounter="",
+                                      day=1, month="Springmonth", year=1492, time="09:00:00"))
     Path("party_tracker.json").write_text(json.dumps(party))
     effects_state.write_effects_state(dict(schemaVersion=effects_state.EFFECTS_PIPELINE_VERSION,
                                           pipelineMode="declarative", migration=dict(status="complete")))
@@ -13953,8 +13958,11 @@ def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, m
     monkeypatch.setattr(rules, "load_spell_effect_rules", lambda: data)
     Path("characters").mkdir()
     for name in ("Mira", "Fenn"):
-        sheet = dict(name=name, hitPoints=8, status="alive", condition="none")
-        if name == ("Fenn" if case == "friend" else "Mira") and case != "no help":
+        sheet = dict(name=name, hitPoints=8, maxHitPoints=8, status="alive", condition="none",
+                     condition_affected=[], temporaryEffects=[], classFeatures=[], feats=[], level=1)
+        friend_only = case in ("friend", "ally stunned", "ally unconscious", "prone", "poisoned")
+        if case in ("blocked plus friend", "stunned plus friend") or (
+                name == ("Fenn" if friend_only else "Mira") and case != "no help"):
             sheet["spellcasting"] = dict(spells=dict(cantrips=[rule["name"]]))
             if case in ("slot", "no slot"):
                 sheet["spellcasting"] = dict(preparedSpells=[rule["name"]], spellSlots=dict(
@@ -14005,7 +14013,74 @@ def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, m
         party["worldConditions"]["activeCombatEncounter"] = "F01"
     if case == "other epoch":
         monkeypatch.setattr(helped_retry, "game_epoch", lambda: -1)
-    turn(memory, 3)
+    if case in ("missing fight", "missing time"):
+        del party["worldConditions"]["activeCombatEncounter" if case == "missing fight" else "time"]
+    if case in ("other roll", "departed"):
+        if case == "other roll":
+            stat = "skill:athletics"
+            memory = turn(memory, 2, 18)
+        else:
+            party["worldConditions"]["currentLocationId"] = "Pier"
+            memory = turn(memory, 2)
+            party["worldConditions"]["currentLocationId"] = "Kiln"
+        assert memory is None
+    if case in ("day", "month", "year", "quiet", "bad date", "missing day"):
+        for tick in range(30):
+            memory = turn(memory, 2 + tick)
+            assert memory is not None
+        world = party["worldConditions"]
+        world["time"] = "23:58:00"
+        if case in ("day", "month", "year"):
+            world[case] = {"day": 2, "month": "Bloommonth", "year": 1493}[case]
+        elif case == "bad date":
+            world["day"] = 40
+        elif case == "missing day":
+            del world["day"]
+    if case in ("short", "long", "refused rest"):
+        from core.managers import rest_manager
+        result = rest_manager.execute_rest(case, party, [])
+        assert result["success"] == (case != "refused rest"), result
+    if case == "fight over":
+        from core.managers.combat_state import activate_encounter
+        path = Path("modules/encounters/encounter_F01.json")
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(dict(sceneFacts=dict(contractVersion="typed-agentic-v1"),
+                                        combatState=dict(activation=dict(encounterId="F01")))))
+        assert activate_encounter("", "F01", [dict(role="system", content="Current Combat Encounter: F01")])
+        # By the next ordinary input there is no active fight on the tracker.
+        Path("party_tracker.json").write_text(json.dumps(party))
+    turn(memory, 33)
+    if case in ("feature", "blocked plus friend", "stunned", "stunned plus friend", "ally stunned", "ally unconscious",
+                "prone", "poisoned", "other focus", "bad list", "unknown condition", "missing effects", "bad feature"):
+        from core.effects import features
+        from core.effects.lifecycle import apply_effect_ops
+        from core.nql import stats
+        path = Path("characters/fenn.json" if case in ("ally stunned", "ally unconscious") else "characters/mira.json")
+        sheet = json.loads(path.read_bytes())
+        if case in ("feature", "blocked plus friend"):
+            feature = next(r["feature"] for r in features._table().values() if r["endsConcentration"])
+            sheet["classFeatures"] = [dict(name=feature, usage=dict(current=2, max=2))]
+            _, ops, refusal = features.start(sheet, {"featureUseDelta": {feature: -1}}, [], lambda: 47000000000)
+            assert not refusal and ops
+            sheet = apply_effect_ops(sheet, ops)
+            assert features.forbids_concentration(sheet)
+        elif case in ("stunned", "stunned plus friend", "ally stunned", "ally unconscious"):
+            sheet["condition_affected"] = ["unconscious" if case == "ally unconscious" else "stunned"]
+            assert stats.concentration_blocked(sheet)
+        elif case in ("prone", "poisoned"):
+            sheet.update(condition=case, condition_affected=[case])
+        elif case == "other focus":
+            sheet[stats.CONCENTRATION_FIELD] = dict(group="old")
+            assert stats.concentration_of(sheet)
+        elif case == "bad list":
+            sheet["condition_affected"] = "stunned"
+        elif case == "unknown condition":
+            sheet["condition_affected"] = ["?"]
+        elif case == "missing effects":
+            del sheet["temporaryEffects"]
+        else:
+            sheet["classFeatures"] = [{}]
+        path.write_text(json.dumps(sheet))
     if case == "no pipeline":
         Path(effects_state.EFFECTS_STATE_PATH).unlink()
     if case == "broken ledger":
@@ -14019,7 +14094,8 @@ def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, m
     if case == "bad sheet":
         Path("characters/mira.json").write_bytes(b"{")
     note = main._turn_retry_note(scope, party)
-    if case not in ("hero", "friend", "paid", "fleeting", "slot"):
+    if case not in ("hero", "friend", "paid", "fleeting", "slot", "blocked plus friend",
+                    "prone", "poisoned", "other focus", "quiet", "refused rest", "stunned plus friend"):
         assert note is None
         return
     skill = "Perception" if case == "fleeting" else "Religion"
