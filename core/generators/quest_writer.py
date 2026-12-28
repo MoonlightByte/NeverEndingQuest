@@ -1061,7 +1061,7 @@ def _ties(builder, candidate, folder, adv):
             except OSError:
                 continue  # only the puzzles of this creature stay without their tie
         facts = builder.declared_facts(folder)
-        publish_location_declarations(folder, builder.config.module_name, facts, linked, [])
+        publish_location_declarations(folder, builder.config.module_name, facts, linked, [], resolve_candidates=False)
         return {row["id"]: "%s/%s" % (row["locationId"], row["rewardOccupant"]["id"]) for row in facts.get("puzzles") or []
                 if row.get("rewardOccupant") and row["id"] in adv.puzzles}
     except _stops():

@@ -865,6 +865,10 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                     if valid_item_key(candidate) and row.get("rewardSlot") is None:
                         packet["rewardItemCandidate"] = candidate
                     else:
+                        # A slot can fall back to independent XP. Remember its
+                        # competing claim without making it an award candidate.
+                        if valid_item_key(candidate):
+                            packet["rewardItemClaim"] = candidate
                         packet["invalidRewardItemKey"] = True
                         _puzzle_item_advisory(area_id, row["id"], "invalid item key")
             advisory = None
@@ -1182,10 +1186,10 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
                     if "fallbackXpTier" in packet:
                         dual_rewards[row["id"]] = packet
             rows[packet["kind"]].append(row)
-            if "rewardItemKey" in packet:
-                item_links.append((area_id, loc_id, row["id"], packet["rewardItemKey"], False))
-            elif resolve_candidates and "rewardItemCandidate" in packet:
-                item_links.append((area_id, loc_id, row["id"], packet["rewardItemCandidate"], True))
+            for field in ("rewardItemKey", "rewardItemCandidate", "rewardItemClaim"):
+                if field in packet and (field == "rewardItemKey" or resolve_candidates):
+                    item_links.append((area_id, loc_id, row["id"], packet[field], field))
+                    break
     for kind, entries in rows.items():
         entries, diagnostics = validate_entries(entries, kind, final_ids)
         for diagnostic in diagnostics:
@@ -1227,10 +1231,12 @@ def _select_puzzle_item_links(declaration, requests, has_item):
     claims = Counter(key for _, place, pid, key, _ in requests
                      if (pid, place) in local and valid_item_key(key))
     eligible = []
-    for area_id, location, puzzle_id, key, tentative in requests:
+    for area_id, location, puzzle_id, key, field in requests:
+        if field == "rewardItemClaim":
+            continue  # Counted above only if the puzzle ended up independent.
         if (puzzle_id, location) not in local:
             _puzzle_item_advisory(area_id, puzzle_id, "local standalone puzzle did not survive")
-        elif tentative and claims[key] != 1:
+        elif field == "rewardItemCandidate" and claims[key] != 1:
             _puzzle_item_advisory(area_id, puzzle_id, "multiple puzzles name this reward")
         elif not valid_item_key(key) or not has_item(area_id, location, puzzle_id, key):
             _puzzle_item_advisory(area_id, puzzle_id, "no single typed reward in the puzzle room from this batch")
