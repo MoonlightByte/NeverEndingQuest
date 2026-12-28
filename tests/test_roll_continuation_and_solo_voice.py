@@ -13660,7 +13660,7 @@ def test_the_builder_page_says_for_which_level(salt_road):
 
 
 @pytest.mark.parametrize("case", ["direct", "loaded", "fresh", "toolbar", "old", "wrong", "broken", "failed",
-                                  "hurt", "local", "intervening", "toolbar_after_chat"])
+                                  "hurt", "local", "intervening", "toolbar_after_chat", "abandoned"])
 def test_reviewer_only_hears_about_previous_successful_save_action(won_world, monkeypatch, case):
     import json
     import main
@@ -13747,6 +13747,9 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
     normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
     for attempt in (0, 1, 2):
         if attempt == 2:
+            if case == "abandoned":
+                history.pop()  # The loop restores the pre-input history at handback.
+                main.save_conversation_history(history, strict=True, allow_compression=False)
             enter(line)  # Identical words, independent new player turn.
         with pytest.raises(Sent) as story:
             main._get_live_ai_response(history)
@@ -13756,7 +13759,7 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
                                       party, normalization=normal, module_snapshot=dict(module_name=party["module"], nodes={}),
                                       campaign_end=False, lead_note="Lead", stop_note="Stop")
         task, messages = review.value.args
-        expected = case in ("direct", "loaded", "fresh", "hurt", "local") and attempt != 2
+        expected = case in ("direct", "loaded", "fresh", "hurt", "local", "abandoned") and attempt != 2
         assert task == "T065" and messages.count(message) == int(expected)
         if expected:
             index = -4 if case in ("hurt", "local") else -3
@@ -13765,3 +13768,37 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
                 assert messages[-1] == dict(role="system", content="Engine note: the damage for check result 1 has "
                                            "already been taken from the sheet. Do not take it again.")
         assert message not in history
+
+        if attempt == 1 and case in ("loaded", "hurt", "local"):
+            # A travel refusal may ask for a second opinion. Its packet
+            # contains all shared notes, never the T065-only reminder.
+            from types import SimpleNamespace as Box
+            from core.ai.api_client import normalize_local_template_messages
+
+            def refuse(task, *args, **kwargs):
+                if task == "T133":
+                    raise Sent(task, kwargs["messages"])
+                assert task == "T065" and kwargs["messages"] == messages
+                sent = normalize_local_template_messages(messages) if case == "local" else None
+                verdict = json.dumps(dict(valid=False, category="travel", reason="Check the road."))
+                return Box(choices=[Box(message=Box(content=verdict))], sent_messages=sent)
+
+            with monkeypatch.context() as changed, pytest.raises(Sent) as second:
+                changed.setattr(main, "capture_and_fanout", refuse)
+                main.validate_ai_response(
+                    draft, line, "Validate", history, party, normalization=normal,
+                    module_snapshot=dict(module_name=party["module"], nodes={}), campaign_end=False,
+                    lead_note="Lead", stop_note="Stop", travel_second_opinion_scope=live.get_live_turn_scope())
+            shared = messages[:index] + messages[index + 1:]
+            if case == "local":
+                shared = normalize_local_template_messages(shared)
+            assert second.value.args == ("T133", shared)
+
+    if case == "abandoned":
+        # The handback retired only the live receipt. Loading the snapshot
+        # starts from its own boundary again.
+        monkeypatch.setattr(live, "_active_scope", None)
+        assert manager.restore_save_game(folder)[0]
+        history = safe_json_load(turns.HISTORY_PATH)
+        enter(line)
+        assert turns.previous_turn_saved(history)

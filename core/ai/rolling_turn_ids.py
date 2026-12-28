@@ -20,7 +20,7 @@ from core.ai import history_markers as hm
 HISTORY_PATH = Path("modules/conversation_history/conversation_history.json")
 SIDECAR_PATH = HISTORY_PATH.with_name(".rolling_turn_ids.json")
 _VERSION = 2
-_HEADER_BYTES = 248  # Includes one optional saved player-turn UUID.
+_HEADER_BYTES = 304  # Space for the saved turn and the one operation reviewing it.
 _TURN_BYTES = 39  # A canonical UUID, two quotes and one separator.
 _TURNS_PREFIX = b'"turns":'
 SAVE_BINDING_KEY = "rolling_turn_identity"
@@ -236,10 +236,15 @@ def stage_history_snapshot(history, normalized):
         header = {"version": _VERSION, "campaign": campaign, "epoch": epoch,
                   "history": _digest(normalized)}
         turns = checkpoint_turn_ids(history)
-        # Retain through welcome and retries, never past the next input.
+        # Bind once, at the first durable input after a save. Rewinding
+        # history on handback must not make the receipt available again.
         saved = live.get("savedTurn") if live and campaign == live["campaign"] else None
-        if _uuid_version(saved) == 4 and saved in turns[-2:]:
-            header["savedTurn"] = saved
+        if _uuid_version(saved) == 4 and turns:
+            if turns[-1] == saved and "reviewTurn" not in live:
+                header["savedTurn"] = saved  # welcome, before any new input
+            elif (turns[-2:-1] == [saved] and _uuid_version(turns[-1]) == 4
+                  and live.get("reviewTurn", turns[-1]) == turns[-1]):
+                header.update(savedTurn=saved, reviewTurn=turns[-1])
         return _stage(SIDECAR_PATH, header, turns)
     except (OSError, ValueError, TypeError, RecursionError):
         return None
@@ -278,7 +283,8 @@ def previous_turn_saved(history):
     try:
         header = _read_header(SIDECAR_PATH)
         saved = header.get("savedTurn") if header else None
-        if _uuid_version(saved) != 4 or "epoch" not in header or header["epoch"] != _epoch():
+        if (_uuid_version(saved) != 4 or header.get("reviewTurn") != current
+                or "epoch" not in header or header["epoch"] != _epoch()):
             return False
         pair = [saved, current]
         # Require two real, typed inputs. Never infer either from old text
@@ -309,6 +315,7 @@ def publish_player_save(metadata):
                 and header.get("savedTurn") != saved):
             rows = _read_turns(SIDECAR_PATH, header, json.loads(HISTORY_PATH.read_bytes()))
             if rows and next(reversed(rows.values())) == saved:
+                header.pop("reviewTurn", None)  # a fresh save on the next input
                 publish(_stage(SIDECAR_PATH, dict(header, savedTurn=saved), list(rows.values())))
     except (OSError, ValueError, TypeError, RecursionError):
         pass
