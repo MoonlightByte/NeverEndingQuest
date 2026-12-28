@@ -11709,14 +11709,54 @@ def test_door_direct_arrival_only(keyed_pair, trip):
         assert g.offers() == int(closed)
 
 
-@pytest.mark.parametrize("loss", ["once", "persistent"])
-def test_door_crossing_write_retry_and_return(keyed_pair, monkeypatch, loss):
+@pytest.fixture
+def door_mirror_fault(keyed_pair, monkeypatch, request):
+    import builtins
+    import os
+    from pathlib import Path
+    from utils.file_operations import atomic_lock_paths
+    from utils.transient_filesystem import ReplaceContention
+
+    g = keyed_pair
+    lock = Path(atomic_lock_paths(g.live)[1] + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+    real_open, real_replace = builtins.open, os.replace
+    events = []
+
+    def opening(path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path).resolve() == lock.resolve():
+            if request.param == "readonly" or (request.param == "both" and not events):
+                events.append("readonly")
+                raise PermissionError
+        return real_open(path, *args, **kwargs)
+
+    def replacing(src, dst):
+        if Path(dst).resolve() == g.live.resolve() and request.param in ("sharing", "both"):
+            events.append("sharing")
+            err = PermissionError()
+            err.winerror = 32
+            raise err
+        return real_replace(src, dst)
+
+    def wait(*args):
+        pytest.fail("optional door write waited on a sharing error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "open", opening)
+        patch.setattr(os, "replace", replacing)
+        patch.setattr(ReplaceContention, "tick", wait)
+        yield request.param, events, patch
+
+
+@pytest.mark.parametrize("door_mirror_fault", ["readonly", "sharing", "both"], indirect=True)
+def test_door_crossing_write_yields_and_return_remembers(keyed_pair, door_mirror_fault):
     import json
     from pathlib import Path
     from core.ai import action_handler
-    from core.managers import check_doors
 
     g = keyed_pair
+    mode, events, patch = door_mirror_fault
     marker = Path(action_handler.PENDING_LOCATION_TRANSITION_FILE)
     marker.parent.mkdir(parents=True, exist_ok=True)
 
@@ -11728,23 +11768,82 @@ def test_door_crossing_write_retry_and_return(keyed_pair, monkeypatch, loss):
         marker.write_text(json.dumps(record))
         action_handler.commit_current_transition_arrival("one")
 
-    def busy(*args):
-        raise OSError
-
-    with monkeypatch.context() as patch:
-        patch.setattr(check_doors, "_publish", busy)
-        arrive("M01", "M02")
-        assert g.bits() == [True, True]
-        assert not action_handler.complete_location_transition_checkpoint("unrelated")
-        if loss == "once":
-            patch.undo()
-        assert action_handler.complete_location_transition_checkpoint("one")
+    arrive("M01", "M02")
+    assert g.bits() == [True, True]
+    assert not action_handler.complete_location_transition_checkpoint("unrelated")
+    assert action_handler.complete_location_transition_checkpoint("one")
     assert not marker.exists()
-    assert g.offers() == int(loss == "persistent")
-    if loss == "persistent":
-        arrive("M02", "M01")
-        assert action_handler.complete_location_transition_checkpoint("one")
+    assert events == ["sharing" if mode == "sharing" else "readonly"]
+    assert g.offers() == 1
+    patch.undo()
+    arrive("M02", "M01")
+    assert action_handler.complete_location_transition_checkpoint("one")
     assert g.bits() == [False, False] and not g.offers()
+
+
+@pytest.mark.parametrize("door_mirror_fault", ["readonly", "sharing", "both"], indirect=True)
+@pytest.mark.parametrize("die, locked", [("20", False), ("1", True)])
+def test_door_turn_keeps_one_view_despite_mirror_errors(keyed_pair, door_mirror_fault, die, locked):
+    import json
+    from core.ai.conversation_utils import compress_json_data
+    from core.managers import check_doors, checks_state
+    from utils import completed_scenes
+
+    g = keyed_pair
+    mode, events, patch = door_mirror_fault
+    party = g.party()
+    history = [dict(role="system", content="Current Location:\n" + compress_json_data(g.rooms[0])),
+               dict(role="user", content=die)]
+    assert g.asks(**g.force)["pending"]
+    g.answers(die)
+    receipt, = checks_state.load_checks_state()["doorChecks"].values()
+    assert receipt["success"] is not locked
+    assert g.bits() == [True, True]
+
+    turn = check_doors.for_turn(party)
+    if locked:
+        assert not events
+    else:
+        assert events == (["readonly", "sharing"] if mode == "both" else [mode, mode])
+    patch.setattr(check_doors, "read_view", lambda *a, **kw: pytest.fail("turn read twice"))
+    for attempt in (history, history + [dict(role="user", content="Try again.")]):
+        sent = check_doors.with_live_methods(attempt, turn=turn)
+        reviewed = completed_scenes.project(g.module, g.rooms[0], door_turn=turn)
+        assert json.loads(sent[0]["content"].split("\n", 1)[1])["doors"][0]["locked"] is locked
+        assert reviewed["doors"][0]["locked"] is locked
+        assert sent[len(attempt):] == check_doors.with_methods([], party, turn=turn)
+        assert len(sent) == len(attempt) + int(locked)
+    patch.undo()
+    assert g.offers() == int(locked)
+    assert g.bits() == [locked, locked]
+
+
+def test_door_turn_unavailable_read_is_shared(keyed_pair, monkeypatch):
+    from core.ai.conversation_utils import compress_json_data
+    from core.managers import check_doors
+    from utils import completed_scenes
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    scope = LiveTurnScope()
+    g = keyed_pair
+    party = g.party()
+    history = [dict(role="system", content="Current Location:\n" + compress_json_data(g.rooms[0]))]
+    with monkeypatch.context() as patch:
+        patch.setattr(check_doors, "read_view", lambda *a, **kw: None)
+        turn = check_doors.for_turn(party, scope)
+    assert g.offers() == 1
+    assert check_doors.for_turn(party, scope) is turn
+    assert check_doors.for_turn(party, LiveTurnScope()).notes
+    assert g.asks(**g.force)["pending"]
+    g.answers("20")
+    for _ in range(2):
+        assert check_doors.for_turn(party, scope) is turn
+        assert check_doors.with_live_methods(history, turn=turn) is history
+        assert check_doors.with_methods([], party, turn=turn) == []
+        assert completed_scenes.project(g.module, g.rooms[0], door_turn=turn) == g.rooms[0]
+    assert not completed_scenes.project(g.module, g.rooms[0])["doors"][0]["locked"]
+    g.tracker(currentLocationId="M02")
+    assert check_doors.for_turn(g.party(), scope).place == (g.module, "M02")
 
 
 @pytest.mark.parametrize("stops", [1, 2, None])

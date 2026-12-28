@@ -5,6 +5,7 @@
 """Two faces of one declared door. Openings never decide permission to travel."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from core.managers import checks_state
@@ -213,12 +214,12 @@ def pairs(module, root=".", *, display=None, sources=None, crossing=None):
 
 def _publish(changes, source):
     """Apply both bits under the area's existing writer lock in one replace."""
-    from utils.file_operations import atomic_lock_paths, safe_write_json
+    from utils.file_operations import atomic_lock_paths, atomic_writer
     from utils.path_transaction_lock import path_transaction_lock
 
     master, path, area = source
     target = atomic_lock_paths(path)[1]
-    with path_transaction_lock(target, suffix=".lock", timeout_seconds=0.1) as lock:
+    with path_transaction_lock(target, suffix=".lock", timeout_seconds=0) as lock:
         if lock is None:
             return
         current = _read(path) if _present(path) else None
@@ -232,7 +233,8 @@ def _publish(changes, source):
                 if not _same_slot(face, slot):
                     return
                 slot["locked"] = False
-        safe_write_json(str(path), doc, acquire_lock=False, on_read_only="raise")
+        atomic_writer.write_json(str(path), doc, acquire_lock=False,
+                                 on_read_only="raise", retry_replace=False)
 
 
 def read_view(module, root=".", *, display=None, remember=False, crossing=None):
@@ -254,10 +256,13 @@ def read_view(module, root=".", *, display=None, remember=False, crossing=None):
                     if _opened(declared[key], rows):
                         changes.setdefault(source[1], []).append(declared[key])
                 for group in changes.values():
-                    _publish(group, sources[group[0]["doorId"]])
+                    try:
+                        _publish(group, sources[group[0]["doorId"]])
+                    except Exception:
+                        # A failed mirror cannot invalidate the already-read receipt.
+                        continue
             return declared, rows
     except Exception:
-        # The optional area mirror must not undo a committed game action.
         pass
     return None
 
@@ -321,27 +326,41 @@ def _refresh_room(messages, module, here, view):
     return messages
 
 
-def with_methods(messages, party, *, refresh_room=False):
-    """Append current-face methods only to the outgoing draft or review."""
+@dataclass(frozen=True)
+class TurnDoors:
+    """One decision for the draft, review and all corrections, including a failed read."""
+    place: tuple
+    view: tuple
+    notes: tuple
+
+
+def for_turn(party, scope=None):
     from core.managers.check_hazards import place_of
 
-    place = place_of(party)
+    place = place_of(party) or ()
+    if scope is None:
+        return _snapshot(place)
+    if scope.door_turn is None or scope.door_turn.place != place:
+        scope.door_turn = _snapshot(place)
+    return scope.door_turn
+
+
+def _snapshot(place):
+    # An empty snapshot must not trigger another read in project().
+    empty = TurnDoors(place, ({}, {}), ())
     if not place:
-        return messages
+        return empty
     module, here = place
     display = {}
     view = read_view(module, display=display, remember=True)
     if not view:
-        return messages
+        return empty
     declared, rows = view
-    # An unreadable outcome cannot establish that a new attempt is available.
     if any(not isinstance(row, dict) or not isinstance(row.get("pair"), dict)
            or not isinstance(row.get("from"), str) or not isinstance(row.get("methodId"), str)
            or type(row.get("success")) is not bool or type(row.get("total")) is not int
            for row in rows.values()):
-        return messages
-    if refresh_room and any(here in pair["faces"] for pair in declared.values()):
-        messages = _refresh_room(messages, module, here, view)
+        return empty
     notes = []
     for key, pair in declared.items():
         face = pair["faces"].get(here)
@@ -356,15 +375,25 @@ def with_methods(messages, party, *, refresh_room=False):
                    for method, data in face["methods"].items()]
         fact = dict(doorId=key, name=name, locked=True, methods=methods)
         notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
-    return [*messages, *notes] if notes else messages
+    return TurnDoors(place, view, tuple(notes))
 
 
-def with_live_methods(messages):
-    try:
-        party = _read(Path("party_tracker.json"))
-    except Exception:
-        return messages
-    return with_methods(messages, party, refresh_room=True)
+def with_methods(messages, party, *, turn=None):
+    turn = turn or for_turn(party)
+    return [*messages, *turn.notes] if turn.notes else messages
+
+
+def with_live_methods(messages, *, turn=None):
+    if turn is None:
+        try:
+            turn = for_turn(_read(Path("party_tracker.json")))
+        except Exception:
+            return messages
+    if turn.place:
+        module, here = turn.place
+        if any(here in pair["faces"] for pair in turn.view[0].values()):
+            messages = _refresh_room(messages, module, here, turn.view)
+    return with_methods(messages, None, turn=turn)
 
 
 def roads(module, root="."):

@@ -1831,18 +1831,6 @@ def _record_last_move_escorts(checkpoint):
         safe_json_dump(latest, "party_tracker.json")
 
 
-def _remember_door_crossing(checkpoint):
-    """Only a committed single leg, never a proposed route or a module switch."""
-    origin, end = checkpoint.get("origin_location_id"), checkpoint.get("destination_location_id")
-    direct = (checkpoint.get("direct_door_leg") is True if checkpoint.get("authority") == "engine"
-              else checkpoint.get("path") == [origin, end])
-    if (direct and checkpoint.get("movement_kind") == "within_module" and checkpoint.get("module_handoff") is None
-            and checkpoint.get("phase") not in (None, "planned") and checkpoint.get("module_name")
-            and origin and end):
-        from core.managers import check_doors
-        check_doors.remember_openings(checkpoint["module_name"], crossing=(origin, end))
-
-
 def complete_location_transition_checkpoint(transition_id):
     """Remove only the checkpoint correlated with durable final narration."""
     if not transition_id:
@@ -1859,8 +1847,6 @@ def complete_location_transition_checkpoint(transition_id):
         raise
     except Exception as exc:  # fail forward: the move completes; the next note has no sentence
         warning("TRAVEL: last-move escorts not recorded (%s) (#1861)" % exc, category="location_transitions")
-    # Retry a busy area once while we still have the committed leg.
-    _remember_door_crossing(checkpoint)
     checkpoint["phase"] = "completed"
     _write_location_transition_checkpoint(checkpoint)
     _remove_location_transition_checkpoint()
@@ -2667,7 +2653,15 @@ def commit_current_transition_arrival(operation_id):
         checkpoint = load_current_transition_checkpoint(operation_id)
         if checkpoint is None:
             return None
-        _remember_door_crossing(checkpoint)
+        # Only a committed single leg, never a proposed route or a module switch.
+        origin, end = checkpoint.get("origin_location_id"), checkpoint.get("destination_location_id")
+        direct = (checkpoint.get("direct_door_leg") is True if checkpoint.get("authority") == "engine"
+                  else checkpoint.get("path") == [origin, end])
+        if (direct and checkpoint.get("movement_kind") == "within_module" and checkpoint.get("module_handoff") is None
+                and checkpoint.get("phase") not in (None, "planned") and checkpoint.get("module_name")
+                and origin and end):
+            from core.managers import check_doors
+            check_doors.remember_openings(checkpoint.get("module_name"), crossing=(origin, end))
         deferred = checkpoint.get("deferred_actions")
         records = deferred.get("actions") if isinstance(deferred, dict) else None
         record = next(
