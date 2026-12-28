@@ -11086,10 +11086,16 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
         return action_handler.pre_validate_transition(
             {"newLocation": "M02"}, tracker, [], None, None, engine_only=True, return_plan=True)
 
-    assert trip().reason_code == "no_valid_route"
+    g.install()
+    original = trip()
+    assert original.approved and original.plan.path == ("M01", "M02")
+    g.install(g.pair)
+    assert trip().plan.path == original.plan.path
+    assert action_handler.verify_approved_transition_plan(
+        original.plan, party_tracker_data=tracker, destination_location_id="M02", location_graph=None)[0]
     assert action_handler.process_action(dict(action="rollCheck", parameters=dict(HARD_PULL, **g.force)),
                                          tracker, g.rooms[0], [])["status"] == "continue"
-    assert not trip().approved
+    assert trip().plan.path == original.plan.path
     g.answers("19")
     plan = trip().plan
     assert plan and plan.path == ("M01", "M02")
@@ -11115,7 +11121,71 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
         assert trip().approved and commit()
     assert commit()
     g.install(dict(g.pair, generation=2))
-    assert not commit()
+    assert commit()
+    assert not any(g.cross().values())
+
+
+@pytest.mark.parametrize("case", [
+    "never", "roll_near", "roll_far", "key_held", "key_near", "key_far",
+    "prior_near", "prior_far", "prior_both", "history_only", "bad_pair", "bad_face",
+])
+def test_door_pair_preserves_walkable_routes(door_pair, case):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors, checks_state
+    from updates.save_game_manager import SaveGameManager
+
+    g = door_pair
+    live = g.master.with_name("SM001.json")
+    graph = {"edges": {"M01": ["M02", "M03"], "M02": ["M01"], "M03": []}}
+    if case.startswith("key_"):
+        for room in g.rooms:
+            room["doors"][0]["keyname"] = "Wheel key"
+        g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+        equipment = [dict(item_name="Wheel key", catalog_id="gear:wheel_key", quantity=1)]
+        Path("characters/oda.json").write_text(json.dumps(dict(g.sheet(), equipment=equipment)))
+    if case in ("key_near", "prior_near", "prior_both"):
+        g.rooms[0]["doors"][0]["locked"] = False
+    if case in ("key_far", "prior_far", "prior_both"):
+        g.rooms[1]["doors"][0]["locked"] = False
+    if case == "bad_face":
+        g.rooms[1]["doors"][0]["lockDC"] += 1
+    if case == "bad_pair":
+        del g.pair["faces"][1]["methods"]
+    live.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    if case.startswith("prior_") or case == "history_only":
+        g.install()
+        if case == "history_only":
+            Path("conversation_history.json").write_text(json.dumps([dict(role="assistant", content="It opens.")]))
+        saves = SaveGameManager()
+        assert saves.create_save_game("Before the declaration")[0]
+        g.install(g.pair)
+        live.write_bytes(g.master.read_bytes())
+        assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+        assert json.loads(live.read_bytes())["locations"] == g.rooms
+        assert check_doors.pairs(g.module)
+    if case.startswith("roll_"):
+        if case == "roll_far":
+            g.tracker(currentLocationId="M02")
+        assert g.asks(**g.force)["pending"]
+        g.answers("20")
+    g.install()
+    baseline = check_doors.passage_snapshot(g.module, graph)
+    assert baseline is graph
+    g.install(g.pair)
+    current = check_doors.passage_snapshot(g.module, graph)
+    assert current["edges"] is baseline["edges"]
+    opened = case.startswith(("prior_", "roll_")) or case in ("key_near", "key_far")
+    assert current.get("openDoorEdges", []) == ([["M01", "M02"], ["M02", "M01"]] if opened else [])
+    assert g.view() == [not opened, True, not opened]
+    assert bool(checks_state.load_checks_state().get("doorChecks")) == case.startswith("roll_")
+    for here in ("M01", "M02"):
+        g.tracker(currentLocationId=here)
+        messages = check_doors.with_live_methods([])
+        assert messages == check_doors.with_methods([], json.loads(Path("party_tracker.json").read_bytes()))
+        assert bool(messages) == (case in ("never", "history_only"))
+        if opened:
+            assert check_doors.match(g.pick, (g.module, here)) is None
 
 
 def test_door_pair_missing_invalid_and_unavailable_are_distinct(door_pair, monkeypatch):

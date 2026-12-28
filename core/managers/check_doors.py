@@ -119,6 +119,7 @@ def pairs(module, root=".", *, display=None):
             if master not in played:
                 played[master] = _played_rooms(folder, master)
             faces = {}
+            played_open = False
             for face in (a, b):
                 start = face["locationId"]
                 slot = (start, face["doorIndex"])
@@ -133,6 +134,8 @@ def pairs(module, root=".", *, display=None):
                     slot = room["doors"][face["doorIndex"]]
                     if not _same_slot(faces[start], slot):
                         return {}
+                    if not slot["locked"]:
+                        played_open = True
                 if display is not None:
                     # A check receipt cannot rule out an opening by key. Require
                     # explicit keyless data, without changing saved identities.
@@ -142,6 +145,9 @@ def pairs(module, root=".", *, display=None):
                         display[key, start] = current.get("name")
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
+            if played_open:
+                # An already open pair cannot bind, so this stays out of saved attempts.
+                result[key]["playedOpen"] = True
         return result
     except (json.JSONDecodeError, UnicodeError, RecursionError):
         return None
@@ -171,6 +177,8 @@ def read_view(module, root=".", *, display=None):
 
 
 def _opened(pair, rows):
+    if pair.get("playedOpen"):
+        return True
     for row in rows.values():
         if not isinstance(row, dict) or row.get("pair") != pair or row.get("success") is not True:
             continue
@@ -233,7 +241,7 @@ def with_live_methods(messages):
 
 
 def roads(module, root="."):
-    """Directed edge -> passable. Undeclared edges have no entry."""
+    """Directed edge -> known open. A missing opening never rules out travel."""
     view = read_view(module, root)
     if not view:
         return {}
@@ -364,11 +372,6 @@ def settle(entry, answer, result):
 
 
 def passage_snapshot(module, snapshot, root="."):
-    """A local view only. Do not change the topology, walked history or cached atlas."""
-    crossings = roads(module, root)
-    if not crossings:
-        return snapshot
-    edges = {a: [b for b in ends if crossings.get((a, b), True)]
-             for a, ends in snapshot["edges"].items()}
-    return dict(snapshot, edges=edges,
-                openDoorEdges=[[a, b] for (a, b), opened in crossings.items() if opened])
+    """Give leads positive evidence only. Leave every travel edge as authored."""
+    opened = [[a, b] for (a, b), known in roads(module, root).items() if known]
+    return dict(snapshot, openDoorEdges=opened) if opened else snapshot
