@@ -1520,15 +1520,55 @@ def puzzle_losses(folder, location_declarations, normalization):
                 yield dict(code="lostPuzzleItem", puzzleId=key, locationId=place)
 
 
-def item_discovery(folder):
-    """Flag stock with a use but no local pickup, feature or puzzle link.
+def _declared_search_stock(adv, catalog, units):
+    """Only credit a complete, unambiguous list of ordinary single finds."""
+    rows = adv.declaration.get("searchFinds")
+    if (not isinstance(rows, list) or not rows or adv.declaration.get("format") != "neq-module-declaration"
+            or type(adv.declaration.get("version")) is not int or adv.declaration["version"] != 1):
+        return set()
+    # The search reader rejects the whole list if a row is invalid.
+    # Validate against its schema when installed alongside this detector.
+    from core.validation.module_hazards import _validators
 
-    A lock names a possible key, not a required solution. Only compare
-    whole, unique catalog labels. Never interpret a key hint, search text
-    or recipe, or infer a need from a readable alone.
+    try:
+        validator, _ = _validators("searchFinds")
+    except KeyError:
+        # Earlier releases have no search extension. Recognize only the
+        # minimal preview form, never infer access from checked rows.
+        if any(not isinstance(row, dict)
+               or set(row) - {"locationId", "catalogId", "taken", "concealment"}
+               or row.get("concealment") != {} for row in rows):
+            return set()
+    else:
+        if not validator.is_valid(dict(format=adv.declaration.get("format"),
+                                       version=adv.declaration.get("version"), searchFinds=rows)):
+            return set()
+    local, places, keys = set(), set(), set()
+    for row in rows:
+        if (not isinstance(row.get("locationId"), str) or not isinstance(row.get("catalogId"), str)
+                or type(row.get("taken", False)) is not bool):
+            return set()
+        if row["concealment"]:
+            continue
+        place = row.get("locationId")
+        key = catalog.get(row.get("catalogId"))
+        if not key or place in places or key in keys or (place, key) not in units:
+            return set()
+        local.add((place, key))
+        places.add(place)
+        keys.add(key)
+    return local
+
+
+def item_discovery(folder):
+    """Report use without typed local discovery evidence. Not proof of a dead end.
+
+    A lock can have other solutions. No access conditions are inferred from
+    prose. A handover is an outgoing item, not a gift to the party.
     """
     from collections import defaultdict
     from core.generators.quest_writer import Adventure
+    from core.nql import item_catalog
     from core.validation import module_items
     from core.validation.module_hazards import validate_entries
     from utils import quest_parts
@@ -1538,20 +1578,37 @@ def item_discovery(folder):
         return
     adv = Adventure(folder)
     valid, _ = module_items.accepted_items(adv.pack, path)
+    if not valid:
+        return
     counts = Counter(adv.items.values())
     labels = {name: key for key, name in adv.items.items() if key in valid and counts[name] == 1}
-    uses, stock, local = defaultdict(set), set(), set()
+    # Story-first serializes a key as a tagged literal. Compare the complete
+    # field in either writer's format, excluding collisions between formats.
+    lock_names = defaultdict(set)
+    for key, name in adv.items.items():
+        lock_names[name].add(key)
+        lock_names["Key: " + name].add(key)
+    uses, stock, local, units = defaultdict(set), set(), set(), set()
+    entries = item_catalog._module_entries(adv.pack, str(path), None)[2]
+    catalog = {row["id"]: row["itemKey"] for row in entries if row["itemKey"] in valid}
+    for door in adv.declaration.get("doorPairs") or []:
+        for cid in door.get("keyCatalogIds") or []:
+            if cid in catalog:
+                uses[catalog[cid]].add("doorKey")
     for place, room in adv.rooms.items():
         rows = room.get("lootItems") or []
         keys = module_items.item_keys(rows)
         for row in rows:
             if not module_items.loot_row_issue(row, valid, keys):
                 stock.add((place, row["itemKey"]))
+                if row["quantity"] == 1:
+                    units.add((place, row["itemKey"]))
         locks = [door for door in room.get("doors") or [] if door.get("locked") is True]
         locks.extend((room.get("typedFacts") or {}).get("locks") or [])
         for lock in locks:
-            if lock.get("keyname") in labels:
-                uses[labels[lock["keyname"]]].add("lockName")
+            match = lock_names.get(lock.get("keyname"))
+            if match and len(match) == 1:
+                uses[next(iter(match))].add("lockName")
         # T134 writes a named feature where it puts a new thing.
         for feature in room.get("features") or []:
             if isinstance(feature, dict) and feature.get("name") in labels:
@@ -1565,9 +1622,15 @@ def item_discovery(folder):
                     uses[key].add("check")
             for gift in ways.get("handedOver", ()):
                 uses[gift["itemKey"]].add("handedOver")
-            # A pickup may share its part with a search in that room.
+            # The goal of obtaining a thing does not itself place it in view.
+            # Preserve a co-located check as a possible alternative.
             for key in ways.get("found", ()):
-                local.update((place, key) for place in quest_parts.rooms(part))
+                uses[key].add("found")
+                local.update((check["locationId"], key) for check in ways.get("checks", ())
+                             if key not in quest_parts.things(check))
+
+    if adv.declaration.get("module", folder.name) == folder.name:
+        local.update(_declared_search_stock(adv, catalog, units))
 
     rewards = adv.declaration.get("puzzleRewardItems") or {}
     if rewards:
@@ -1577,7 +1640,8 @@ def item_discovery(folder):
                 local.add((row["locationId"], rewards.get(row["id"])))
     for place, key in sorted(stock - local):
         if uses.get(key):
-            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key, uses=sorted(uses[key]))
+            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
+                       uses=sorted(uses[key]), access="unverified")
 
 
 def trap_hazards(folder, areas):

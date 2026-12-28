@@ -9954,6 +9954,8 @@ def test_the_maker_reports_only_observed_puzzle_losses(tmp_path, monkeypatch, ca
 @pytest.mark.parametrize("case", [
     "lock", "check", "gift", "both", "elsewhere", "pickup", "search", "feature", "reward",
     "other reward", "namesakes", "unlocked", "readable", "prose", "no stock", "failure",
+    "declared", "wrong place", "duplicate", "checked", "wrong key", "auto", "two units", "catalog",
+    "pickup only", "check needs pickup", "literal", "formula", "clash", "other module", "malformed",
 ])
 def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, monkeypatch, case):
     import json
@@ -9968,12 +9970,17 @@ def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, 
                 kind="miscellaneous", magical=False, consumable=False, equipment=None)
     pack["items"] = [ring, dict(ring, itemKey="other_ring", name="Iron ring" if case == "namesakes" else "Other ring")]
     (folder / "module_items.json").write_text(json.dumps(pack))
+    if case == "clash":
+        pack["items"][1]["name"] = "Key: Iron ring"
+        (folder / "module_items.json").write_text(json.dumps(pack))
     for path in (folder / "areas").glob("R001*.json"):
         area = json.loads(path.read_bytes())
         start, stock = area["locations"][:2]
-        stock["lootItems"] = [dict(itemKey="iron_ring", quantity=0 if case == "no stock" else 1)]
-        if case not in ("check", "gift", "readable"):
+        stock["lootItems"] = [dict(itemKey="iron_ring", quantity=0 if case == "no stock" else 2 if case == "two units" else 1)]
+        if case not in ("check", "gift", "readable", "catalog", "pickup only", "check needs pickup"):
             key = "Iron ring or the latch" if case == "prose" else "Iron ring"
+            if case in ("literal", "formula", "clash"):
+                key = "Key: Iron ring" if case != "formula" else "Passphrase: Iron ring"
             start["doors"] = [dict(locked=case != "unlocked", keyname=key)] * 2
         if case == "feature":
             stock["features"] = [dict(name="Iron ring", description="On the anvil.")]
@@ -9990,8 +9997,10 @@ def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, 
     else:
         done = dict(checks=[check])
     part = dict(id="ring", label="Examine the forge", done=done)
-    if case in ("pickup", "elsewhere"):
-        part.update(locationId="A02" if case == "pickup" else "A03", done=dict(found=["iron_ring"]))
+    if case in ("pickup", "elsewhere", "pickup only"):
+        part.update(locationId="A02" if case != "elsewhere" else "A03", done=dict(found=["iron_ring"]))
+    if case == "check needs pickup":
+        done.update(found=["iron_ring"], checks=[dict(check, needs=["iron_ring"])])
     if case == "search":
         done.update(found=["iron_ring"])
     plot["plotPoints"][0]["parts"] = [part]
@@ -10000,6 +10009,24 @@ def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, 
         path = folder / "module_declaration.json"
         decl = json.loads(path.read_bytes())
         decl["puzzleRewardItems"] = {"PZ0": "iron_ring" if case == "reward" else "other_ring"}
+        path.write_text(json.dumps(decl))
+    if case in ("declared", "wrong place", "duplicate", "checked", "wrong key", "auto", "two units", "catalog",
+                "other module", "malformed"):
+        path = folder / "module_declaration.json"
+        decl = json.loads(path.read_bytes())
+        cid = "itemdef:module/" + pack["namespace"] + "/iron_ring"
+        if case == "catalog":
+            decl["doorPairs"] = [dict(keyCatalogIds=[cid])]
+        else:
+            row = dict(locationId="A01" if case == "wrong place" else "A02",
+                       catalogId=cid + ("x" if case == "wrong key" else ""),
+                       concealment={"stat": "skill:perception", "dc": 14} if case == "checked" else {},
+                       taken=case == "auto")
+            decl["searchFinds"] = [row] * (2 if case == "duplicate" else 1)
+            if case == "other module":
+                decl["module"] = "Other"
+            if case == "malformed":
+                decl["searchFinds"].append(dict(row, catalogId=[], locationId="A01"))
         path.write_text(json.dumps(decl))
     if case == "failure":
         def fail(*args):
@@ -10015,10 +10042,14 @@ def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, 
     expected = dict(issues=[])
     if case == "failure":
         expected["itemDiscoveryAdvisories"] = [dict(code="detectorFailed", detector="item_discovery")]
-    elif case in ("lock", "elsewhere", "other reward", "check", "gift", "both"):
-        uses = {"check": ["check"], "gift": ["handedOver"], "both": ["check", "lockName"]}
+    elif case in ("lock", "elsewhere", "other reward", "check", "gift", "both", "pickup", "pickup only",
+                  "wrong place", "duplicate", "checked", "wrong key", "two units", "catalog", "check needs pickup", "literal",
+                  "other module", "malformed"):
+        uses = {"check": ["check"], "gift": ["handedOver"], "both": ["check", "lockName"],
+                "pickup": ["found", "lockName"], "elsewhere": ["found", "lockName"],
+                "pickup only": ["found"], "catalog": ["doorKey"], "check needs pickup": ["check", "found"]}
         expected["itemDiscoveryAdvisories"] = [dict(code="missingItemDiscovery", locationId="A02",
-                                                    itemKey="iron_ring", uses=uses.get(case, ["lockName"]))]
+                                                    itemKey="iron_ring", uses=uses.get(case, ["lockName"]), access="unverified")]
     assert json.loads(report.read_bytes()) == expected
 
 
