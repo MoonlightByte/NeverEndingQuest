@@ -20,7 +20,7 @@ from core.ai import history_markers as hm
 HISTORY_PATH = Path("modules/conversation_history/conversation_history.json")
 SIDECAR_PATH = HISTORY_PATH.with_name(".rolling_turn_ids.json")
 _VERSION = 2
-_HEADER_BYTES = 192
+_HEADER_BYTES = 304  # Space for the saved turn and the one operation reviewing it.
 _TURN_BYTES = 39  # A canonical UUID, two quotes and one separator.
 _TURNS_PREFIX = b'"turns":'
 SAVE_BINDING_KEY = "rolling_turn_identity"
@@ -236,6 +236,15 @@ def stage_history_snapshot(history, normalized):
         header = {"version": _VERSION, "campaign": campaign, "epoch": epoch,
                   "history": _digest(normalized)}
         turns = checkpoint_turn_ids(history)
+        # Bind once, at the first durable input after a save. Rewinding
+        # history on handback must not make the receipt available again.
+        saved = live.get("savedTurn") if live and campaign == live["campaign"] else None
+        if _uuid_version(saved) == 4 and turns:
+            if turns[-1] == saved and "reviewTurn" not in live:
+                header["savedTurn"] = saved  # welcome, before any new input
+            elif (turns[-2:-1] == [saved] and _uuid_version(turns[-1]) == 4
+                  and live.get("reviewTurn", turns[-1]) == turns[-1]):
+                header.update(savedTurn=saved, reviewTurn=turns[-1])
         return _stage(SIDECAR_PATH, header, turns)
     except (OSError, ValueError, TypeError, RecursionError):
         return None
@@ -259,7 +268,60 @@ def discard(path):
             pass
 
 
-def copy_for_save(save_root, save_id, metadata):
+def player_turn_id():
+    from utils.capture.live_provider_call import get_live_turn_scope
+
+    turn = getattr(get_live_turn_scope(), "operation_id", None)
+    return turn if _uuid_version(turn) == 4 else None
+
+
+def previous_turn_saved(history):
+    """Only the immediate predecessor of this actual input can supply the receipt."""
+    current = player_turn_id()
+    if not current or not isinstance(history, list):
+        return False
+    try:
+        header = _read_header(SIDECAR_PATH)
+        saved = header.get("savedTurn") if header else None
+        if (_uuid_version(saved) != 4 or header.get("reviewTurn") != current
+                or "epoch" not in header or header["epoch"] != _epoch()):
+            return False
+        pair = [saved, current]
+        # Require two real, typed inputs. Never infer either from old text
+        # envelopes or skip an intervening combat turn or dice answer.
+        inputs = [
+            _identity(m) if isinstance(m.get(hm.PLAYER_INPUT_FIELD), str) else None
+            for m in history if isinstance(m, dict) and m.get("role") == "user" and (
+                hm.PLAYER_INPUT_FIELD in m or hm.ROUND_FIELD in m or m.get(hm.MARKER_FIELD) == hm.CHECK_CONTINUATION)
+        ]
+        if inputs[-2:] != pair:
+            return False
+        # A torn or stale sidecar is not evidence, even on a review retry.
+        rows = _read_turns(SIDECAR_PATH, header, json.loads(HISTORY_PATH.read_bytes()))
+        return bool(rows and list(rows.values())[-2:] == pair)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+
+
+def publish_player_save(metadata):
+    """Called under the snapshot lock only after the final metadata write."""
+    binding = metadata.get(SAVE_BINDING_KEY, {})
+    saved = binding.get("savedTurn")
+    if saved is None:
+        return
+    try:
+        header = _read_header(SIDECAR_PATH)
+        if (header and header["campaign"] == binding["campaign"] and header.get("epoch") == _epoch()
+                and header.get("savedTurn") != saved):
+            rows = _read_turns(SIDECAR_PATH, header, json.loads(HISTORY_PATH.read_bytes()))
+            if rows and next(reversed(rows.values())) == saved:
+                header.pop("reviewTurn", None)  # a fresh save on the next input
+                publish(_stage(SIDECAR_PATH, dict(header, savedTurn=saved), list(rows.values())))
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+
+
+def copy_for_save(save_root, save_id, metadata, player_turn=None):
     """Bind the optional IDs to the final metadata of this exact Save."""
     from utils.encoding_utils import safe_json_load
 
@@ -275,7 +337,13 @@ def copy_for_save(save_root, save_id, metadata):
                 header = {"version": _VERSION, "campaign": campaign, "save": save_id,
                           "history": live["history"]}
                 if publish(_stage(dest, header, list(rows.values())), dest):
-                    metadata[SAVE_BINDING_KEY] = {"campaign": campaign, "save": save_id}
+                    binding = metadata[SAVE_BINDING_KEY] = {"campaign": campaign, "save": save_id}
+                    # A toolbar or menu snapshot must not inherit a chat
+                    # receipt, even when it includes precisely the same turns.
+                    if rows and _uuid_version(player_turn) == 4:
+                        last = next(reversed(rows))
+                        if rows[last] == player_turn and isinstance(history[last].get(hm.PLAYER_INPUT_FIELD), str):
+                            binding["savedTurn"] = player_turn
                 return frozenset(rows.values())
     except (OSError, ValueError, TypeError, RecursionError):
         pass
@@ -301,6 +369,9 @@ def restore_for_load(save_root):
                     if rows is not None:
                         live = {"version": _VERSION, "campaign": binding["campaign"],
                                 "epoch": _epoch(), "history": header["history"]}
+                        saved = binding.get("savedTurn")
+                        if rows and _uuid_version(saved) == 4 and next(reversed(rows.values())) == saved:
+                            live["savedTurn"] = saved
                         if publish(_stage(SIDECAR_PATH, live, list(rows.values()))):
                             return
             except (OSError, ValueError, TypeError, RecursionError):

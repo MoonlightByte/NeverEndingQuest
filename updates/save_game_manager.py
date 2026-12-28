@@ -249,7 +249,8 @@ def _hero_control_path(relative):
 class SaveGameManager:
     """Manages save and restore operations for the Dungeon Master system"""
     
-    def __init__(self):
+    def __init__(self, *, player_save_turn=None):
+        self.player_save_turn = player_save_turn
         self.current_module = None
         self.path_manager = None
         self._initialize_module_context()
@@ -1386,7 +1387,7 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to write save metadata"
             
-            from core.ai.rolling_turn_ids import SIDECAR_PATH, copy_for_save
+            from core.ai.rolling_turn_ids import SIDECAR_PATH, copy_for_save, publish_player_save
             from core.npc.episode_capture import record_rolling_save_gaps, rolling_save_candidates
 
             capture_candidates = rolling_save_candidates()
@@ -1497,7 +1498,7 @@ class SaveGameManager:
                         skipped_files.append(file_path)
             
             save_id = str(uuid4())
-            raw_turns = copy_for_save(save_path, save_id, metadata)
+            raw_turns = copy_for_save(save_path, save_id, metadata, self.player_save_turn)
             if (Path(save_path) / SIDECAR_PATH).is_file():
                 copied_files.append(SIDECAR_PATH.as_posix())
 
@@ -1520,6 +1521,7 @@ class SaveGameManager:
                 self._discard_unfinished_save(save_path)
                 return False, "Failed to finalize save metadata"
             unfinished = None
+            publish_player_save(metadata)
             try:
                 record_rolling_save_gaps(save_path, save_id, raw_turns, capture_candidates)
             except Exception:
