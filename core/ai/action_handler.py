@@ -228,6 +228,8 @@ class ApprovedTransitionPlan:
     # place where the way there leads first. The player may have asked for this stop, or the
     # storyteller guessed at the way: the reviewer is told, and judges it.
     leads_first: str = ""
+    # Engine trips omit the snapshot path. Keep the engine's own one-leg verdict.
+    engine_direct: bool = False
 
 
 @dataclass(frozen=True)
@@ -316,6 +318,7 @@ def _approved_transition_plan(
     topology_identity=None,
     authority="snapshot",
     travel_minutes=None,
+    engine_stops=None,
 ):
     return ApprovedTransitionPlan(
         origin_location_id=str(origin_location_id),
@@ -334,6 +337,7 @@ def _approved_transition_plan(
         ),
         authority=str(authority),
         travel_minutes=travel_minutes if type(travel_minutes) is int else None,
+        engine_direct=type(engine_stops) is int and engine_stops == 1,
     )
 
 
@@ -2649,6 +2653,15 @@ def commit_current_transition_arrival(operation_id):
         checkpoint = load_current_transition_checkpoint(operation_id)
         if checkpoint is None:
             return None
+        # Only a committed single leg, never a proposed route or a module switch.
+        origin, end = checkpoint.get("origin_location_id"), checkpoint.get("destination_location_id")
+        direct = (checkpoint.get("direct_door_leg") is True if checkpoint.get("authority") == "engine"
+                  else checkpoint.get("path") == [origin, end])
+        if (direct and checkpoint.get("movement_kind") == "within_module" and checkpoint.get("module_handoff") is None
+                and checkpoint.get("phase") not in (None, "planned") and checkpoint.get("module_name")
+                and origin and end):
+            from core.managers import check_doors
+            check_doors.remember_openings(checkpoint.get("module_name"), crossing=(origin, end))
         deferred = checkpoint.get("deferred_actions")
         records = deferred.get("actions") if isinstance(deferred, dict) else None
         record = next(
@@ -3287,6 +3300,7 @@ def pre_validate_transition(
                 or snapshot.get("snapshot_hash"),
                 authority="engine",
                 travel_minutes=engine.get("minutes"),
+                engine_stops=engine.get("stops"),
             )
             travel_minutes = plan.travel_minutes
             return finish(
@@ -7767,6 +7781,10 @@ def process_action(
                 authority=approved_transition_plan.authority,
                 travel_minutes=getattr(approved_transition_plan, "travel_minutes", None),
             )
+            if getattr(approved_transition_plan, "engine_direct", False):
+                from core.managers import check_doors
+                if (current_location_id, new_location_name_or_id) in check_doors.roads(approved_transition_plan.module_name):
+                    transition_checkpoint["direct_door_leg"] = True
             if getattr(approved_transition_plan, "goal_location_id", ""):
                 # #1863 (D-1863-1): the onward goal, for the narration chain's
                 # closing; absent when the move has no goal.

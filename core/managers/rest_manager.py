@@ -34,6 +34,10 @@ from utils.encoding_utils import safe_json_load
 from utils.enhanced_logger import info
 
 
+# A committed rest ends a retry opportunity even if the date and every pool stay the same.
+REST_BOUNDARY = object()
+
+
 def _party_paths(party: Dict[str, Any]) -> List[str]:
     from core.managers.effects_runtime import _party_sheets
 
@@ -394,6 +398,9 @@ def execute_rest(rest_type: Any, party_tracker: Optional[Dict[str, Any]] = None,
     result = _run(paths, build, party)
     if not result.get("success"):
         return result
+    if offer is None:  # Spending a die from an earlier rest is not another rest.
+        global REST_BOUNDARY
+        REST_BOUNDARY = object()
     outcome = result["outcome"]
     after = {str(s.get("name")): s for s in outcome.sheets}
     short_rest = kind == "short" and offer is None

@@ -596,6 +596,9 @@ class LiveTurnScope:
     refused_moves: set = field(default_factory=set)
     # #2577: who comes along: each question of this turn, asked once (core/ai/who_comes_along.py).
     along_asked: dict = field(default_factory=dict)
+    # A correction can re-enter review after the first reviewer loop has returned.
+    door_turn: object = field(default=None, init=False, repr=False, compare=False)
+    door_opening: object = field(default=None, init=False, repr=False, compare=False)
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn

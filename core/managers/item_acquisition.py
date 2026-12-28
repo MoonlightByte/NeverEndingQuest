@@ -446,6 +446,9 @@ def execute_acquisition(character_name: str, item_name: str, quantity: Any, pric
                       kind, catalog_id, loot, remind_puzzle=remind_puzzle)
     if not result.get("success"):
         result.setdefault("listing", loot.get("listing") or [])
+    else:
+        from core.managers import check_doors
+        check_doors.remember_openings()
     return result
 
 

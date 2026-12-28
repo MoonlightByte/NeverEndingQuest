@@ -539,7 +539,7 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
             return result
         if "door" in entry:
             from core.managers import check_doors
-            outcome = check_doors.settle(entry, answer, result)
+            outcome = check_doors.settle(entry, answer, result, scope)
             if outcome is not None:
                 return outcome
             # Readable declaration without this pair: ordinary scoring below.
