@@ -9907,6 +9907,50 @@ def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkey
         assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
 
 
+@pytest.mark.parametrize("case", ["kept", "invalid", "wrong key", "no reward", "lost", "lost link", "failure"])
+def test_the_maker_reports_only_observed_puzzle_losses(tmp_path, monkeypatch, case):
+    import json
+
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    room = dict(_FORGE_ROOMS["R001"][1][1], locationId="X02")
+    puzzle = dict(id="PZ0", label="The flue", locationId="X02", xpTier="standard",
+                  rewardItemKey={"kept": "iron_pin", "invalid": "Bad-Key", "wrong key": "tin_pin"}.get(case))
+    if case == "lost link":
+        puzzle["rewardSlot"] = dict(kind="npc", index=0, resolution="standDown")
+    side = {"X001": maker.capture_location_declarations("X001", [room], dict(puzzles=[puzzle]))}
+    assert len(side["X001"]) == 1 and "Bad-Key" not in str(side)
+    path = folder / "module_declaration.json"
+    final = json.loads(path.read_bytes())
+    if case == "lost":
+        final["puzzles"] = []
+    if case in ("kept", "wrong key"):
+        final["puzzleRewardItems"] = {"PZ0": "iron_pin"}
+    path.write_text(json.dumps(final))
+    report = folder / "validation_report.json"
+    report.write_text('{"issues":[]}')
+    if case == "failure":
+        def fail(*args):
+            yield dict(code="partial")
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(maker, "puzzle_losses", fail)
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report}
+    assert write_area_levels(folder, name, normalization=[{"X02": "A02"}],
+                             location_declarations=side) == {}
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report} == before
+    expected = dict(issues=[])
+    if case == "failure":
+        expected["puzzleAdvisories"] = [dict(code="detectorFailed", detector="puzzle_losses")]
+    elif case not in ("kept", "no reward"):
+        code = {"lost": "lostPuzzle", "lost link": "lostPuzzleOccupant"}.get(case, "lostPuzzleItem")
+        expected["puzzleAdvisories"] = [dict(code=code, puzzleId="PZ0", locationId="A02")]
+    assert json.loads(report.read_bytes()) == expected
+
+
 @pytest.mark.parametrize("case", ["unlinked", "linked", "different", "missing", "partial", "failed"])
 def test_the_maker_reports_unjoined_names_without_deciding_identity(tmp_path, monkeypatch, case):
     import json

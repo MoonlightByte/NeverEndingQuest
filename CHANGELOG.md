@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The storyteller and reviewer now get a reminder when a check has already cost you health, reducing the risk of taking the same damage twice (#2577).
 - Quest directions now agree during reply review, and loading an earlier save clears later quest endings from the journal (#2577).
 - The adventure maker's location index keeps its roads, and the story-first maker no longer guesses where a quest giver stands from story text (#2577).
+### Changed
+- The adventure maker's build report now lists the quest faults it finds without changing the adventure (#2577).
 
 ## [1.2.66] - 2026-12-27
 
