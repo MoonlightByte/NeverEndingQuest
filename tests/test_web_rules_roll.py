@@ -10842,7 +10842,7 @@ def door_pair(gate):
     (folder / "areas").mkdir()
     master = folder / "areas/SM001_BU.json"
     declaration = folder / "module_declaration.json"
-    door = dict(type="heavy", locked=True, trapped=False, breakDC=12, lockDC=15)
+    door = dict(type="heavy", locked=True, trapped=False, breakDC=12, lockDC=15, keyname="")
     rooms = [
         dict(locationId="M01", connectivity=["M02"], doors=[
             dict(door, name="A"), dict(door, name="B", type="hidden", trapped=True)]),
@@ -11443,6 +11443,53 @@ def test_door_methods_no_offer_keeps_both_requests(door_pair, monkeypatch, state
     assert len(messages) == 2
 
 
+@pytest.mark.parametrize("source", ["master_key", "played_key", "missing", "invalid", "open"])
+def test_door_methods_uncertain_face_withholds_both_sides(door_pair, source):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors
+
+    g = door_pair
+    played = g.master.with_name("SM001.json")
+    played.write_bytes(g.master.read_bytes())
+    far = g.rooms[1]["doors"][0]
+    if source == "open":
+        far["locked"] = False
+    elif source == "missing":
+        del far["keyname"]
+    else:
+        far["keyname"] = None if source == "invalid" else "Small key"
+    path = g.master if source == "master_key" else played
+    path.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    for here in ("M01", "M02"):
+        g.tracker(currentLocationId=here)
+        messages = [dict(role="user", content="Look.")]
+        party = json.loads(Path("party_tracker.json").read_bytes())
+        assert check_doors.with_live_methods(messages) is messages
+        assert check_doors.with_methods(messages, party) is messages
+
+
+def test_door_methods_far_side_success_survives_load(door_pair):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors
+    from updates.save_game_manager import SaveGameManager
+
+    g, saves = door_pair, SaveGameManager()
+    g.tracker(currentLocationId="M02")
+    assert len(check_doors.with_live_methods([])) == 1
+    assert g.asks(**g.pick)["pending"]
+    g.answers("20")
+    assert g.view() == [False, True, False]
+    assert saves.create_save_game("From the far side")[0]
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert g.cross() == {("M01", "M02"): True, ("M02", "M01"): True}
+    for here in ("M01", "M02"):
+        g.tracker(currentLocationId=here)
+        assert check_doors.with_live_methods([]) == []
+        assert check_doors.with_methods([], json.loads(Path("party_tracker.json").read_bytes())) == []
+
+
 def test_door_methods_old_save_without_pairs(door_pair):
     import json
     from pathlib import Path
@@ -11524,6 +11571,11 @@ def test_door_methods_two_locks_and_return(door_pair):
 
     first, west = offers()
     assert first["name"] == "A" and west["name"] == "West"
+    gate["keyname"] = "Small key"
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    assert offers() == [first]
+    gate["keyname"] = ""
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
     assert west["methods"][1] == dict(methodId="pick", stat="skill:investigation", dc=17)
     assert g.asks(**g.force)["pending"]
     g.answers("1")

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The storyteller and reply reviewer now see how a locked door can be opened when the adventure declares a check for it.
+- The storyteller and reply reviewer now see the checks an adventure declares for a locked door that has no key.
 
 ## [1.2.70] - 2026-12-28
 

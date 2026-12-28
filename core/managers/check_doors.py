@@ -134,8 +134,12 @@ def pairs(module, root=".", *, display=None):
                     if not _same_slot(faces[start], slot):
                         return {}
                 if display is not None:
-                    # Display names must never enter the saved identity of a check.
-                    display[key, start] = room["doors"][face["doorIndex"]]
+                    # A check receipt cannot rule out an opening by key. Require
+                    # explicit keyless data, without changing saved identities.
+                    original = rooms[start][1]["doors"][face["doorIndex"]]
+                    current = room["doors"][face["doorIndex"]]
+                    if current["locked"] and original.get("keyname") == current.get("keyname") == "":
+                        display[key, start] = current.get("name")
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
         return result
@@ -208,9 +212,10 @@ def with_methods(messages, party):
         face = pair["faces"].get(here)
         if not face or not face["methods"] or _opened(pair, rows):
             continue
-        slot = display[key, here]
-        name = slot.get("name")
-        if not slot["locked"] or not isinstance(name, str) or not name.strip():
+        if any((key, side) not in display for side in pair["faces"]):
+            continue
+        name = display[key, here]
+        if not isinstance(name, str) or not name.strip():
             continue
         methods = [dict(methodId=method, stat=data["stat"], dc=data["dc"])
                    for method, data in face["methods"].items()]
