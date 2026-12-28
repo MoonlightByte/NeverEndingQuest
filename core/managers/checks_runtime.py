@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from core.managers import checks_state, roll_prompt
 from core.managers.effects_runtime import _resolve_character
@@ -135,6 +136,11 @@ def stat_block_here(name: Any, party: Any) -> Optional[Dict[str, Any]]:
     return block
 
 
+# A fallback to ordinary scoring leaves no durable door receipt. Remember
+# dispatches only while the invocation lives, under the campaign fence.
+_dispatched_checks = WeakKeyDictionary()
+
+
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
     from core.managers import check_damage, check_doors
@@ -145,33 +151,37 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if "doorId" not in parameters and "methodId" not in parameters:
         return _stage(parameters, check_id, claim, expected_place, None)
 
-    # Reuse the ordinary check's tracker read. A separate, fallible place
-    # probe could turn a bound attempt into an unrelated quest check.
     with check_damage.boundary(claim):
         try:
-            party = safe_json_load("party_tracker.json")
-            place = place_of(party)
-            declared = check_doors.pairs(place[0]) if place else None
-            # Every booking needs this ledger, even an ordinary one. A failed
-            # read here must not get a second try as an unrelated check.
-            if declared:
-                state = checks_state.load_checks_state()
-        except ReadOnlySaveStop:
-            raise
-        except (OSError, ValueError):
-            return {"error": "The check could not be staged safely."}
-        if declared:
+            # A replay is decided by the accepted action alone. Do not
+            # reinterpret it against a different or unreadable declaration.
+            if claim and check_id in _dispatched_checks.get(claim, ()):
+                return {}
+            state = checks_state.load_checks_state()
             rows = state.get("doorChecks", {})
             if not isinstance(rows, dict):
                 return {"error": "The check could not be staged safely."}
             if check_id and (check_id in rows or any(
                     e.get("doorCheckId") == check_id for e in state["pending"])):
                 return {}
+            party = safe_json_load("party_tracker.json")
+            place = place_of(party)
+            declared = check_doors.pairs(place[0]) if place else None
+        except ReadOnlySaveStop:
+            raise
+        except (OSError, ValueError):
+            return {"error": "The check could not be staged safely."}
+        key = parameters.get("doorId")
+        if declared and (not isinstance(key, str) or not key or key in declared):
             door = check_doors.bind(parameters, place, party, (declared, rows))
             if not door or "hazardId" in parameters or (expected_place and expected_place != place):
                 return {"error": "The check could not be staged safely."}
-            return _stage(parameters, check_id or uuid4().hex, claim, expected_place, door)
-    return _stage(parameters, check_id, claim, expected_place, None, party)
+            outcome = _stage(parameters, check_id or uuid4().hex, claim, expected_place, door)
+        else:
+            outcome = _stage(parameters, check_id, claim, expected_place, None, party)
+        if claim and check_id and not outcome.get("error"):
+            _dispatched_checks.setdefault(claim, set()).add(check_id)
+        return outcome
 
 
 def _stage(parameters, check_id, claim, expected_place, door, party=...):
@@ -530,7 +540,11 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
             return result
         if "door" in entry:
             from core.managers import check_doors
-            return check_doors.settle(entry, answer, result)
+            outcome = check_doors.settle(entry, answer, result)
+            if outcome is not None:
+                return outcome
+            # Readable declaration without this pair: ordinary scoring below.
+            # Keep the exact queued entry for the atomic head comparison.
         try:
             _resolved, _role, _path, sheet = _resolve_character(name)
             scored = checks.resolve(sheet, entry["stat"], dc=entry.get("dc"), mode=entry.get("mode"),

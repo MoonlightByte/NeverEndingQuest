@@ -134,7 +134,9 @@ def pairs(module, root="."):
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
         return result
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        return None
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
         return {}
     except Exception:  # Optional declaration, schema and area reads only.
         return None
@@ -144,8 +146,10 @@ def read_view(module, root="."):
     """One optional read for one decision. No usable view means no overlay."""
     try:
         declared = pairs(module, root)
-        if not declared:
+        if declared is None:
             return None
+        if not declared:
+            return {}, {}
         path = Path(root) / checks_state.CHECKS_STATE_PATH
         state = _read(path) if _present(path) else {}
         rows = state.get("doorChecks", {})
@@ -240,7 +244,7 @@ def receipt(entry, scored):
 
 
 def settle(entry, answer, result):
-    """Only after the answer reader returns, under the same fence as the instant roll."""
+    """Return None only when a readable declaration no longer has this pair."""
     from core.managers import check_damage, checks_runtime
 
     with check_damage.boundary():
@@ -257,11 +261,14 @@ def settle(entry, answer, result):
         if not place or not view:
             result["readerUnavailable"] = True
             return result
+        if params["doorId"] not in view[0]:
+            return None
         # A confirmed move or relock retires this attempt. A missing actor
         # snapshot cannot establish that the queued roll is obsolete.
+        unresolved = f"{entry['characterName']} {checks.label(entry['stat'])}: not resolved"
         if (place[0].replace(" ", "_") != bound["pair"]["module"] or place[1] != bound["from"]
                 or match(params, place, view) != bound["pair"]):
-            result["settled"] = checks_state.complete_pending(entry, None)
+            result["settled"] = checks_state.complete_pending(entry, unresolved)
             return result
         actor = bind(params, place, party, view)
         if not actor:
@@ -269,7 +276,7 @@ def settle(entry, answer, result):
             return result
         if (actor[0] != bound or actor[1] != "player"
                 or not isinstance(entry.get("doorCheckId"), str)):
-            result["settled"] = checks_state.complete_pending(entry, None)
+            result["settled"] = checks_state.complete_pending(entry, unresolved)
             return result
         scored = checks.resolve(actor[2], entry["stat"], dc=entry["dc"], mode=entry.get("mode"),
                                 faces=answer or None)

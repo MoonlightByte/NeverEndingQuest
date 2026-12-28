@@ -10930,7 +10930,7 @@ def test_door_pair_save_and_load_before_and_after(door_pair):
     assert len(checks_state.load_checks_state()["doorChecks"]) == 1
 
 
-@pytest.mark.parametrize("wrong", [dict(dc=11), dict(stat="skill:athletics"), dict(doorId="another"),
+@pytest.mark.parametrize("wrong", [dict(dc=11), dict(stat="skill:athletics"),
                                    dict(methodId="pick"), dict(hazardId="other"), dict(characterName="Nobody")])
 def test_door_pair_must_match_the_local_method(door_pair, wrong):
     g = door_pair
@@ -10954,11 +10954,10 @@ def test_door_pair_rechecks_the_attempt(door_pair, stale):
         g.master.write_text(json.dumps(dict(locations=g.rooms)))
     from core.managers import checks_runtime, checks_state
     outcome = checks_runtime.settle_pending_rolls("20", [])
-    if stale == "old":
-        assert not outcome["settled"] and g.waiting()
-    else:
-        assert outcome["settled"] and not g.waiting()
-    assert not checks_state.load_checks_state()["results"]
+    assert outcome["settled"] and not g.waiting()
+    state = checks_state.load_checks_state()
+    assert len(state["results"]) == 1 and not state.get("doorChecks")
+    assert bool(state.get("placeWon")) == (stale == "old")
     assert not any(g.cross().values())
     assert g.view() == [True, True, True]
 
@@ -11104,7 +11103,7 @@ def test_door_pair_missing_invalid_and_unavailable_are_distinct(door_pair, monke
     g.answers("20")
     assert all(g.cross().values()) and not checks_state.load_checks_state().get("placeWon")
     declaration.write_text("{")
-    assert check_doors.pairs(g.module) == {}
+    assert check_doors.pairs(g.module) is None
     declaration.unlink()
     assert "pending" in g.asks(**g.pick) and "door" not in g.waiting()[0]
     g.answers("20")
@@ -11233,3 +11232,111 @@ def test_door_pair_dispatch_read_failure(door_pair, monkeypatch, source, declare
     else:
         assert status == "error" and not g.waiting()
         assert not checks_state.load_checks_state()["results"]
+
+
+@pytest.mark.parametrize("state", ["valid", "missing", "unreadable"])
+def test_door_pair_replay_save_load_and_settlement(door_pair, monkeypatch, state):
+    from core.managers import check_doors, checks_runtime, checks_state
+    from updates.save_game_manager import SaveGameManager
+    from utils import quest_parts
+
+    g, saves = door_pair, SaveGameManager()
+    params = dict(HARD_PULL, **g.pick)
+    ask = lambda: checks_runtime.stage_roll_check(params, check_id="one")
+    assert ask()["pending"]
+    initial = checks_state.load_checks_state()
+    reads = []
+    read = check_doors._read
+
+    def observe(path):
+        if path.name == "module_declaration.json":
+            reads.append(path)
+            if state == "unreadable":
+                raise PermissionError
+        return read(path)
+
+    if state == "missing":
+        g.install()
+    monkeypatch.setattr(check_doors, "_read", observe)
+    assert ask() == {} and not reads
+    assert checks_state.load_checks_state() == initial
+    assert saves.create_save_game("Waiting", save_folder="save_20260601_133715")[0]
+    checks_state.pop_pending()
+    assert saves.restore_save_game("save_20260601_133715")[0]
+    assert checks_state.load_checks_state() == initial
+    assert bool(g.cross()) == (state == "valid")
+    outcome = checks_runtime.settle_pending_rolls("20", [])
+    if state == "unreadable":
+        assert outcome["readerUnavailable"] and not outcome["settled"]
+        assert checks_state.load_checks_state() == initial
+        monkeypatch.setattr(check_doors, "_read", read)
+        g.answers("20")
+    else:
+        assert outcome["settled"]
+    after = checks_state.load_checks_state()
+    assert not after["pending"] and len(after["results"]) == 1
+    row = dict(locationId="M01", stat=params["stat"], dc=params["dc"], missedToo=True)
+    assert len(quest_parts.Seen(g.module, ()).scored(row)) == int(state == "missing")
+    assert len(after.get("doorChecks", {})) == int(state != "missing")
+    assert g.view() == ([True, True, True] if state == "missing" else [False, True, False])
+
+
+@pytest.mark.parametrize("first", ["valid", "missing", "denied"])
+def test_door_pair_one_accepted_dispatch_across_changes(door_pair, monkeypatch, first):
+    import json
+    from pathlib import Path
+    from core.ai import action_handler
+    from core.combat.invocation import begin_invocation, complete_invocation
+    from core.managers import check_doors, checks_state
+
+    g = door_pair
+    tracker = json.loads(Path("party_tracker.json").read_text())
+    action = dict(action="rollCheck", parameters=dict(HARD_PULL, **g.pick))
+    reads = []
+
+    def deny(path):
+        reads.append(path)
+        raise PermissionError
+
+    def dispatch():
+        return action_handler.process_action(action, tracker, g.rooms[0], [], invocation_claim=claim,
+                                             action_context={"current_index": 0})["status"]
+
+    claim = begin_invocation("fixture")
+    try:
+        if first == "missing":
+            g.install(dict(g.pair, id="another"))
+        with monkeypatch.context() as patch:
+            if first == "denied":
+                patch.setattr(check_doors, "_read", deny)
+            assert dispatch() == "continue"
+        before = checks_state.load_checks_state()
+        assert len(before["pending"]) == 1
+        assert ("door" in before["pending"][0]) == (first == "valid")
+        g.install(g.pair)
+        reads.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(check_doors, "_read", deny)
+            assert dispatch() == "continue" and not reads
+        assert dispatch() == "continue" and checks_state.load_checks_state() == before
+    finally:
+        complete_invocation(claim)
+    g.answers("20")
+    assert not g.waiting()
+    assert bool(checks_state.load_checks_state().get("placeWon")) == (first != "valid")
+
+
+@pytest.mark.parametrize("remaining", ["another", "invalid"])
+def test_door_pair_missing_binding_is_the_ordinary_result(door_pair, remaining):
+    from core.managers import checks_state
+
+    g = door_pair
+    assert g.asks(**g.pick)["pending"]
+    g.install(dict(g.pair, id="another") if remaining == "another" else {})
+    g.answers("20")
+    actual = checks_state.load_checks_state()
+    checks_state.write_checks_state(checks_state._empty())
+    assert g.asks(stat=g.pick["stat"], dc=g.pick["dc"])["pending"]
+    g.answers("20")
+    assert actual == checks_state.load_checks_state()
+    assert actual["placeWon"] and len(actual["results"]) == 1

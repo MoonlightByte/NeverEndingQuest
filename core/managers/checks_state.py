@@ -299,7 +299,7 @@ def pop_pending() -> Dict[str, Any] | None:
 
 
 @_locked
-def complete_pending(entry: Dict[str, Any], line: str | None, stealth: Any = None, *, settlement=None,
+def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None,
                      failed: bool = False, won: Any = None, door=None) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
@@ -311,8 +311,6 @@ def complete_pending(entry: Dict[str, Any], line: str | None, stealth: Any = Non
     if not state['pending'] or state['pending'][0] != entry:
         return False
     state['pending'].pop(0)
-    if line is None:  # An obsolete door attempt, as for a hazard left behind.
-        return write_checks_state(state)
     state['results'].append(line)
     _add_stealth(state, stealth)
     _add_won(state, won)
