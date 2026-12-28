@@ -203,19 +203,29 @@ def project(module, location):
     return location
 
 
+def local_pair(params, place, declared):
+    """Only a method offered on this face identifies a door check."""
+    key, method = params.get("doorId"), params.get("methodId")
+    if not (place and declared and isinstance(key, str) and isinstance(method, str)):
+        return None
+    pair = declared.get(key)
+    face = pair and pair["faces"].get(place[1])
+    return pair if face and method in face["methods"] else None
+
+
 def match(params, place, view=None):
     """A check on a declared crossing is distinct from a search or a spent quest deed."""
-    if not place or not all(isinstance(params.get(key), str) for key in ("doorId", "methodId")):
+    if not place:
         return None
-    module, here = place
-    view = view or read_view(module)
+    view = view or read_view(place[0])
     if not view:
         return None
     declared, rows = view
-    pair = declared.get(params["doorId"])
-    face = pair and pair["faces"].get(here)
-    method = face and face["methods"].get(params["methodId"])
-    if (not method or method["stat"] != params.get("stat") or type(params.get("dc")) is not int
+    pair = local_pair(params, place, declared)
+    if not pair:
+        return None
+    method = pair["faces"][place[1]]["methods"][params["methodId"]]
+    if (method["stat"] != params.get("stat") or type(params.get("dc")) is not int
             or method["dc"] != params["dc"] or _opened(pair, rows)):
         return None
     return pair

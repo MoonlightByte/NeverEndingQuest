@@ -10938,6 +10938,48 @@ def test_door_pair_must_match_the_local_method(door_pair, wrong):
     assert not g.waiting() and not any(g.cross().values())
 
 
+@pytest.mark.parametrize("layout", ["local_and_remote", "remote_only", "none"])
+def test_door_pair_only_an_offered_local_method_binds(door_pair, layout):
+    import json
+    from itertools import product
+    from core.managers import checks_runtime, checks_state
+
+    g = door_pair
+    remote = dict(id="far", faces=[dict(face, locationId=start, to=end)
+                  for face, (start, end) in zip(g.pair["faces"], [("M03", "M04"), ("M04", "M03")])])
+    extra = [dict(locationId=start, connectivity=[end], doors=[g.rooms[0]["doors"][0]])
+             for start, end in [("M03", "M04"), ("M04", "M03")]]
+    g.master.write_text(json.dumps(dict(locations=g.rooms + extra)))
+    pairs = {"local_and_remote": [g.pair, remote], "remote_only": [remote], "none": []}[layout]
+    g.install(*pairs)
+    assert len(g.cross()) == len(pairs) * 2
+
+    def attempt(fields, bound):
+        checks_state.write_checks_state(checks_state._empty())
+        assert g.asks(**fields)["pending"]
+        entry, = g.waiting()
+        assert ("door" in entry) == bound
+        prompt = checks_runtime._roll_prompt_line(entry)
+        card = checks_runtime.public_check(entry)
+        result = g.answers("20")
+        state = checks_state.load_checks_state()
+        assert bool(state.get("doorChecks")) == bound
+        assert bool(state.get("placeWon")) != bound
+        return prompt, card, result, state
+
+    ordinary = attempt({}, False)
+    missing = object()
+    keys = [missing, None, [], "", "unknown", "far", "crossing"]
+    methods = [missing, None, {}, "", "unknown", "force"]
+    for key, method in product(keys, methods):
+        fields = {k: v for k, v in (("doorId", key), ("methodId", method)) if v is not missing}
+        bound = layout == "local_and_remote" and fields == g.force
+        actual = attempt(fields, bound)
+        assert actual[:3] == ordinary[:3], fields
+        if not bound:
+            assert actual == ordinary, fields
+
+
 @pytest.mark.parametrize("stale", ["moved", "relocked", "old", "other_dc"])
 def test_door_pair_rechecks_the_attempt(door_pair, stale):
     import json

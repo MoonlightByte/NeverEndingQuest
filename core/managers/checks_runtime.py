@@ -171,8 +171,7 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
             raise
         except (OSError, ValueError):
             return {"error": "The check could not be staged safely."}
-        key = parameters.get("doorId")
-        if declared and (not isinstance(key, str) or not key or key in declared):
+        if check_doors.local_pair(parameters, place, declared):
             door = check_doors.bind(parameters, place, party, (declared, rows))
             if not door or "hazardId" in parameters or (expected_place and expected_place != place):
                 return {"error": "The check could not be staged safely."}
