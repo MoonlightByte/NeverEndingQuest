@@ -1504,9 +1504,10 @@ def prepare_departure_summary(
         )
     preserve_author_location_fields(updated_location, location_before)
     # A summary cannot renumber a declared face or settle a lock.
-    if "doors" in location_before and any(leaving_location_id in pair["faces"]
-                                          for pair in check_doors.pairs(current_module).values()):
-        updated_location["doors"] = copy.deepcopy(location_before["doors"])
+    if "doors" in location_before:
+        declared = check_doors.pairs(current_module)
+        if declared is None or any(leaving_location_id in pair["faces"] for pair in declared.values()):
+            updated_location["doors"] = copy.deepcopy(location_before["doors"])
     area_after = copy.deepcopy(area_before)
     area_after["locations"][leaving_index] = updated_location
     journal_after = build_journal_update(

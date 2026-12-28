@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Adventures can link both sides of a door so a successful check opens that crossing from either side.
+- Added engine support for a check explicitly bound to a declared door and method. Success opens both sides. The game does not yet emit this binding.
 
 ## [1.2.68] - 2026-12-27
 

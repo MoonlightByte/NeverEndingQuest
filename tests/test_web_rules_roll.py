@@ -10884,11 +10884,17 @@ def test_door_pair_one_write_two_faces_no_unrelated_deed(door_pair, monkeypatch)
     assert "door" not in checks_runtime.public_check(g.waiting()[0])
     assert "pending" in g.asks(reason="lift a beam")
     assert len(g.waiting()) == 2
+    writes, save = [], checks_state.safe_write_json
+
+    def fail_once(path, state):
+        writes.append(next(iter(state["doorChecks"].values()))["total"])
+        return len(writes) > 1 and save(path, state)
+
     with monkeypatch.context() as patch:
-        patch.setattr(checks_state, "safe_write_json", lambda *a: False)
-        assert not checks_runtime.settle_pending_rolls("19", [])["settled"]
-        assert len(g.waiting()) == 2 and not any(g.cross().values())
-    g.answers("12")
+        patch.setattr(checks_state, "safe_write_json", fail_once)
+        assert checks_runtime.settle_pending_rolls("20", [])["settled"]
+    assert writes == [20, 20] and len(g.waiting()) == 1
+    assert len(checks_state.load_checks_state()["results"]) == 1
     assert g.view() == [False, True, False] and all(g.cross().values())
     assert ways() == {"M01": {"M02"}, "M02": {"M01"}}
     row = dict(locationId="M01", stat="check:strength", dc=12, missedToo=True)
@@ -11054,8 +11060,81 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
             plan, party_tracker_data=tracker, destination_location_id="M02", location_graph=None)[0]
 
     assert commit()
+    from core.managers import check_doors
+
+    def unreadable(path):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(check_doors, "_read", unreadable)
+        assert trip().reason_code == "travel_content_busy"
+        assert not commit()
+    assert commit()
     g.install(dict(g.pair, generation=2))
     assert not commit()
+
+
+def test_door_pair_missing_invalid_and_unavailable_are_distinct(door_pair, monkeypatch):
+    from core.managers import check_doors, checks_runtime, checks_state
+
+    g, read = door_pair, check_doors._read
+    declaration = g.master.parent.parent / "module_declaration.json"
+    failures = []
+
+    def intermittent(path):
+        if path.name == declaration.name and failures:
+            raise failures.pop()
+        return read(path)
+
+    monkeypatch.setattr(check_doors, "_read", intermittent)
+    failures.extend([PermissionError(), OSError()])
+    assert "error" in g.asks(**g.pick)
+    assert not g.waiting()
+    failures.append(PermissionError())
+    assert "pending" in g.asks(**g.pick)
+    pending = g.waiting()
+    assert pending[0]["door"]["methodId"] == "pick"
+    failures.append(OSError())
+    result = checks_runtime.settle_pending_rolls("20", [])
+    assert not result["settled"] and result["readerUnavailable"]
+    assert g.waiting() == pending and not checks_state.load_checks_state()["results"]
+    assert not any(g.cross().values())
+    g.answers("20")
+    assert all(g.cross().values()) and not checks_state.load_checks_state().get("placeWon")
+    declaration.write_text("{")
+    assert check_doors.pairs(g.module) == {}
+    declaration.unlink()
+    assert "pending" in g.asks(**g.pick) and "door" not in g.waiting()[0]
+    g.answers("20")
+    assert checks_state.load_checks_state()["placeWon"]
+
+
+@pytest.mark.parametrize("side,field", [(0, "lockDC"), (1, "breakDC")])
+def test_door_pair_swapped_heavy_slots_are_not_remapped(door_pair, side, field):
+    import copy
+    import json
+    from core.managers import check_doors
+    from utils.completed_scenes import project
+
+    g = door_pair
+    played = g.master.with_name("SM001.json")
+    rooms = copy.deepcopy(g.rooms)
+    slots = rooms[side]["doors"]
+    slots.append(dict(slots[0], **{field: 19}))
+    g.master.write_text(json.dumps(dict(locations=rooms)))
+    played.write_bytes(g.master.read_bytes())
+    assert "pending" in g.asks(**g.pick)
+    g.answers("20")
+    assert all(g.cross().values())
+    slots[0], slots[-1] = slots[-1], slots[0]
+    # Check both the supplied view and the live file. A mismatch invalidates both faces.
+    assert project(g.module, rooms[side]) == rooms[side]
+    played.write_text(json.dumps(dict(locations=rooms)))
+    assert check_doors.pairs(g.module) == {}
+    assert all(project(g.module, room) == room for room in rooms)
+    assert "pending" in g.asks(**g.pick) and "door" not in g.waiting()[0]
+    g.answers("20")
+    assert not g.cross() and all(d["locked"] for d in project(g.module, rooms[side])["doors"])
 
 
 def test_door_pair_same_stat_as_finished_deed_is_not_a_search(door_pair, monkeypatch):

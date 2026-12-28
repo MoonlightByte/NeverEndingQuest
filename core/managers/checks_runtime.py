@@ -141,7 +141,9 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         from core.managers import check_damage, check_doors
 
         place = current_place()
-        if place and check_doors.pairs(place[0]):
+        # An unavailable first read gets the same fenced recheck as a declared door.
+        # Only a known absence can turn this into an ordinary check.
+        if place and check_doors.pairs(place[0]) != {}:
             with check_damage.boundary(claim):
                 place = current_place()
                 if check_id:

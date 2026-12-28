@@ -254,6 +254,23 @@ def keep_told(quest: str, text: str, after: int) -> bool:
     return True
 
 
+def _write_result(state, door):
+    if not door:
+        return write_checks_state(state)
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    # Still inside the campaign fence and ledger lease. Retry the identical
+    # snapshot once, never the draw or the append, even if the replace landed.
+    key, receipt = door
+    state.setdefault("doorChecks", {})[key] = receipt
+    try:
+        return write_checks_state(state)
+    except ReadOnlySaveStop:
+        raise
+    except OSError:
+        return load_checks_state() == state or write_checks_state(state)
+
+
 @_locked
 def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None, door=None) -> None:
     """``failed``: the check behind this line was scored and missed its DC. One mark
@@ -262,12 +279,9 @@ def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any
     state["results"].append(line)
     _add_stealth(state, stealth)
     _add_won(state, won)
-    if door:
-        key, receipt = door
-        state.setdefault("doorChecks", {})[key] = receipt
     if failed:
         state["resultsFailed"] = True
-    write_checks_state(state)
+    _write_result(state, door)
 
 
 def pending_checks() -> List[Dict[str, Any]]:
@@ -302,12 +316,9 @@ def complete_pending(entry: Dict[str, Any], line: str | None, stealth: Any = Non
     state['results'].append(line)
     _add_stealth(state, stealth)
     _add_won(state, won)
-    if door:
-        key, receipt = door
-        state.setdefault("doorChecks", {})[key] = receipt
     if failed:
         state["resultsFailed"] = True  # as in add_result
-    write_checks_state(state)
+    _write_result(state, door)
     if settlement is not None:
         settlement.position = len(state["results"])
     return True

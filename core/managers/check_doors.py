@@ -15,12 +15,24 @@ def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _present(path):
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _rooms(folder):
     from utils.completed_scenes import _direct
 
     rooms = {}
     for parent in (folder, _direct(folder, "areas")):
-        for path in parent.glob("*_BU.json"):
+        if not _present(parent):
+            continue
+        for path in parent.iterdir():
+            if not path.name.endswith("_BU.json"):
+                continue
             if parent == folder and path.name.startswith(("module_", "map_", "party_")):
                 continue
             area = _read(_direct(parent, path.name))
@@ -30,6 +42,30 @@ def _rooms(folder):
                 key = room["locationId"]
                 rooms[key] = None if key in rooms else (path, room)
     return rooms
+
+
+def _played_rooms(folder, master):
+    """Follow the area reader's subdirectory, then legacy root preference."""
+    from utils.completed_scenes import _direct
+
+    name = master.name.removesuffix("_BU.json") + ".json"
+    for parent in (_direct(folder, "areas"), folder):
+        path = _direct(parent, name)
+        if _present(path):
+            rooms = _read(path)["locations"]
+            by_id = {room["locationId"]: room for room in rooms}
+            if len(by_id) != len(rooms):
+                raise ValueError
+            return by_id
+    return None
+
+
+def _same_slot(face, slot):
+    # The lock bit changes in play. Neither names nor descriptions identify a face.
+    return (isinstance(slot, dict) and slot.get("type") == face["kind"]
+            and slot.get("trapped") is False and type(slot.get("locked")) is bool
+            and all(type(slot.get(k)) is type(face[k]) and slot.get(k) == face[k]
+                    for k in ("lockDC", "breakDC")))
 
 
 def _face(face, room):
@@ -47,18 +83,21 @@ def _face(face, room):
                 or type(dc) is not int or dc < 1):
             raise ValueError
         methods[key] = {"stat": stat, "dc": dc}
-    return dict(face, methods=methods, kind=door["type"])
+    return dict(face, methods=methods, kind=door["type"], lockDC=door.get("lockDC"), breakDC=door.get("breakDC"))
 
 
 def pairs(module, root="."):
-    """Only an unambiguous installed declaration counts. A played summary is not a master."""
+    """None means unavailable. Only a known absence or invalid declaration gives {}."""
     from utils.completed_scenes import _direct, _folder
 
     if not isinstance(module, str) or not module:
         return {}
     try:
         folder = _folder(root, module.replace(" ", "_"))
-        doc = _read(_direct(folder, "module_declaration.json"))
+        declaration = _direct(folder, "module_declaration.json")
+        if not _present(declaration):
+            return {}
+        doc = _read(declaration)
         if not doc.get("doorPairs"):
             return {}
         from core.validation.module_hazards import _validators
@@ -68,7 +107,7 @@ def pairs(module, root="."):
             return {}
         rooms = _rooms(folder)
         hidden = {(way["from"], way["to"]) for way in doc.get("hiddenWays", [])}
-        seen, result = set(), {}
+        seen, result, played = set(), {}, {}
         for pair in doc["doorPairs"]:
             key = pair["id"]
             a, b = pair["faces"]
@@ -76,6 +115,9 @@ def pairs(module, root="."):
             if (x == y or a["to"] != y or b["to"] != x or key in result
                     or rooms[x][0] != rooms[y][0]):
                 return {}
+            master = rooms[x][0]
+            if master not in played:
+                played[master] = _played_rooms(folder, master)
             faces = {}
             for face in (a, b):
                 start = face["locationId"]
@@ -85,11 +127,17 @@ def pairs(module, root="."):
                     return {}
                 seen.update((slot, edge))
                 faces[start] = _face(face, rooms[start][1])
+                if played[master] is not None:
+                    slot = played[master][start]["doors"][face["doorIndex"]]
+                    if not _same_slot(faces[start], slot):
+                        return {}
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
         return result
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError):
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
         return {}
+    except (OSError, RuntimeError):
+        return None
 
 
 def _receipts(root):
@@ -117,7 +165,10 @@ def _opened(pair, rows):
 
 def roads(module, root="."):
     """Directed edge -> passable. Undeclared edges have no entry."""
-    declared = pairs(module, root)
+    return _crossings(pairs(module, root) or {}, root)
+
+
+def _crossings(declared, root):
     rows = _receipts(root) if declared else {}
     return {(start, face["to"]): _opened(pair, rows) for pair in declared.values()
             for start, face in pair["faces"].items()}
@@ -128,24 +179,26 @@ def project(module, location):
     doors = location.get("doors")
     if not isinstance(doors, list) or not doors:
         return location
-    for pair in pairs(module).values():
+    for pair in (pairs(module) or {}).values():
         face = pair["faces"].get(location["locationId"])
         if face and face["doorIndex"] < len(doors):
             index = face["doorIndex"]
             slot = doors[index]
-            if isinstance(slot, dict) and slot.get("type") == face["kind"] and slot.get("trapped") is False:
+            if _same_slot(face, slot):
                 doors = list(doors)
                 doors[index] = dict(doors[index], locked=not _opened(pair, _receipts(".")))
                 location = dict(location, doors=doors)
     return location
 
 
-def match(params, place):
+def match(params, place, declared=None):
     """A check on a declared crossing is distinct from a search or a spent quest deed."""
     if not place or not all(isinstance(params.get(key), str) for key in ("doorId", "methodId")):
         return None
     module, here = place
-    pair = pairs(module).get(params["doorId"])
+    if declared is None:
+        declared = pairs(module)
+    pair = (declared or {}).get(params["doorId"])
     face = pair and pair["faces"].get(here)
     method = face and face["methods"].get(params["methodId"])
     if (not method or method["stat"] != params.get("stat") or type(params.get("dc")) is not int
@@ -154,12 +207,12 @@ def match(params, place):
     return pair
 
 
-def bind(params, place):
+def bind(params, place, declared=None):
     from core.managers.check_damage import target
     from core.managers.combat_state import live_encounter_id
     from utils.encoding_utils import safe_json_load
 
-    pair = match(params, place)
+    pair = match(params, place, declared)
     if not pair:
         return None
     party = safe_json_load("party_tracker.json")
@@ -190,7 +243,12 @@ def settle(entry, answer, result):
         try:
             bound = entry["door"]
             params = dict(entry, doorId=bound["pair"]["doorId"], methodId=bound["methodId"])
-            actor = bind(params, checks_runtime.current_place())
+            place = checks_runtime.current_place()
+            declared = pairs(place[0]) if place else {}
+            if declared is None:
+                result["readerUnavailable"] = True
+                return result
+            actor = bind(params, place, declared)
         except (KeyError, TypeError):
             actor = None
         if (not actor or actor[0] != bound or actor[1] != "player"
@@ -214,7 +272,11 @@ def settle(entry, answer, result):
 
 def passage_snapshot(module, snapshot, root="."):
     """A local view only. Do not change the topology, walked history or cached atlas."""
-    crossings = roads(module, root)
+    declared = pairs(module, root)
+    if declared is None:
+        # Without the declaration we cannot identify which crossing to exclude.
+        return dict(snapshot, edges={}, read_errors=[*snapshot.get("read_errors", ()), {"kind": "busy"}])
+    crossings = _crossings(declared, root)
     if not crossings:
         return snapshot
     edges = {a: [b for b in ends if crossings.get((a, b), True)]
