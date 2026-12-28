@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.68] - 2026-12-27
+
+### Changed
+- In generated adventures, the journal keeps quest directions visible while withholding details of unreached deeds and undiscovered items (#2577).
+- The adventure maker's build report now lists the quest faults it finds without changing the adventure (#2577).
+
 ## [1.2.67] - 2026-12-27
 
 ### Fixed

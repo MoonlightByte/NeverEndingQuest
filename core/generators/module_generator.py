@@ -1455,6 +1455,62 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     return True
 
 
+def _distinct_appearances(folder, identity_decisions, normalization):
+    """Bind validated T104 namesakes to individual master slots after ID changes."""
+    final = None
+    for decision in identity_decisions:
+        if decision["classification"] != "distinct_people_same_label":
+            continue
+        if final is None:
+            final = _creator_roster(folder)
+        for row in decision["occurrences"]:
+            area, place = row["areaId"], row["locationId"]
+            for remap in normalization or ():
+                area, place = remap.get(area, area), remap.get(place, place)
+            rooms = final.get(area, ())
+            index = row["locationIndex"]
+            if not 0 <= index < len(rooms) or rooms[index]["locationId"] != place:
+                continue
+            names = [(npc.get("name") or "").strip() for npc in rooms[index].get("npcs") or ()]
+            if names.count(row["name"]) == 1:
+                yield place, row["name"]
+
+
+def unlinked_appearances(folder, module, identity_decisions=(), normalization=()):
+    """Report only the occurrences neither joined nor known to be distinct."""
+    from utils import roster_conversion
+
+    game = roster_conversion.Game(folder, [module], paths={module: folder}, tracker={})
+    distinct = set(_distinct_appearances(folder, identity_decisions, normalization))
+    for name, places, loose in roster_conversion.undeclared_repeats(game, module):
+        unknown = [place for place in loose if (place, name) not in distinct]
+        if unknown:
+            yield dict(code="unlinkedNpcName", name=name, locations=places, unlinked=unknown)
+
+
+def trap_hazards(folder, areas):
+    """Report possible gaps after repairs, id changes and declaration fallback.
+
+    The room has no hazard id. Count possible rows only. Neither a shared
+    DC nor a count authorizes damage or identifies a particular trap.
+    """
+    from core.validation.module_hazards import read_hazards
+
+    # Master and starting copy each need coverage. Never count a trap twice
+    # merely because the same room appears in both files.
+    required = Counter()
+    for area in areas:
+        for room in area.get("locations", ()):
+            if room.get("traps"):
+                required |= Counter((room["locationId"], trap["triggerDC"]) for trap in room["traps"])
+    if not required:
+        return
+    hazards, _ = read_hazards(folder)
+    available = Counter((row["locationId"], row["check"]["dc"]) for row in hazards)
+    for (place, dc), count in sorted((required - available).items()):
+        yield dict(code="missingTrapHazard", locationId=place, triggerDC=dc, missing=count)
+
+
 def _creator_roster(path):
     """Index authored masters only, after checking the IDs cannot collapse."""
     roster = {}
@@ -1471,6 +1527,26 @@ def _creator_roster(path):
                 raise ValueError("invalid or duplicate location ID")
             places.add(location_id)
     return roster
+
+
+def unreachable_appearances(path, declaration, rooms, reached):
+    """A suppressed local copy can still arrive under the home id that quest_parts.met credits.
+    moveOccupant accepts any declared destination, not just the next stop of an escort."""
+    from types import SimpleNamespace
+    from utils import roster_conversion as roster
+
+    if not declaration.get("beings"):
+        return set()
+    module = Path(path).name
+    game = SimpleNamespace(modules=[module], paths={module: path}, declarations={module: declaration},
+                           masters={module: {place: (None, room) for place, room in rooms.items()}})
+    _, elsewhere, _ = roster.declared_beings(game, module, [])
+    homes = roster.declared_homes(declaration["beings"], module)
+    available = {seed.id for seed in roster.seeds(game, []) if seed.kind == "person" and seed.loc in reached}
+    return {(place, slot) for place, room in rooms.items()
+            for field, index, slot in roster.occupant_slots(room)
+            if field == "npcs" and (place, room[field][index]["name"].strip()) in elsewhere
+            and homes.get((place, slot)) not in available}
 
 
 def _creator_levels(path):
