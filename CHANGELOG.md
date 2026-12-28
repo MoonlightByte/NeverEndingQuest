@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.70] - 2026-12-28
+
 ### Changed
 
 - Added and refreshed animated portraits for characters and creatures in The Thornwood Watch and Keep of Doom.
+- Added engine support for a check explicitly bound to a declared door and method. Success opens both sides. The game does not yet emit this binding.
 
 ## [1.2.69] - 2026-12-27
 
@@ -21,8 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The adventure maker's build report also flags a puzzle item that can be lost and a needed item that has no way to be found, without changing the adventure (#2577).
-### Changed
-- Added engine support for a check explicitly bound to a declared door and method. Success opens both sides. The game does not yet emit this binding.
 
 ## [1.2.68] - 2026-12-27
 
