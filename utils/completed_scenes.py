@@ -329,7 +329,9 @@ def project(module, location):
     """Leave historical messages and the played room intact, including on Load."""
     if not isinstance(location, dict) or not _text(location.get("locationId")):
         return location
-    return _without_spent_checks(module, _with_scene(module, location))
+    from core.managers import check_doors
+
+    return check_doors.project(module, _without_spent_checks(module, _with_scene(module, location)))
 
 
 def _without_spent_checks(module, location):

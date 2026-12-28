@@ -137,6 +137,27 @@ def stat_block_here(name: Any, party: Any) -> Optional[Dict[str, Any]]:
 
 def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, expected_place=None) -> Dict[str, Any]:
     """Validate a rollCheck action and either resolve it now or hold it for the player's answer."""
+    if "doorId" in parameters or "methodId" in parameters:
+        from core.managers import check_damage, check_doors
+
+        place = current_place()
+        if place and check_doors.pairs(place[0]):
+            with check_damage.boundary(claim):
+                place = current_place()
+                if check_id:
+                    state = checks_state.load_checks_state()
+                    if check_id in state.get("doorChecks", {}) or any(
+                            e.get("doorCheckId") == check_id for e in state["pending"]):
+                        return {}
+                door = check_doors.bind(parameters, place)
+                if not door or "hazardId" in parameters or (expected_place and expected_place != place):
+                    return {"error": "The check could not be staged safely."}
+                return _stage(parameters, check_id or uuid4().hex, claim, expected_place, door)
+    return _stage(parameters, check_id, claim, expected_place, None)
+
+
+def _stage(parameters, check_id, claim, expected_place, door):
+    from core.managers import check_doors
     from core.nql import event_xp
 
     if "hazardId" in parameters:
@@ -166,19 +187,26 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         return {"error": "rollCheck: roller must be player or engine."}
     from utils.encoding_utils import safe_json_load
 
-    block = stat_block_here(name, safe_json_load("party_tracker.json"))
-    if block is not None:
+    block = None if door else stat_block_here(name, safe_json_load("party_tracker.json"))
+    if door:
+        binding, role, sheet = door
+        resolved = binding["actor"]["name"]
+    elif block is not None:
         resolved, role, sheet = block["name"], "monster", block
     else:
         resolved, role, _path, sheet = _resolve_character(name)
     reason = str(parameters.get("reason") or "").strip()
+    entry = {"characterName": resolved, "stat": stat, "dc": dc}
+    if door:
+        entry.update(door=binding, doorCheckId=check_id)
     if roller == "engine" or not _is_player(role):
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
-        won = _won_record(resolved, role, result, reason)
-        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
+        won = None if door else _won_record(resolved, role, result, reason)
+        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if not door and _is_player(role) else None,
                                 # A creature's failed roll is not the party's failure: the turn keeps its leads.
-                                failed=result.success is False and block is None, won=won)
+                                failed=result.success is False and block is None, won=won,
+                                door=check_doors.receipt(entry, result) if door else None)
         event_xp.dealt_with(won)
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
@@ -188,12 +216,13 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
     if net.mode == "fail":
         result = checks.resolve(sheet, stat, dc=dc, mode=mode)
         line = checks.describe(result) + (f" [{reason}]" if reason else "")
-        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if _is_player(role) else None,
-                                failed=result.success is False)
+        checks_state.add_result(line, stealth=_stealth_record(resolved, stat, result) if not door and _is_player(role) else None,
+                                failed=result.success is False,
+                                door=check_doors.receipt(entry, result) if door else None)
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
-    entry = {"characterName": resolved, "stat": stat, "dc": dc, "mode": mode, "netMode": net.mode,
-             "sources": net.sources, "faces": checks.faces_needed(net.mode), "reason": reason, **asked_from()}
+    entry.update(mode=mode, netMode=net.mode, sources=net.sources, faces=checks.faces_needed(net.mode),
+                 reason=reason, **asked_from())
     entry.update(_added(net))
     if not checks_state.add_pending(entry, current_place()):
         # #1118 item 4: a check persists across turns; asking for it again stages nothing new.
@@ -202,7 +231,7 @@ def stage_roll_check(parameters: Dict[str, Any], *, check_id=None, claim=None, e
         info(f"CHECK: {line}", category="character_updates")
         return {"resolved": line}
     info(f"CHECK: pending for {resolved}: {checks.label(stat)} ({net.mode}, {entry['faces']} dice)", category="character_updates")
-    return {"pending": entry}
+    return {"pending": public_check(entry) if door else entry}
 
 
 # {"tick", "place"} at the last end of effects, which stands before every turn: what was over by then is over.
@@ -479,6 +508,9 @@ def _settle_pending_check(entry: Dict[str, Any], line: str, conversation_history
         if "damageCheckId" in entry:
             result["settled"] = check_damage.settle(entry, faces=answer)
             return result
+        if "door" in entry:
+            from core.managers import check_doors
+            return check_doors.settle(entry, answer, result)
         try:
             _resolved, _role, _path, sheet = _resolve_character(name)
             scored = checks.resolve(sheet, entry["stat"], dc=entry.get("dc"), mode=entry.get("mode"),

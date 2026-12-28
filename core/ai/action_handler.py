@@ -3056,6 +3056,8 @@ def pre_validate_transition(
         snapshot = module_snapshot
         if snapshot is None or snapshot["module_name"] != current_module:
             snapshot = build_active_module_snapshot(current_module)
+        from core.managers.check_doors import passage_snapshot
+        snapshot = passage_snapshot(current_module, snapshot)
         route = find_path_in_snapshot(
             snapshot, current_location_id, new_location_id
         )
@@ -3532,6 +3534,8 @@ def verify_approved_transition_plan(
         # reread; it is not evidence that the candidate route changed.
         import errno
         raise OSError(errno.EAGAIN, "Travel records are temporarily busy")
+    from core.managers.check_doors import passage_snapshot
+    snapshot = passage_snapshot(current_module, snapshot)
     route = find_path_in_snapshot(
         snapshot, current_location_id, destination_location_id
     )
@@ -8118,7 +8122,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
             check_id = (_engine_request_id(invocation_claim, action_context, "check")
                         if accepted_id and type(index) is int else None)
-            if "hazardId" in parameters:
+            if any(key in parameters for key in ("hazardId", "doorId", "methodId")):
                 origin = (party_tracker_data.get("worldConditions") or {}).get("currentLocationId")
                 expected_place = (party_tracker_data.get("module"), origin)
                 outcome = stage_roll_check(parameters, check_id=check_id, claim=invocation_claim,

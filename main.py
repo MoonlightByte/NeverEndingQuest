@@ -15833,7 +15833,11 @@ def _spent_check_refusal(actions, party, told, last_attempt):
             place = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
             spent = _optional_turn_note("Checks done", lambda: completed_scenes.spent_checks(module, place)) or {}
         if check in spent:
+            from core.managers import check_doors
             from utils.quest_parts import SPENT_CHECK
+
+            if check_doors.match(parameters, (module, place)):
+                continue
 
             told.add(check)
             return SPENT_CHECK % (check + (spent[check],))

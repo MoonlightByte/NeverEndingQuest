@@ -133,7 +133,7 @@ def _left_behind(state: Dict[str, Any], entry: Dict[str, Any], place: Any) -> Li
 
 
 def _same_check(waiting: Any, entry: Dict[str, Any]) -> bool:
-    return isinstance(waiting, dict) and all(waiting.get(k) == entry.get(k) for k in ("characterName", "stat", "dc"))
+    return isinstance(waiting, dict) and all(waiting.get(k) == entry.get(k) for k in ("characterName", "stat", "dc", "door"))
 
 
 def _waiting(state: Dict[str, Any], entry: Dict[str, Any], hazard: Any = None) -> int | None:
@@ -255,13 +255,16 @@ def keep_told(quest: str, text: str, after: int) -> bool:
 
 
 @_locked
-def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None) -> None:
+def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None, door=None) -> None:
     """``failed``: the check behind this line was scored and missed its DC. One mark
     for the batch, kept beside the lines and handed to a turn with them (#2577)."""
     state = load_checks_state()
     state["results"].append(line)
     _add_stealth(state, stealth)
     _add_won(state, won)
+    if door:
+        key, receipt = door
+        state.setdefault("doorChecks", {})[key] = receipt
     if failed:
         state["resultsFailed"] = True
     write_checks_state(state)
@@ -282,8 +285,8 @@ def pop_pending() -> Dict[str, Any] | None:
 
 
 @_locked
-def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None,
-                     failed: bool = False, won: Any = None) -> bool:
+def complete_pending(entry: Dict[str, Any], line: str | None, stealth: Any = None, *, settlement=None,
+                     failed: bool = False, won: Any = None, door=None) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
     An EOF, process restart or failed write leaves the pending check available.
@@ -294,9 +297,14 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
     if not state['pending'] or state['pending'][0] != entry:
         return False
     state['pending'].pop(0)
+    if line is None:  # An obsolete door attempt, as for a hazard left behind.
+        return write_checks_state(state)
     state['results'].append(line)
     _add_stealth(state, stealth)
     _add_won(state, won)
+    if door:
+        key, receipt = door
+        state.setdefault("doorChecks", {})[key] = receipt
     if failed:
         state["resultsFailed"] = True  # as in add_result
     write_checks_state(state)

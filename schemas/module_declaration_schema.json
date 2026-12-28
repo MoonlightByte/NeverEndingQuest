@@ -15,6 +15,40 @@
       "type": "integer",
       "const": 1
     },
+    "doorPairs": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "faces"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"},
+          "generation": {"type": "integer", "minimum": 1},
+          "faces": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["locationId", "doorIndex", "to", "methods"],
+              "properties": {
+                "locationId": {"type": "string", "minLength": 1},
+                "to": {"type": "string", "minLength": 1},
+                "doorIndex": {"type": "integer", "minimum": 0},
+                "methods": {
+                  "type": "array", "minItems": 1, "maxItems": 2,
+                  "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["id", "stat"],
+                    "properties": {
+                      "id": {"enum": ["pick", "force"]},
+                      "stat": {"type": "string", "minLength": 1}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "puzzles": {
       "type": "array",
       "items": {
