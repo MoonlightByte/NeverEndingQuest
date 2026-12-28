@@ -1032,7 +1032,8 @@ def _typed_copy(builder, candidate, folder):
         shutil.copyfile(path, folder / path.relative_to(candidate))
     declaration = builder.declared_facts(folder)
     if not publish_location_declarations(folder, builder.config.module_name, declaration,
-                                         getattr(builder, "_location_declarations", {}), [], write_declaration=True):
+                                         getattr(builder, "_location_declarations", {}), [],
+                                         write_declaration=True, resolve_candidates=False):
         (folder / "module_declaration.json").write_text(json.dumps(declaration), encoding="utf-8")
     adv = Adventure(folder)
     adv.ties = _ties(builder, candidate, folder, adv)

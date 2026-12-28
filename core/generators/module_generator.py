@@ -858,9 +858,15 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 if valid_item_key(item_key):
                     packet["rewardItemKey"] = item_key
                 else:
-                    # Remember only that a link was requested. Never carry the bad key.
-                    packet["invalidRewardItemKey"] = True
-                    _puzzle_item_advisory(area_id, row["id"], "invalid item key")
+                    # Keep only a tentative identifier until the accepted catalog and
+                    # the puzzle's own placement are known. Never amend the row.
+                    candidate = (item_key.lower().replace("-", "_")
+                                 if isinstance(item_key, str) and item_key.isascii() else None)
+                    if valid_item_key(candidate) and row.get("rewardSlot") is None:
+                        packet["rewardItemCandidate"] = candidate
+                    else:
+                        packet["invalidRewardItemKey"] = True
+                        _puzzle_item_advisory(area_id, row["id"], "invalid item key")
             advisory = None
             if kind == "hazards":
                 pool = row.get("failureDamage")
@@ -1105,7 +1111,8 @@ def _sized_puzzle(row, level):
     return dict(row, xpTier=SMALL_AREA_PUZZLE)
 
 
-def publish_location_declarations(path, module, declaration, sidecar, normalization, *, write_declaration=False):
+def publish_location_declarations(path, module, declaration, sidecar, normalization, *, write_declaration=False,
+                                  resolve_candidates=True):
     """Resolve generated rows against the final version of the authored world."""
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
@@ -1176,7 +1183,9 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
                         dual_rewards[row["id"]] = packet
             rows[packet["kind"]].append(row)
             if "rewardItemKey" in packet:
-                item_links.append((area_id, loc_id, row["id"], packet["rewardItemKey"]))
+                item_links.append((area_id, loc_id, row["id"], packet["rewardItemKey"], False))
+            elif resolve_candidates and "rewardItemCandidate" in packet:
+                item_links.append((area_id, loc_id, row["id"], packet["rewardItemCandidate"], True))
     for kind, entries in rows.items():
         entries, diagnostics = validate_entries(entries, kind, final_ids)
         for diagnostic in diagnostics:
@@ -1213,10 +1222,16 @@ def _select_puzzle_item_links(declaration, requests, has_item):
 
     local = {(row["id"], row["locationId"]) for row in declaration.get("puzzles", [])
              if "rewardOccupant" not in row}
+    # Reserve exact requests before the old collision check. A tentative link
+    # must be the only surviving claim, even when another room lacks stock.
+    claims = Counter(key for _, place, pid, key, _ in requests
+                     if (pid, place) in local and valid_item_key(key))
     eligible = []
-    for area_id, location, puzzle_id, key in requests:
+    for area_id, location, puzzle_id, key, tentative in requests:
         if (puzzle_id, location) not in local:
             _puzzle_item_advisory(area_id, puzzle_id, "local standalone puzzle did not survive")
+        elif tentative and claims[key] != 1:
+            _puzzle_item_advisory(area_id, puzzle_id, "multiple puzzles name this reward")
         elif not valid_item_key(key) or not has_item(area_id, location, puzzle_id, key):
             _puzzle_item_advisory(area_id, puzzle_id, "no single typed reward in the puzzle room from this batch")
         else:
@@ -1515,8 +1530,8 @@ def puzzle_losses(folder, location_declarations, normalization):
                 continue
             if packet.get("reward") and not published.get("rewardOccupant"):
                 yield dict(code="lostPuzzleOccupant", puzzleId=key, locationId=place)
-            if packet.get("invalidRewardItemKey") or (
-                    "rewardItemKey" in packet and packet["rewardItemKey"] != links.get(key)):
+            requested = packet.get("rewardItemKey", packet.get("rewardItemCandidate"))
+            if packet.get("invalidRewardItemKey") or (requested is not None and requested != links.get(key)):
                 yield dict(code="lostPuzzleItem", puzzleId=key, locationId=place)
 
 
