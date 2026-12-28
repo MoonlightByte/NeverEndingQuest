@@ -1399,7 +1399,8 @@ def test_two_spells_sharing_one_grant_point_to_one_counter(planner_packet):
 
 
 @pytest.mark.parametrize("case", ["unprepared", "known only", "unbound", "wrong pool", "missing count", "boolean",
-                                  "no slots record", "invalid slots", "duplicate", "shadowed", "unavailable"])
+                                  "no slots record", "invalid slots", "duplicate", "shadowed", "unavailable",
+                                  "unmetered class feature", "unmetered feat"])
 def test_grant_note_fails_to_the_original_packet(planner_packet, monkeypatch, case):
     from core.ai import combat_agent as agent
 
@@ -1413,6 +1414,10 @@ def test_grant_note_fails_to_the_original_packet(planner_packet, monkeypatch, ca
         casting["preparedSpells"] = []
     elif case == "shadowed":
         hero["classFeatures"] = [{"name": NAME, "usage": {"current": 0, "max": 1}}]
+    elif case == "unmetered class feature":
+        hero["classFeatures"] = [{"name": NAME}]
+    elif case == "unmetered feat":
+        hero["feats"].insert(0, {"name": NAME})
     elif case == "unbound":
         del feat["grantedSpells"]
     elif case == "wrong pool":

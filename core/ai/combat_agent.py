@@ -688,7 +688,7 @@ def _grant_payment_note(encounter, payload):
             return None
         # featureUse resolves by name, looking at class features first.
         pools = [row for row in (sheet.get("classFeatures") or []) + feats
-                 if isinstance(row, dict) and row.get("name") == name and isinstance(row.get("usage"), dict)]
+                 if isinstance(row, dict) and row.get("name") == name]
         if len(pools) != 1 or pools[0] is not feat:
             return None
         free = remaining(feat["usage"])
