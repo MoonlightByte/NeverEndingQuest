@@ -14115,13 +14115,18 @@ def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monke
     import json
     import main
     from types import SimpleNamespace as Box
+    from core.ai import helped_retry
     from core.nql import event_xp
     from utils.capture.live_provider_call import LiveTurnScope
 
     history = [dict(role="user", content="I try again.")]
-    party = dict(module="Kiln_Coast", partyMembers=["Pip"], partyNPCs=[],
-                 worldConditions=dict(currentAreaId="Cliffs", currentLocationId="Kiln"))
-    draft = json.dumps(dict(narration="Here.", actions=[_row("updateTime", timeEstimate=5)]))
+    party = dict(module="Kiln_Coast", partyMembers=["Pip"], partyNPCs=[dict(name="Scout Kira")],
+                 worldConditions=dict(currentAreaId="Cliffs", currentLocationId="Kiln", activeCombatEncounter="",
+                                      time="09:44:00", day=1, month="Springmonth", year=1492))
+    miss = helped_retry.Miss(helped_retry._here(party), "skill:investigation")
+    update = _row("updateCharacterInfo", characterName="Pip", changes="Help.")
+    roll = _row("rollCheck", characterName="Pip", stat=miss.stat, dc=12, reason="Look again.")
+    other = _row("updateCharacterInfo", characterName="Scout Kira", changes="Pay.", affects=["currency"])
     scope = LiveTurnScope()
     scope.lead_notes = ("Story", "Review")
     reminder = dict(role="system", content="Private retry fact.")
@@ -14130,7 +14135,8 @@ def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monke
     def capture(task, *args, **kw):
         sent.append((task, kw["messages"]))
         if task == "T067":
-            text = draft
+            actions = [update, roll] if len(sent) == 1 else [other, update, roll]
+            text = json.dumps(dict(narration="Here.", actions=actions))
         else:
             assert task == "T065"
             text = json.dumps(dict(valid=len(sent) == 4, category="other", reason="Try again."))
@@ -14144,7 +14150,7 @@ def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monke
     monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
     monkeypatch.setattr(main, "_turn_retry_note", lambda s, p: reminder["content"] if s.retry_miss else None)
     for player, due in ((True, False), (True, True), (False, True)):
-        scope.retry_miss = due
+        scope.retry_miss = miss if due else None
         sent.clear()
         result = main._review_dm_candidate(
             None, accepted_history=history, player_input=history[0]["content"], party=party, validation_prompt="V",
@@ -14162,6 +14168,9 @@ def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monke
         assert history == [dict(role="user", content="I try again.")]
         context = main._dm_review_context(result, history, "I try again.", party_snapshot=party, campaign_end=False)
         assert context.get("helped_retry", False) is (player and due)
+        approved = json.loads(result["candidate"])["actions"]
+        selected = helped_retry.matching_update(context.get("retry_miss"), party, approved)
+        assert selected is (approved[1] if player and due else None)
 
 
 @pytest.mark.parametrize("mark", [True, None, "true", 1, False])
@@ -14172,6 +14181,7 @@ def test_helped_retry_updater_only_for_the_approved_draft(won_world, monkeypatch
     import main
     from core.managers import effects_state
     from updates import update_character_info as updater
+    from core.ai import helped_retry
 
     Path("schemas").mkdir()
     schema = Path(__file__).resolve().parents[1] / "schemas" / "char_schema.json"
@@ -14182,7 +14192,9 @@ def test_helped_retry_updater_only_for_the_approved_draft(won_world, monkeypatch
     effects_state.write_effects_state(dict(schemaVersion=effects_state.EFFECTS_PIPELINE_VERSION,
                                           pipelineMode="declarative", migration=dict(status="complete")))
     action = _row("updateCharacterInfo", characterName="Pip", changes="Scout Kira helps Pip.")
-    draft = json.dumps(dict(narration="Your roll.", actions=[action]))
+    miss = helped_retry.Miss(helped_retry._here(party), "skill:investigation")
+    roll = _row("rollCheck", characterName="Pip", stat=miss.stat, dc=12)
+    draft = json.dumps(dict(narration="Your roll.", actions=[action, roll]))
     history = [dict(role="user", content="I try again.")]
     reminder = dict(role="system", content=(
         "For a cast that adds a die to a chosen skill, use operation=add with that skill's die and, "
@@ -14205,6 +14217,7 @@ def test_helped_retry_updater_only_for_the_approved_draft(won_world, monkeypatch
         review = dict(candidate=draft, review_feedback=[], player_turn=True)
         if value is not None:
             review["helped_retry"] = value
+            review["retry_miss"] = miss
         context = main._dm_review_context(review, history, "I try again.", party_snapshot=party, campaign_end=False)
         with pytest.raises(Captured):
             main.process_ai_response(draft, deepcopy(party), {}, deepcopy(history),
@@ -14229,19 +14242,107 @@ def test_helped_retry_deferred_sheet_steps(won_world, monkeypatch, sent):
 
     party = json.loads(Path("party_tracker.json").read_text())
     change = _row("updateCharacterInfo", characterName="Pip", changes="Help.", castingResource={})
-    actions = [change, _row("createEncounter")]
+    other = _row("updateCharacterInfo", characterName="Scout Kira", changes="Pay.", castingResource={})
+    actions = [other, change, _row("createEncounter")]
     payments = action_handler.stage_encounter_payments(actions)
     if sent:
-        payments["helped_retry"] = True
+        payments["retry_index"] = 1
     capture = Mock(return_value={"status": "continue"})
     monkeypatch.setattr(action_handler, "process_action", capture)
     assert action_handler._pay_encounter(payments, party, {}, [], None, {}) is None
-    assert capture.call_args.kwargs.get("helped_retry", False) is sent
-    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=0)
+    assert [c.kwargs.get("helped_retry", False) for c in capture.call_args_list] == [False, sent]
+    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=1)
 
     capture = Mock(side_effect=RuntimeError("captured"))
     monkeypatch.setattr(effects_runtime, "_update_character_info_unlocked", capture)
     with pytest.raises(RuntimeError, match="captured"):
-        action_handler.prepare_carried_changes([change], party, actions=actions, helped_retry=sent)
+        action_handler.prepare_carried_changes([change], party, actions=actions,
+                                              retry_change=change if sent else other)
     assert capture.call_args.kwargs.get("helped_retry", False) is sent
-    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=0)
+    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=1)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("mixed", [True, False]), ("payment first", [False, True]), ("payment alone", [False]),
+    ("no roll", [False]), ("two updates", [False, False]), ("alias", [False, False]),
+    ("different skill", [False]), ("wrong roller", [False]), ("engine", [False]),
+    ("two rolls", [False]), ("no match", [False]), ("missing evidence", [False]),
+    ("load", [False]), ("missing update", []), ("late update", []), ("hazard", []), ("bad dc", []),
+])
+def test_helped_retry_only_the_reissued_checks_update(won_world, monkeypatch, case, expected):
+    import json
+    import main
+    from core.ai import helped_retry
+    from core.managers import effects_runtime
+    from updates.save_game_manager import SaveGameManager
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"].update(time="09:44:00", day=1, month="Springmonth", year=1492)
+    Path("party_tracker.json").write_text(json.dumps(party))
+    miss = helped_retry.Miss(helped_retry._here(party), "skill:investigation")
+    assert miss.here
+    payment = _row("updateCharacterInfo", characterName="Scout Kira", changes="Pay.", affects=["currency"])
+    change = _row("updateCharacterInfo", characterName="Pip", changes="Help.")
+    roll = _row("rollCheck", characterName="Pip", stat=miss.stat, dc=12)
+    actions = [change, roll]
+    if case == "mixed":
+        actions.insert(1, payment)
+    elif case == "payment first":
+        actions.insert(0, payment)
+    elif case == "payment alone":
+        actions = [payment]
+    elif case == "no roll":
+        actions = [change]
+    elif case in ("two updates", "alias"):
+        payment["parameters"]["characterName"] = "PIP" if case == "alias" else "Pip"
+        actions.insert(1, payment)
+    elif case == "different skill":
+        roll["parameters"]["stat"] = "skill:arcana"
+    elif case == "wrong roller":
+        roll["parameters"]["characterName"] = "Scout Kira"
+    elif case == "engine":
+        roll["parameters"]["roller"] = "engine"
+    elif case == "two rolls":
+        actions.append(roll)
+    elif case == "no match":
+        actions = [payment, roll]
+    elif case == "missing update":
+        actions = [roll]
+    elif case == "late update":
+        actions.reverse()
+    elif case == "hazard":
+        roll["parameters"]["hazardId"] = "F01"
+    elif case == "bad dc":
+        roll["parameters"]["dc"] = 0
+    elif case == "missing evidence":
+        miss = None
+    elif case == "load":
+        folder = Path("modules/conversation_history")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "conversation_history.json").write_text("[]")
+        manager = SaveGameManager()
+        assert manager.create_save_game()[0]
+        assert manager.restore_save_game(manager.list_save_games()[0]["save_folder"])[0]
+        assert miss.here != helped_retry._here(party)
+
+    class Captured(BaseException):
+        pass
+
+    if not expected:
+        assert helped_retry.matching_update(miss, party, actions) is None
+        return
+    seen = []
+
+    def update(*args, **kwargs):
+        seen.append(kwargs.get("helped_retry", False))
+        if len(seen) == len(expected):
+            raise Captured()
+        return True
+
+    monkeypatch.setattr(effects_runtime, "update_character_with_effects", update)
+    draft = json.dumps(dict(narration="Here.", actions=actions))
+    reviewed = dict(candidate=draft, review_feedback=[], player_turn=True, helped_retry=True, retry_miss=miss)
+    context = main._dm_review_context(reviewed, [], "Again.", party_snapshot=party, campaign_end=False)
+    with pytest.raises(Captured):
+        main.process_ai_response(draft, party, {}, [], review_context=context, turn_roster={})
+    assert seen == expected

@@ -8548,8 +8548,6 @@ def process_ai_response(
     # same strip for any other path). The turn's note follows the reply.
     from utils.provider_gateway import in_play_builds_allowed
     hosted_build_dropped = bool((review_context or {}).get("dropped_hosted"))
-    # Pass separately: action_context itself is quoted in the updater's request.
-    retry_update = {"helped_retry": True} if (review_context or {}).get("helped_retry") is True else {}
     if not in_play_builds_allowed():
         json_content, hosted_removed, _remaining = _strip_hosted_builds(json_content)
         hosted_build_dropped = hosted_build_dropped or bool(hosted_removed)
@@ -8599,6 +8597,14 @@ def process_ai_response(
             event_approval = event_xp.Approval(response, event_origin)
     if event_approval is not None:
         event_xp.rate(actions, event_origin)
+    # Match once on the entire reply, before slicing or filtering can hide
+    # another update. Keep the row itself until the actions are copied.
+    retry_change = None
+    if (review_context or {}).get("helped_retry") is True:
+        from core.ai.helped_retry import matching_update
+
+        retry_change = _optional_turn_note("Helped retry update", lambda: matching_update(
+            review_context.get("retry_miss"), party_tracker_data, actions))
     # Settlements that open a travel reply are committed just before the move;
     # everything below handles the reply as the travel that is left.
     event_candidate = response
@@ -9060,7 +9066,7 @@ def process_ai_response(
                     return run_outside_response_fence(
                         action_handler.prepare_carried_changes, changes, party_tracker_data,
                         actions=departure_settlements + actions,
-                        **retry_update,
+                        **({"retry_change": retry_change} if retry_change is not None else {}),
                         post_combat=str(fought.get("encounterId") or "post-combat") if fought is not None else None,
                     ), None
                 except (LiveProviderSuperseded, InvocationSupersededError, ResponseFenceBusy, ReadOnlySaveStop):
@@ -9239,7 +9245,6 @@ def process_ai_response(
                     },
                     level_up_context=level_up_context,
                     turn_roster=turn_roster,
-                    **retry_update,
                 )
                 if _is_restore_request(result):
                     return result
@@ -9583,8 +9588,10 @@ def process_ai_response(
         # the encounter commits it once its fight is built, just before play,
         # and a fight that could not be set up spends nothing.
         encounter_payments = action_handler.stage_encounter_payments(actions)
-        if encounter_payments and retry_update:
-            encounter_payments.update(retry_update)
+        if encounter_payments and retry_change is not None:
+            for index in encounter_payments["staged"]:
+                if actions[index] is retry_change:
+                    encounter_payments["retry_index"] = index
         # #2021 J1b-2: the build_id of a module build started in the
         # background this turn.
         build_started = None
@@ -9682,7 +9689,7 @@ def process_ai_response(
                         else None
                     ),
                     opening_hold=action_handler.declared_use_hold(encounter_payments, action_index, party_tracker_data),
-                    **retry_update,
+                    **({"helped_retry": True} if action is retry_change and retry_change is not None else {}),
                 )
             except (LiveProviderSuperseded, InvocationSupersededError):
                 return {
@@ -10304,7 +10311,8 @@ def resolve_retryable_ai_result(
                 "player_line": review_context.get("player_line"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
-                **({"helped_retry": True} if reviewed.get("helped_retry") is True else {}),
+                **({"helped_retry": True, "retry_miss": reviewed.get("retry_miss")}
+                   if reviewed.get("helped_retry") is True else {}),
             }
             if not review_authority_current(next_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -14901,7 +14909,8 @@ def _dm_review_context(
         "player_line": player_line,
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
-        **({"helped_retry": True} if reviewed.get("helped_retry") is True else {}),
+        **({"helped_retry": True, "retry_miss": reviewed.get("retry_miss")}
+           if reviewed.get("helped_retry") is True else {}),
         **_snapshot_review_history(accepted_history, main_rulebook),
         "player_input": player_input,
         "npc_voice_batch": npc_voice_batch,
@@ -16029,6 +16038,7 @@ def _review_dm_candidate_body(
     reviewer_languages = getattr(live_turn_scope, "languages_note", None) if player_turn else None
     retry_note = (_turn_retry_note(live_turn_scope, party)
                   if player_turn and not campaign_end and not resume_request and not detached_context else None)
+    retry_miss = getattr(live_turn_scope, "retry_miss", None) if retry_note else None
     storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
@@ -17412,6 +17422,7 @@ def _review_dm_candidate_body(
             }
             if sent_retry_note:
                 result["helped_retry"] = True
+                result["retry_miss"] = retry_miss
             if answered_check:
                 result["answered_check"] = answered_check
             if any(event_xp.is_settlement(action, event_origin) for action in validated_actions):

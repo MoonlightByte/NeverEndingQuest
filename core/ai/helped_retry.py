@@ -75,6 +75,40 @@ def advance(previous, party, roll, has_results):
     return (None if previous == miss else miss), None
 
 
+def matching_update(miss, party, actions):
+    """Select the unique change on the retry roller's sheet, or none.
+    Called under the same optional boundary as the reminder itself."""
+    from updates.update_character_info import fuzzy_match_character_name
+
+    if (not isinstance(miss, Miss) or not miss.here or miss.here != _here(party)
+            or miss.stat not in checks.STATS or not miss.stat.startswith("skill:")):
+        return None
+    _, hero, _ = miss.here
+    updates, rolls = [], []
+    for index, action in enumerate(actions):
+        kind = action["action"]
+        if kind not in ("updateCharacterInfo", "rollCheck"):
+            continue
+        params = action["parameters"]
+        name = params.get("characterName")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if fuzzy_match_character_name(name, party) != hero:
+            continue
+        if kind == "updateCharacterInfo":
+            updates.append(index)
+        elif checks.stat_id(params.get("stat")) == miss.stat:
+            dc = params.get("dc")
+            if (params.get("roller", "player") != "player" or "hazardId" in params
+                    or dc is not None and (type(dc) is not int or dc <= 0)
+                    or params.get("mode") not in (None, "normal") + checks.MODES):
+                return None
+            rolls.append(index)
+    if len(updates) == len(rolls) == 1 and updates[0] < rolls[0]:
+        return actions[updates[0]]
+    return None
+
+
 def _remaining(pool):
     count, limit = pool["current"], pool["max"]
     if type(count) is not int or type(limit) is not int or not 0 <= count <= limit:
