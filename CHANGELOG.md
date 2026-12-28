@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The game remembers when a declared door opens from either side and keeps existing travel routes available.
+- The storyteller and reviewer now get the same reminder when a failed skill check can be tried again with help.
 
 ## [1.2.70] - 2026-12-28
 

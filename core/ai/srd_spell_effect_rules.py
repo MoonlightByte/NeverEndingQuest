@@ -53,7 +53,8 @@ def load_spell_effect_rules():
         raise SpellEffectRuleDataError("Spell effect rules lack SRD attribution")
     srd_roll_contracts.check_source("srd_spell_effect_rules", metadata)
     for key, record in records.items():
-        if not isinstance(record, dict) or set(record) not in (RECORD_FIELDS, CHOICE_FIELDS):
+        if not isinstance(record, dict) or set(record) not in (
+                RECORD_FIELDS, CHOICE_FIELDS, CHOICE_FIELDS | {"chosenSkillDie"}):
             raise SpellEffectRuleDataError("%s has invalid fields" % key)
         if not record.get("_srd_attribution") or not str(record.get("source") or "").startswith("SRD 5.2.1 "):
             raise SpellEffectRuleDataError("%s lacks its SRD source or attribution" % key)

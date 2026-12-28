@@ -5933,6 +5933,7 @@ def validate_ai_response(
     words_unread=False,
     stop_note=None,
     left_note=None,
+    retry_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6703,6 +6704,8 @@ def validate_ai_response(
         validation_config = config.DM_VALIDATION_LEGACY
 
     validation_config = _t065_response_format(_val_provider, validation_config)
+    if retry_note:
+        validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": retry_note}]
     attempt = 0
     while True:
         attempt += 1
@@ -10576,6 +10579,7 @@ def _get_ai_response_impl(
     resume_request: bool = False,
     lead_note=None,
     door_turn=None,
+    retry_note=None,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -10899,7 +10903,8 @@ def _get_ai_response_impl(
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
-        messages=messages_to_send,
+        messages=messages_to_send if not retry_note else [
+            *messages_to_send, {"role": "system", "content": retry_note}],
         model=selected_config["model"],
         temperature=TEMPERATURE,
         **detached_t067_kwargs,
@@ -11392,6 +11397,7 @@ def _get_live_ai_response(
     resume_request: bool = False,
     lead_note=None,
     door_turn=None,
+    retry_note=None,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -11405,6 +11411,7 @@ def _get_live_ai_response(
         **({"event_origin": event_origin} if event_origin is not None else {}),
         **({"lead_note": lead_note} if lead_note else {}),
         door_turn=door_turn,
+        **({"retry_note": retry_note} if retry_note else {}),
     )
 
 def ensure_main_system_prompt(conversation_history, main_system_prompt_text):
@@ -13506,6 +13513,7 @@ def _main_game_loop(startup_authority, turn_authority):
     # this marker to startup_status:ready + game_started.
     startup_ready_pending = combat_was_resumed
     companion_advancement = _CompanionAdvancementBoundary()
+    previous_miss = None
     if not startup_ready_pending:
         emit_startup_marker("startup_loop_ready", source="main_loop", result="ready")
     while True:
@@ -14209,6 +14217,10 @@ def _main_game_loop(startup_authority, turn_authority):
         damage_rows = damage_for_turn(check_turn)
         check_failed = failed_for_turn(check_turn)
         kept_result = bool(damage_rows or roll_settle.get("settled"))
+        if previous_miss or roll_settle.get("settlement"):
+            previous_miss, live_turn_scope.retry_miss = _optional_turn_note(
+                "Settled skill", lambda: _advance_retry(previous_miss, party_tracker_data, roll_settle, bool(check_note))
+            ) or (None, None)
         if damage_rows:
             live_turn_scope.check_damage_packet = {
                 "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
@@ -15715,6 +15727,25 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
     return json.dumps({"narration": question, "actions": []})
 
 
+def _advance_retry(previous, party, roll, has_results):
+    from core.ai import helped_retry
+
+    return helped_retry.advance(previous, party, roll, has_results)
+
+
+def _turn_retry_note(scope, party):
+    miss = getattr(scope, "retry_miss", None)
+    if not miss:
+        return None
+
+    def read():
+        from core.ai import helped_retry
+
+        return helped_retry.note(miss, party)
+
+    return _optional_turn_note("Helped retry", read)
+
+
 def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     """#2577: the leads and the ways on that this player turn's requests carry, or
     None. A turn that answers a roll has its own story to tell, so it carries no
@@ -15987,6 +16018,8 @@ def _review_dm_candidate_body(
     storyteller_morning, reviewer_morning = (
         player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
     reviewer_languages = getattr(live_turn_scope, "languages_note", None) if player_turn else None
+    retry_note = (_turn_retry_note(live_turn_scope, party)
+                  if player_turn and not campaign_end and not resume_request and not detached_context else None)
     storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
@@ -16263,6 +16296,7 @@ def _review_dm_candidate_body(
                         request_origin.eligible or request_origin.puzzles or request_origin.show_empty_eligibility
                     ) else {}),
                     **({"lead_note": storyteller_leads} if storyteller_leads else {}),
+                    **({"retry_note": retry_note} if retry_note else {}),
                 )
                 first_semantic_repair = (
                     rejected_drafts == 1 and retry_stage == "validator"
@@ -17237,6 +17271,7 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": draft_notes} if draft_notes else {}),
+                **({"retry_note": retry_note} if retry_note else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
                 **({"left_note": left_note} if left_note else {}),

@@ -13917,3 +13917,169 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
         history = safe_json_load(turns.HISTORY_PATH)
         enter(line)
         assert turns.previous_turn_saved(history)
+
+
+@pytest.mark.parametrize("case", [
+    "hero", "friend", "fleeting", "no score", "won", "no help", "spent", "paid", "ambiguous pool",
+    "pending", "rest", "moved", "other module", "rolled", "missed again", "old save", "wrong actor",
+    "missing ledger", "bad sheet", "unconscious", "bad die", "no die", "combat", "unreadable pool",
+    "no slot", "slot", "other epoch", "no stat", "wrong place", "no pipeline", "broken ledger",
+])
+def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, monkeypatch, case):
+    import json
+    import main
+    from copy import deepcopy
+    from core.ai import helped_retry, srd_spell_effect_rules as rules
+    from core.managers import effects_state
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    monkeypatch.chdir(tmp_path)
+    party = dict(module="Kiln_Coast", partyMembers=["Mira"], partyNPCs=[dict(name="Fenn")],
+                 worldConditions=dict(currentLocationId="Kiln", currentAreaId="Cliffs", activeCombatEncounter=""))
+    Path("party_tracker.json").write_text(json.dumps(party))
+    effects_state.write_effects_state(dict(schemaVersion=effects_state.EFFECTS_PIPELINE_VERSION,
+                                          pipelineMode="declarative", migration=dict(status="complete")))
+    data = deepcopy(rules.load_spell_effect_rules())
+    key, rule = next((k, v) for k, v in data["rules"].items() if v.get("chosenSkillDie"))
+    if case in ("slot", "no slot"):
+        # Another reviewed skill-die spell on a different sheet, paid by a slot.
+        index = deepcopy(helped_retry.srd_reference.load_srd_reference_index())
+        index.entries[key]["level"] = 2
+        monkeypatch.setattr(helped_retry.srd_reference, "load_srd_reference_index", lambda: index)
+    if case == "bad die":
+        rule["chosenSkillDie"] = "?"
+    if case == "no die":
+        del rule["chosenSkillDie"]
+    monkeypatch.setattr(rules, "load_spell_effect_rules", lambda: data)
+    Path("characters").mkdir()
+    for name in ("Mira", "Fenn"):
+        sheet = dict(name=name, hitPoints=8, status="alive", condition="none")
+        if name == ("Fenn" if case == "friend" else "Mira") and case != "no help":
+            sheet["spellcasting"] = dict(spells=dict(cantrips=[rule["name"]]))
+            if case in ("slot", "no slot"):
+                sheet["spellcasting"] = dict(preparedSpells=[rule["name"]], spellSlots=dict(
+                    level1=dict(current=2, max=2), level2=dict(current=int(case == "slot"), max=1)))
+            if case in ("paid", "spent", "ambiguous pool", "unreadable pool"):
+                count = "?" if case == "unreadable pool" else int(case != "spent")
+                sheet["feats"] = [dict(name="Gift", usage=dict(current=count, max=1),
+                                       grantedSpells=[dict(spell=key, resource="Gift")])]
+                if case == "ambiguous pool":
+                    sheet["classFeatures"] = [dict(name="Gift")]
+            if case == "unconscious":
+                sheet["hitPoints"] = 0
+        Path("characters", name.lower() + ".json").write_text(json.dumps(sheet))
+
+    stat = "skill:perception" if case == "fleeting" else "skill:religion"
+    scope = LiveTurnScope()
+
+    def turn(previous, turn_id, face=None):
+        if face is not None:
+            entry = _ask(stat=stat)
+            if case == "wrong place":
+                entry["askedFrom"] = dict(place=["Kiln_Coast", "Pier"])
+            checks_state.add_pending(entry)
+            monkeypatch.setattr(checks_runtime.checks, "resolve", lambda *a, **kw: checks_runtime.checks.CheckResult(
+                True, stat, "Fenn" if case == "wrong actor" else "Mira", dc=13, faces=[face], kept=face,
+                total=face, bonus=0, margin=face - 13, success=face >= 13))
+        roll = checks_runtime.settle_pending_rolls(str(face), [])
+        results = checks_runtime.check_results_note(turn_id, settlement=roll.get("settlement"))
+        memory, scope.retry_miss = main._advance_retry(previous, party, roll, bool(results))
+        if face is not None:
+            assert roll["settled"] and scope.retry_miss is None
+        return memory
+
+    if case == "no stat":
+        stat = "check:wisdom"
+    memory = turn(None, 1, None if case == "no score" else 17 if case == "won" else 4)
+    if case == "old save":
+        # A 1.2.69 ledger has the old lines, but no live player settlement.
+        assert checks_state.load_checks_state()["delivered"]["failed"]
+        memory = None
+    if case in ("rolled", "missed again"):
+        memory = turn(memory, 2, 17 if case == "rolled" else 3)
+    if case == "moved":
+        party["worldConditions"]["currentLocationId"] = "Pier"
+    if case == "other module":
+        party["module"] = "Salt_Pier"
+    if case == "combat":
+        party["worldConditions"]["activeCombatEncounter"] = "F01"
+    if case == "other epoch":
+        monkeypatch.setattr(helped_retry, "game_epoch", lambda: -1)
+    turn(memory, 3)
+    if case == "no pipeline":
+        Path(effects_state.EFFECTS_STATE_PATH).unlink()
+    if case == "broken ledger":
+        Path(checks_state.CHECKS_STATE_PATH).write_bytes(b"{")
+    if case == "pending":
+        checks_state.add_pending(_ask())
+    if case == "rest":
+        checks_state.hold_rest({"die": 8})
+    if case == "missing ledger":
+        Path(checks_state.CHECKS_STATE_PATH).unlink()
+    if case == "bad sheet":
+        Path("characters/mira.json").write_bytes(b"{")
+    note = main._turn_retry_note(scope, party)
+    if case not in ("hero", "friend", "paid", "fleeting", "slot"):
+        assert note is None
+        return
+    skill = "Perception" if case == "fleeting" else "Religion"
+    assert note == (
+        f"Engine note: The player's earlier {skill} check here failed and is settled. "
+        "A party member has help available for a chosen skill. "
+        "If the player asks to retry now with this help, record the cast, chosen skill and die in one "
+        "private updateCharacterInfo (this is not a bonus on rollCheck), then issue the player's "
+        "rollCheck in the same reply without roller, bonus or updateTime. "
+        "Invite the roll and give no outcome. The engine adds the die itself."
+    )
+    assert note not in Path(checks_state.CHECKS_STATE_PATH).read_text()
+
+
+def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monkeypatch):
+    import json
+    import main
+    from types import SimpleNamespace as Box
+    from core.nql import event_xp
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    history = [dict(role="user", content="I try again.")]
+    party = dict(module="Kiln_Coast", partyMembers=["Pip"], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="Cliffs", currentLocationId="Kiln"))
+    draft = json.dumps(dict(narration="Here.", actions=[_row("updateTime", timeEstimate=5)]))
+    scope = LiveTurnScope()
+    scope.lead_notes = ("Story", "Review")
+    reminder = dict(role="system", content="Private retry fact.")
+    sent = []
+
+    def capture(task, *args, **kw):
+        sent.append((task, kw["messages"]))
+        if task == "T067":
+            text = draft
+        else:
+            assert task == "T065"
+            text = json.dumps(dict(valid=len(sent) == 4, category="other", reason="Try again."))
+        return Box(choices=[Box(message=Box(content=text))], sent_messages=None)
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda history, *a, **kw: list(history))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_turn_retry_note", lambda s, p: reminder["content"] if s.retry_miss else None)
+    for player, due in ((True, False), (True, True), (False, True)):
+        scope.retry_miss = due
+        sent.clear()
+        result = main._review_dm_candidate(
+            None, accepted_history=history, player_input=history[0]["content"], party=party, validation_prompt="V",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None, location_graph=None,
+            module_snapshot=dict(module_name=party["module"], nodes={}, edges={}, read_errors=[]),
+            campaign_end=False, turn_roster={}, player_turn=player)
+        assert result["status"] == "accepted"
+        assert [task for task, _ in sent] == ["T067", "T065"] * 2
+        if not due:
+            ordinary = list(sent)
+        elif player:
+            assert sent == [(task, [*messages, reminder]) for task, messages in ordinary]
+        else:
+            assert all(reminder not in messages for _, messages in sent)
+        assert history == [dict(role="user", content="I try again.")]
