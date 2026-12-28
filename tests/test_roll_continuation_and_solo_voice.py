@@ -9907,6 +9907,121 @@ def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkey
         assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
 
 
+@pytest.mark.parametrize("case", ["kept", "invalid", "wrong key", "no reward", "lost", "lost link", "failure"])
+def test_the_maker_reports_only_observed_puzzle_losses(tmp_path, monkeypatch, case):
+    import json
+
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    room = dict(_FORGE_ROOMS["R001"][1][1], locationId="X02")
+    puzzle = dict(id="PZ0", label="The flue", locationId="X02", xpTier="standard",
+                  rewardItemKey={"kept": "iron_pin", "invalid": "Bad-Key", "wrong key": "tin_pin"}.get(case))
+    if case == "lost link":
+        puzzle["rewardSlot"] = dict(kind="npc", index=0, resolution="standDown")
+    side = {"X001": maker.capture_location_declarations("X001", [room], dict(puzzles=[puzzle]))}
+    assert len(side["X001"]) == 1 and "Bad-Key" not in str(side)
+    path = folder / "module_declaration.json"
+    final = json.loads(path.read_bytes())
+    if case == "lost":
+        final["puzzles"] = []
+    if case in ("kept", "wrong key"):
+        final["puzzleRewardItems"] = {"PZ0": "iron_pin"}
+    path.write_text(json.dumps(final))
+    report = folder / "validation_report.json"
+    report.write_text('{"issues":[]}')
+    if case == "failure":
+        def fail(*args):
+            yield dict(code="partial")
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(maker, "puzzle_losses", fail)
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report}
+    assert write_area_levels(folder, name, normalization=[{"X02": "A02"}],
+                             location_declarations=side) == {}
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report} == before
+    expected = dict(issues=[])
+    if case == "failure":
+        expected["puzzleAdvisories"] = [dict(code="detectorFailed", detector="puzzle_losses")]
+    elif case not in ("kept", "no reward"):
+        code = {"lost": "lostPuzzle", "lost link": "lostPuzzleOccupant"}.get(case, "lostPuzzleItem")
+        expected["puzzleAdvisories"] = [dict(code=code, puzzleId="PZ0", locationId="A02")]
+    assert json.loads(report.read_bytes()) == expected
+
+
+@pytest.mark.parametrize("case", [
+    "lock", "check", "gift", "both", "elsewhere", "pickup", "search", "feature", "reward",
+    "other reward", "namesakes", "unlocked", "readable", "prose", "no stock", "failure",
+])
+def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, monkeypatch, case):
+    import json
+
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    pack = maker.item_pack(name)
+    ring = dict(itemKey="iron_ring", name="Iron ring", description="A simple loop.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    pack["items"] = [ring, dict(ring, itemKey="other_ring", name="Iron ring" if case == "namesakes" else "Other ring")]
+    (folder / "module_items.json").write_text(json.dumps(pack))
+    for path in (folder / "areas").glob("R001*.json"):
+        area = json.loads(path.read_bytes())
+        start, stock = area["locations"][:2]
+        stock["lootItems"] = [dict(itemKey="iron_ring", quantity=0 if case == "no stock" else 1)]
+        if case not in ("check", "gift", "readable"):
+            key = "Iron ring or the latch" if case == "prose" else "Iron ring"
+            start["doors"] = [dict(locked=case != "unlocked", keyname=key)] * 2
+        if case == "feature":
+            stock["features"] = [dict(name="Iron ring", description="On the anvil.")]
+        if case == "readable":
+            stock["typedFacts"] = dict(version=1, readables=[dict(name="Iron ring", summary="A mark.")])
+        path.write_text(json.dumps(area))
+    path = folder / "module_plot_BU.json"
+    plot = json.loads(path.read_bytes())
+    check = dict(locationId="A02", stat="skill:investigation", dc=12)
+    if case in ("check", "both"):
+        done = dict(checks=[dict(check, needs=["iron_ring"])])
+    elif case == "gift":
+        done = dict(handedOver=[dict(locationId="A03", itemKey="iron_ring")])
+    else:
+        done = dict(checks=[check])
+    part = dict(id="ring", label="Examine the forge", done=done)
+    if case in ("pickup", "elsewhere"):
+        part.update(locationId="A02" if case == "pickup" else "A03", done=dict(found=["iron_ring"]))
+    if case == "search":
+        done.update(found=["iron_ring"])
+    plot["plotPoints"][0]["parts"] = [part]
+    path.write_text(json.dumps(plot))
+    if case in ("reward", "other reward"):
+        path = folder / "module_declaration.json"
+        decl = json.loads(path.read_bytes())
+        decl["puzzleRewardItems"] = {"PZ0": "iron_ring" if case == "reward" else "other_ring"}
+        path.write_text(json.dumps(decl))
+    if case == "failure":
+        def fail(*args):
+            yield dict(code="partial")
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(maker, "item_discovery", fail)
+    report = folder / "validation_report.json"
+    report.write_text('{"issues":[]}')
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report}
+    assert write_area_levels(folder, name) == {}
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report} == before
+    expected = dict(issues=[])
+    if case == "failure":
+        expected["itemDiscoveryAdvisories"] = [dict(code="detectorFailed", detector="item_discovery")]
+    elif case in ("lock", "elsewhere", "other reward", "check", "gift", "both"):
+        uses = {"check": ["check"], "gift": ["handedOver"], "both": ["check", "lockName"]}
+        expected["itemDiscoveryAdvisories"] = [dict(code="missingItemDiscovery", locationId="A02",
+                                                    itemKey="iron_ring", uses=uses.get(case, ["lockName"]))]
+    assert json.loads(report.read_bytes()) == expected
+
+
 @pytest.mark.parametrize("case", ["unlinked", "linked", "different", "missing", "partial", "failed"])
 def test_the_maker_reports_unjoined_names_without_deciding_identity(tmp_path, monkeypatch, case):
     import json
@@ -13657,3 +13772,148 @@ def test_the_builder_page_says_for_which_level(salt_road):
         assert html.count('id="build-level"') == 1 and "fetch('/api/toolkit/build-level')" in html
     source = (Path(__file__).parents[1] / "web/web_interface.py").read_text(encoding="utf-8")
     assert source.count("@app.route('/api/toolkit/build-level')") == 1
+
+
+@pytest.mark.parametrize("case", ["direct", "loaded", "fresh", "toolbar", "old", "wrong", "broken", "failed",
+                                  "hurt", "local", "intervening", "toolbar_after_chat", "abandoned"])
+def test_reviewer_only_hears_about_previous_successful_save_action(won_world, monkeypatch, case):
+    import json
+    import main
+    from core.ai import rolling_turn_ids as turns
+    from core.ai.action_handler import process_action
+    from updates.save_game_manager import SaveGameManager
+    from utils.capture import live_provider_call as live
+    from utils.encoding_utils import safe_json_load
+
+    party = safe_json_load("party_tracker.json")
+    party["module"] = "Violet_Kilns"
+    Path("party_tracker.json").write_text(json.dumps(party))
+    turns.HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    history = [dict(role="system", content="Rules")]
+
+    def enter(line):
+        scope = live.LiveTurnScope()
+        monkeypatch.setattr(live, "_active_scope", scope)
+        history.append(turns.accept_player_turn(line, line, scope))
+        main.save_conversation_history(history, strict=True, allow_compression=False)
+
+    enter("Remember the kiln.")
+    manager = SaveGameManager()
+    if case == "toolbar":
+        assert manager.create_save_game()[0]
+    else:
+        if case == "failed":
+            from updates import save_game_manager
+            write = save_game_manager.safe_write_json
+
+            def fail_final(path, data, **kwargs):
+                if Path(path).name == "save_metadata.json" and "save_incomplete" not in data:
+                    return False
+                return write(path, data, **kwargs)
+
+            monkeypatch.setattr(save_game_manager, "safe_write_json", fail_final)
+        result = process_action(dict(action="saveGame", parameters={}), party, {}, history)
+        assert result["response_data"]["save_notice"] == ("Failed to save game" if case == "failed" else "Game saved.")
+
+    if case not in ("direct", "failed"):
+        folder = manager.list_save_games()[0]["save_folder"]
+        if case == "toolbar_after_chat":
+            # Same turn, same included history, different source of the snapshot.
+            folder = "save_20300512_100000"
+            assert manager.create_save_game(save_folder=folder)[0]
+        path = Path(manager.get_save_directory()) / folder / "save_metadata.json"
+        metadata = json.loads(path.read_bytes())
+        if case in ("old", "wrong"):
+            binding = metadata[turns.SAVE_BINDING_KEY]
+            if case == "old":
+                del binding["savedTurn"]
+            else:
+                binding["savedTurn"] = binding["save"]
+            path.write_text(json.dumps(metadata))
+        monkeypatch.setattr(live, "_active_scope", None)
+        ok, why = manager.restore_save_game(folder)
+        assert ok, why
+        history = safe_json_load(turns.HISTORY_PATH)
+        history.append(dict(role="assistant", content="Welcome back."))
+    line = "Save again before crossing." if case == "fresh" else "Cross the bridge."
+    if case == "intervening":
+        history.append(turns.hm.marker("user", "Dice.", turns.hm.CHECK_CONTINUATION))
+    enter(line)
+    if case == "local":
+        import model_config
+        monkeypatch.setattr(model_config, "MODEL_PROVIDER", "lmstudio")
+    if case == "hurt":
+        monkeypatch.setattr(checks_runtime, "LAST_NOTE", "\nScores\n")
+        live.get_live_turn_scope().check_damage_packet = dict(
+            checkNote="Scores\n", turnContent=line, rows=[dict(checkId="h", result=1, effect="hurt")])
+    if case == "broken":
+        turns.SIDECAR_PATH.write_bytes(b"{")
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kwargs):
+        raise Sent(task, kwargs["messages"])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    message = dict(role="system", content="Engine note: the game was saved after the player's previous line; that request is done.")
+    draft = '{"narration":"A bridge.","actions":[]}'
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    for attempt in (0, 1, 2):
+        if attempt == 2:
+            if case == "abandoned":
+                history.pop()  # The loop restores the pre-input history at handback.
+                main.save_conversation_history(history, strict=True, allow_compression=False)
+            enter(line)  # Identical words, independent new player turn.
+        with pytest.raises(Sent) as story:
+            main._get_live_ai_response(history)
+        assert story.value.args[0] == "T067" and message not in story.value.args[1]
+        with pytest.raises(Sent) as review:
+            main.validate_ai_response(draft, line, "Validate", main._snapshot_review_history(history, None)["accepted_history"],
+                                      party, normalization=normal, module_snapshot=dict(module_name=party["module"], nodes={}),
+                                      campaign_end=False, lead_note="Lead", stop_note="Stop")
+        task, messages = review.value.args
+        expected = case in ("direct", "loaded", "fresh", "hurt", "local", "abandoned") and attempt != 2
+        assert task == "T065" and messages.count(message) == int(expected)
+        if expected:
+            index = -4 if case in ("hurt", "local") else -3
+            assert messages[index] == message and messages[index - 1]["content"] == "Stop"
+            if case == "hurt":
+                assert messages[-1] == dict(role="system", content="Engine note: the damage for check result 1 has "
+                                           "already been taken from the sheet. Do not take it again.")
+        assert message not in history
+
+        if attempt == 1 and case in ("loaded", "hurt", "local"):
+            # A travel refusal may ask for a second opinion. Its packet
+            # contains all shared notes, never the T065-only reminder.
+            from types import SimpleNamespace as Box
+            from core.ai.api_client import normalize_local_template_messages
+
+            def refuse(task, *args, **kwargs):
+                if task == "T133":
+                    raise Sent(task, kwargs["messages"])
+                assert task == "T065" and kwargs["messages"] == messages
+                sent = normalize_local_template_messages(messages) if case == "local" else None
+                verdict = json.dumps(dict(valid=False, category="travel", reason="Check the road."))
+                return Box(choices=[Box(message=Box(content=verdict))], sent_messages=sent)
+
+            with monkeypatch.context() as changed, pytest.raises(Sent) as second:
+                changed.setattr(main, "capture_and_fanout", refuse)
+                main.validate_ai_response(
+                    draft, line, "Validate", history, party, normalization=normal,
+                    module_snapshot=dict(module_name=party["module"], nodes={}), campaign_end=False,
+                    lead_note="Lead", stop_note="Stop", travel_second_opinion_scope=live.get_live_turn_scope())
+            shared = messages[:index] + messages[index + 1:]
+            if case == "local":
+                shared = normalize_local_template_messages(shared)
+            assert second.value.args == ("T133", shared)
+
+    if case == "abandoned":
+        # The handback retired only the live receipt. Loading the snapshot
+        # starts from its own boundary again.
+        monkeypatch.setattr(live, "_active_scope", None)
+        assert manager.restore_save_game(folder)[0]
+        history = safe_json_load(turns.HISTORY_PATH)
+        enter(line)
+        assert turns.previous_turn_saved(history)

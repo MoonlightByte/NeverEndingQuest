@@ -315,7 +315,8 @@ def _publication_step(prepare_candidate, builder_holder):
             prepare_candidate.__self__.rename_ids_in_texts(candidate_path, normalization)
         from core.generators.area_levels import write_area_levels
 
-        write_area_levels(candidate_path, final_name, getattr(builder, "npc_identity_decisions", ()), normalization)
+        write_area_levels(candidate_path, final_name, getattr(builder, "npc_identity_decisions", ()),
+                          normalization, location_declarations)
         return registry_bytes
 
     return step
