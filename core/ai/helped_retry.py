@@ -176,7 +176,8 @@ def note(miss, party):
                 f"Engine note: The player's earlier {skill} check here failed and is settled. "
                 "A party member has help available for a chosen skill. "
                 "If the player asks to retry now with this help, record the cast, chosen skill and die in one "
-                "private updateCharacterInfo (this is not a bonus on rollCheck), then issue the player's "
+                "private updateCharacterInfo whose characterName is the character who will roll, naming the caster "
+                "in the change (this is not a bonus on rollCheck), then issue the player's "
                 "rollCheck in the same reply without roller, bonus or updateTime. "
                 "Invite the roll and give no outcome. The engine adds the die itself."
             )

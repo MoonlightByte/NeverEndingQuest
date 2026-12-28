@@ -14103,7 +14103,8 @@ def test_helped_retry_only_after_a_verified_public_miss(check_world, tmp_path, m
         f"Engine note: The player's earlier {skill} check here failed and is settled. "
         "A party member has help available for a chosen skill. "
         "If the player asks to retry now with this help, record the cast, chosen skill and die in one "
-        "private updateCharacterInfo (this is not a bonus on rollCheck), then issue the player's "
+        "private updateCharacterInfo whose characterName is the character who will roll, naming the caster "
+        "in the change (this is not a bonus on rollCheck), then issue the player's "
         "rollCheck in the same reply without roller, bonus or updateTime. "
         "Invite the roll and give no outcome. The engine adds the die itself."
     )
@@ -14159,3 +14160,88 @@ def test_helped_retry_last_for_both_roles_only_on_player_drafts(won_world, monke
         else:
             assert all(reminder not in messages for _, messages in sent)
         assert history == [dict(role="user", content="I try again.")]
+        context = main._dm_review_context(result, history, "I try again.", party_snapshot=party, campaign_end=False)
+        assert context.get("helped_retry", False) is (player and due)
+
+
+@pytest.mark.parametrize("mark", [True, None, "true", 1, False])
+def test_helped_retry_updater_only_for_the_approved_draft(won_world, monkeypatch, mark):
+    """Use the same action and history both ways. The private receipt alone selects the last message."""
+    from copy import deepcopy
+    import json
+    import main
+    from core.managers import effects_state
+    from updates import update_character_info as updater
+
+    Path("schemas").mkdir()
+    schema = Path(__file__).resolve().parents[1] / "schemas" / "char_schema.json"
+    Path("schemas/char_schema.json").write_bytes(schema.read_bytes())
+    party = json.loads(Path("party_tracker.json").read_text())
+    party["worldConditions"].update(time="09:44:00", day=1, month="Springmonth", year=1492)
+    Path("party_tracker.json").write_text(json.dumps(party))
+    effects_state.write_effects_state(dict(schemaVersion=effects_state.EFFECTS_PIPELINE_VERSION,
+                                          pipelineMode="declarative", migration=dict(status="complete")))
+    action = _row("updateCharacterInfo", characterName="Pip", changes="Scout Kira helps Pip.")
+    draft = json.dumps(dict(narration="Your roll.", actions=[action]))
+    history = [dict(role="user", content="I try again.")]
+    reminder = dict(role="system", content=(
+        "For a cast that adds a die to a chosen skill, use operation=add with that skill's die and, "
+        "for a concentration spell, set effect.concentration=true and effect.caster to the caster's "
+        "full name even though the engine writes the concentration record."))
+    calls = []
+
+    class Captured(BaseException):
+        pass
+
+    def capture(task, *args, **kwargs):
+        calls.append((task, deepcopy(kwargs["messages"])))
+        if mark is True and len(calls) == 2:
+            from types import SimpleNamespace as Box
+            return Box(choices=[Box(message=Box(content='{"effectChange":{"operation":"invalid"}}'))])
+        raise Captured()
+
+    monkeypatch.setattr(updater, "capture_and_fanout", capture)
+    for value in (None, mark, None):
+        review = dict(candidate=draft, review_feedback=[], player_turn=True)
+        if value is not None:
+            review["helped_retry"] = value
+        context = main._dm_review_context(review, history, "I try again.", party_snapshot=party, campaign_end=False)
+        with pytest.raises(Captured):
+            main.process_ai_response(draft, deepcopy(party), {}, deepcopy(history),
+                                     review_context=context, turn_roster={})
+    if mark is True:
+        task, repair = calls.pop(2)
+        assert task == "T079" and repair[-1] == reminder and repair.count(reminder) == 1
+        assert repair[-2]["role"] == "user"
+        assert repair[-2]["content"].startswith(calls[1][1][-2]["content"] + "\n")
+    assert [task for task, _ in calls] == ["T079"] * 3
+    before, sent, after = [messages for _, messages in calls]
+    assert before == after and reminder not in before
+    assert before[-1]["content"] == "Changes to make: Scout Kira helps Pip."
+    assert sent == (before + [reminder] if mark is True else before)
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_helped_retry_deferred_sheet_steps(won_world, monkeypatch, sent):
+    import json
+    from core.ai import action_handler
+    from core.managers import effects_runtime
+
+    party = json.loads(Path("party_tracker.json").read_text())
+    change = _row("updateCharacterInfo", characterName="Pip", changes="Help.", castingResource={})
+    actions = [change, _row("createEncounter")]
+    payments = action_handler.stage_encounter_payments(actions)
+    if sent:
+        payments["helped_retry"] = True
+    capture = Mock(return_value={"status": "continue"})
+    monkeypatch.setattr(action_handler, "process_action", capture)
+    assert action_handler._pay_encounter(payments, party, {}, [], None, {}) is None
+    assert capture.call_args.kwargs.get("helped_retry", False) is sent
+    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=0)
+
+    capture = Mock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(effects_runtime, "_update_character_info_unlocked", capture)
+    with pytest.raises(RuntimeError, match="captured"):
+        action_handler.prepare_carried_changes([change], party, actions=actions, helped_retry=sent)
+    assert capture.call_args.kwargs.get("helped_retry", False) is sent
+    assert capture.call_args.kwargs["action_context"] == dict(actions=actions, current_index=0)

@@ -1035,7 +1035,7 @@ def _chain_reserved_ids(sheet_chain):
     return genesis.held_ids(sheets, containers)
 
 
-def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None):
+def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None, helped_retry=False):
     """Work out the sheet changes a settlement carries, in their order, and
     write nothing: event_xp.commit writes them with the payment. A change the
     rules refuse, or one with no usable answer, raises, and nothing of the
@@ -1055,6 +1055,7 @@ def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat
                 base_sheet=sheet_chain.get(_sheet_chain_key(_resolve_character(name)[2])),
                 reserved_ids=_chain_reserved_ids(sheet_chain),
                 action_context={"actions": copy.deepcopy(actions), "current_index": actions.index(change)},
+                **({"helped_retry": True} if helped_retry is True else {}),
                 post_combat=post_combat,
             )
             for field in ("experience_points", "exp_required_for_next_level", "levelUpsPending"):
@@ -6636,6 +6637,7 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
             payments["actions"][index], party_tracker_data, location_data, conversation_history,
             invocation_claim=invocation_claim,
             action_context={"actions": copy.deepcopy(payments["actions"]), "current_index": index},
+            **({"helped_retry": True} if payments.get("helped_retry") is True else {}),
             turn_roster=turn_roster,
             opening_hold=opening_hold,
         )
@@ -7011,6 +7013,7 @@ def process_action(
     post_combat_encounter=None,
     encounter_payments=None,
     opening_hold=None,
+    helped_retry=False,
 ):
     """Process an action based on its type
 
@@ -8058,6 +8061,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     casting_resource=parameters.get("castingResource"),
                     post_combat=post_combat_encounter,
                     opening_hold=opening_hold,
+                    **({"helped_retry": True} if helped_retry is True else {}),
                 )
                 debug(f"STATE_CHANGE: effects-aware character update returned {success}", category="character_updates")
                 if success:
