@@ -6646,6 +6646,18 @@ def validate_ai_response(
         )
     if damage_reminder:
         validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": damage_reminder}]
+    # The travel second opinion keeps the original packet, including any
+    # damage reminder. Only T065 gets the completed-save fact before the pair.
+    from core.ai.rolling_turn_ids import previous_turn_saved
+
+    appeal_messages = validation_messages_to_send
+    if previous_turn_saved(conversation_history):
+        validation_messages_to_send = list(appeal_messages)
+        pair_index = len(appeal_messages) - (3 if _val_provider == "lmstudio" else 2) - int(bool(damage_reminder))
+        validation_messages_to_send.insert(pair_index, {
+            "role": "system",
+            "content": "Engine note: the game was saved after the player's previous line; that request is done.",
+        })
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
         try:
@@ -6841,11 +6853,13 @@ def validate_ai_response(
                     and travel_second_opinion_scope is not None
                     and travel_second_opinion_scope.claim_travel_second_opinion()
                 ):
-                    # The current verdict has not entered feedback. Reuse the
-                    # judged packet, including any Local/Custom template repair.
+                    # sent_messages is set only on a Local/Custom template
+                    # repair. Apply that same repair to the T133 packet.
                     second_messages = getattr(validation_result, "sent_messages", None)
                     if not isinstance(second_messages, list):
-                        second_messages = validation_messages_to_send
+                        second_messages = appeal_messages
+                    elif appeal_messages is not validation_messages_to_send:
+                        second_messages = api_client.normalize_local_template_messages(appeal_messages)
                     try:
                         require_current_invocation(invocation_claim)
                         second_result = capture_and_fanout(

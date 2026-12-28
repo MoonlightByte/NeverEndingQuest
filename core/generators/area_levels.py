@@ -56,7 +56,7 @@ def _levels(order, paid, first, last):
     return levels
 
 
-def write_area_levels(folder, module, identity_decisions=(), normalization=()):
+def write_area_levels(folder, module, identity_decisions=(), normalization=(), location_declarations=None):
     """Put the levels into the finished files of ``module`` in ``folder``. {areaId: level}, or {} when all stays as it is."""
     from core.generators.module_generator import _write_typed_loot
     from utils.transient_filesystem import ReadOnlySaveStop
@@ -77,7 +77,19 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=()):
             repeats = list(unlinked_appearances(folder, module, identity_decisions, normalization))
         except Exception:
             repeats = [dict(code="detectorFailed", detector="unlinked_appearances")]
-        if notes or repeats:
+        try:
+            from core.generators.module_generator import puzzle_losses
+
+            losses = list(puzzle_losses(folder, location_declarations, normalization))
+        except Exception:
+            losses = [dict(code="detectorFailed", detector="puzzle_losses")]
+        try:
+            from core.generators.module_generator import item_discovery
+
+            missing = list(item_discovery(folder))
+        except Exception:
+            missing = [dict(code="detectorFailed", detector="item_discovery")]
+        if notes or repeats or losses or missing:
             try:
                 path = folder / "validation_report.json"
                 report = json.loads(path.read_bytes()) if path.exists() else {}
@@ -85,6 +97,10 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=()):
                     report["trapAdvisories"] = notes
                 if repeats:
                     report["npcAdvisories"] = repeats
+                if losses:
+                    report["puzzleAdvisories"] = losses
+                if missing:
+                    report["itemDiscoveryAdvisories"] = missing
                 _write_typed_loot({path: report}, folder, None)
             except ReadOnlySaveStop:
                 raise
