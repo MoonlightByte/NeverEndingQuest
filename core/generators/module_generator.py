@@ -1520,6 +1520,66 @@ def puzzle_losses(folder, location_declarations, normalization):
                 yield dict(code="lostPuzzleItem", puzzleId=key, locationId=place)
 
 
+def item_discovery(folder):
+    """Flag stock with a use but no local pickup, feature or puzzle link.
+
+    A lock names a possible key, not a required solution. Only compare
+    whole, unique catalog labels. Never interpret a key hint, search text
+    or recipe, or infer a need from a readable alone.
+    """
+    from collections import defaultdict
+    from core.generators.quest_writer import Adventure
+    from core.validation import module_items
+    from core.validation.module_hazards import validate_entries
+    from utils import quest_parts
+
+    path = folder / module_items.PACK_FILE
+    if not path.is_file():
+        return
+    adv = Adventure(folder)
+    valid, _ = module_items.accepted_items(adv.pack, path)
+    counts = Counter(adv.items.values())
+    labels = {name: key for key, name in adv.items.items() if key in valid and counts[name] == 1}
+    uses, stock, local = defaultdict(set), set(), set()
+    for place, room in adv.rooms.items():
+        rows = room.get("lootItems") or []
+        keys = module_items.item_keys(rows)
+        for row in rows:
+            if not module_items.loot_row_issue(row, valid, keys):
+                stock.add((place, row["itemKey"]))
+        locks = [door for door in room.get("doors") or [] if door.get("locked") is True]
+        locks.extend((room.get("typedFacts") or {}).get("locks") or [])
+        for lock in locks:
+            if lock.get("keyname") in labels:
+                uses[labels[lock["keyname"]]].add("lockName")
+        # T134 writes a named feature where it puts a new thing.
+        for feature in room.get("features") or []:
+            if isinstance(feature, dict) and feature.get("name") in labels:
+                local.add((place, labels[feature["name"]]))
+
+    for parts in quest_parts.declared(adv.plot).values():
+        for part in parts.values():
+            ways = quest_parts.ways(part)
+            for check in ways.get("checks", ()):
+                for key in quest_parts.things(check):
+                    uses[key].add("check")
+            for gift in ways.get("handedOver", ()):
+                uses[gift["itemKey"]].add("handedOver")
+            # A pickup may share its part with a search in that room.
+            for key in ways.get("found", ()):
+                local.update((place, key) for place in quest_parts.rooms(part))
+
+    rewards = adv.declaration.get("puzzleRewardItems") or {}
+    if rewards:
+        puzzles, _ = validate_entries(adv.declaration.get("puzzles") or [], "puzzles", adv.rooms)
+        for row in puzzles:
+            if "rewardOccupant" not in row:
+                local.add((row["locationId"], rewards.get(row["id"])))
+    for place, key in sorted(stock - local):
+        if uses.get(key):
+            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key, uses=sorted(uses[key]))
+
+
 def trap_hazards(folder, areas):
     """Report possible gaps after repairs, id changes and declaration fallback.
 

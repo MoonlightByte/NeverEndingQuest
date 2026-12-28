@@ -83,7 +83,13 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
             losses = list(puzzle_losses(folder, location_declarations, normalization))
         except Exception:
             losses = [dict(code="detectorFailed", detector="puzzle_losses")]
-        if notes or repeats or losses:
+        try:
+            from core.generators.module_generator import item_discovery
+
+            missing = list(item_discovery(folder))
+        except Exception:
+            missing = [dict(code="detectorFailed", detector="item_discovery")]
+        if notes or repeats or losses or missing:
             try:
                 path = folder / "validation_report.json"
                 report = json.loads(path.read_bytes()) if path.exists() else {}
@@ -93,6 +99,8 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
                     report["npcAdvisories"] = repeats
                 if losses:
                     report["puzzleAdvisories"] = losses
+                if missing:
+                    report["itemDiscoveryAdvisories"] = missing
                 _write_typed_loot({path: report}, folder, None)
             except ReadOnlySaveStop:
                 raise

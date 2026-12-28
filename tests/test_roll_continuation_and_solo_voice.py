@@ -9951,6 +9951,77 @@ def test_the_maker_reports_only_observed_puzzle_losses(tmp_path, monkeypatch, ca
     assert json.loads(report.read_bytes()) == expected
 
 
+@pytest.mark.parametrize("case", [
+    "lock", "check", "gift", "both", "elsewhere", "pickup", "search", "feature", "reward",
+    "other reward", "namesakes", "unlocked", "readable", "prose", "no stock", "failure",
+])
+def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, monkeypatch, case):
+    import json
+
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    pack = maker.item_pack(name)
+    ring = dict(itemKey="iron_ring", name="Iron ring", description="A simple loop.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    pack["items"] = [ring, dict(ring, itemKey="other_ring", name="Iron ring" if case == "namesakes" else "Other ring")]
+    (folder / "module_items.json").write_text(json.dumps(pack))
+    for path in (folder / "areas").glob("R001*.json"):
+        area = json.loads(path.read_bytes())
+        start, stock = area["locations"][:2]
+        stock["lootItems"] = [dict(itemKey="iron_ring", quantity=0 if case == "no stock" else 1)]
+        if case not in ("check", "gift", "readable"):
+            key = "Iron ring or the latch" if case == "prose" else "Iron ring"
+            start["doors"] = [dict(locked=case != "unlocked", keyname=key)] * 2
+        if case == "feature":
+            stock["features"] = [dict(name="Iron ring", description="On the anvil.")]
+        if case == "readable":
+            stock["typedFacts"] = dict(version=1, readables=[dict(name="Iron ring", summary="A mark.")])
+        path.write_text(json.dumps(area))
+    path = folder / "module_plot_BU.json"
+    plot = json.loads(path.read_bytes())
+    check = dict(locationId="A02", stat="skill:investigation", dc=12)
+    if case in ("check", "both"):
+        done = dict(checks=[dict(check, needs=["iron_ring"])])
+    elif case == "gift":
+        done = dict(handedOver=[dict(locationId="A03", itemKey="iron_ring")])
+    else:
+        done = dict(checks=[check])
+    part = dict(id="ring", label="Examine the forge", done=done)
+    if case in ("pickup", "elsewhere"):
+        part.update(locationId="A02" if case == "pickup" else "A03", done=dict(found=["iron_ring"]))
+    if case == "search":
+        done.update(found=["iron_ring"])
+    plot["plotPoints"][0]["parts"] = [part]
+    path.write_text(json.dumps(plot))
+    if case in ("reward", "other reward"):
+        path = folder / "module_declaration.json"
+        decl = json.loads(path.read_bytes())
+        decl["puzzleRewardItems"] = {"PZ0": "iron_ring" if case == "reward" else "other_ring"}
+        path.write_text(json.dumps(decl))
+    if case == "failure":
+        def fail(*args):
+            yield dict(code="partial")
+            raise RecursionError("private detail")
+
+        monkeypatch.setattr(maker, "item_discovery", fail)
+    report = folder / "validation_report.json"
+    report.write_text('{"issues":[]}')
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report}
+    assert write_area_levels(folder, name) == {}
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p != report} == before
+    expected = dict(issues=[])
+    if case == "failure":
+        expected["itemDiscoveryAdvisories"] = [dict(code="detectorFailed", detector="item_discovery")]
+    elif case in ("lock", "elsewhere", "other reward", "check", "gift", "both"):
+        uses = {"check": ["check"], "gift": ["handedOver"], "both": ["check", "lockName"]}
+        expected["itemDiscoveryAdvisories"] = [dict(code="missingItemDiscovery", locationId="A02",
+                                                    itemKey="iron_ring", uses=uses.get(case, ["lockName"]))]
+    assert json.loads(report.read_bytes()) == expected
+
+
 @pytest.mark.parametrize("case", ["unlinked", "linked", "different", "missing", "partial", "failed"])
 def test_the_maker_reports_unjoined_names_without_deciding_identity(tmp_path, monkeypatch, case):
     import json
