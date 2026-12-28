@@ -338,23 +338,25 @@ def for_turn(party, scope=None):
     from core.managers.check_hazards import place_of
 
     place = place_of(party) or ()
+    empty = TurnDoors(place, ({}, {}), ())
     if scope is None:
-        return _snapshot(place)
+        return _snapshot(place) or empty
     if scope.door_turn is None or scope.door_turn.place != place:
-        scope.door_turn = _snapshot(place)
+        # Only an unreadable snapshot can fall back to this input's committed opening.
+        opened = scope.door_opening
+        scope.door_turn = _snapshot(place) or (opened if opened and opened.place == place else empty)
     return scope.door_turn
 
 
 def _snapshot(place):
-    # An empty snapshot must not trigger another read in project().
     empty = TurnDoors(place, ({}, {}), ())
     if not place:
         return empty
     module, here = place
     display = {}
     view = read_view(module, display=display, remember=True)
-    if not view:
-        return empty
+    if view is None:
+        return None
     declared, rows = view
     if any(not isinstance(row, dict) or not isinstance(row.get("pair"), dict)
            or not isinstance(row.get("from"), str) or not isinstance(row.get("methodId"), str)
@@ -478,7 +480,7 @@ def receipt(entry, scored):
     return None
 
 
-def settle(entry, answer, result):
+def settle(entry, answer, result, scope=None):
     """Return None only when a readable declaration no longer has this pair."""
     from core.managers import check_damage, checks_runtime
 
@@ -520,9 +522,13 @@ def settle(entry, answer, result):
         settlement = checks_runtime.CheckSettlement(entry, scored) if scored.ok else None
         # The win is for this door only. It is neither a free-standing check at
         # the place nor evidence for a quest, an occupant or a stealth attempt.
+        door = receipt(entry, scored)
         result["settled"] = checks_state.complete_pending(
-            entry, line, settlement=settlement, failed=scored.success is False, door=receipt(entry, scored))
+            entry, line, settlement=settlement, failed=scored.success is False, door=door)
     if result["settled"] and settlement:
+        if scope is not None and door and scored.success:
+            key, row = door
+            scope.door_opening = TurnDoors(place, ({params["doorId"]: bound["pair"]}, {key: row}), ())
         result["settlement"] = settlement
         checks_runtime._show_check_receipt(card, stat=scored.stat)
     return result

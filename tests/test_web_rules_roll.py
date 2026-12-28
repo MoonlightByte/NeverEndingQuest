@@ -11818,6 +11818,53 @@ def test_door_turn_keeps_one_view_despite_mirror_errors(keyed_pair, door_mirror_
     assert g.bits() == [locked, locked]
 
 
+@pytest.mark.parametrize("case", ["denied", "denied_and_unwritten", "removed", "miss"])
+def test_door_result_uses_committed_face_on_unreadable_snapshot(keyed_pair, monkeypatch, case):
+    import json
+    from core.ai.conversation_utils import compress_json_data
+    from core.managers import check_doors
+    from utils import completed_scenes
+    from utils.capture import live_provider_call
+
+    g = keyed_pair
+    scope = live_provider_call.LiveTurnScope()
+    monkeypatch.setattr(live_provider_call, "get_live_turn_scope", lambda: scope)
+    party = g.party()
+    cached = [dict(role="system", content="Current Location:\n" + compress_json_data(g.rooms[0]))]
+    assert g.asks(**g.force)["pending"]
+    if case == "denied_and_unwritten":
+        monkeypatch.setattr(check_doors, "_publish", lambda *args: None)
+    g.answers("1" if case == "miss" else "20")
+    assert g.bits() == [case in ("miss", "denied_and_unwritten")] * 2
+    current = json.loads(g.live.read_bytes())["locations"][0]
+    if case == "removed":
+        g.install()
+    else:
+        read = check_doors._read
+
+        def deny(path):
+            if path.name == "module_declaration.json":
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(check_doors, "_read", deny)
+    turn = check_doors.for_turn(party, scope)
+    if case == "removed":
+        assert not turn.view[0]
+        return
+    for _ in range(2):
+        assert check_doors.for_turn(party, scope) is turn
+        message, = check_doors.with_live_methods(cached, turn=turn)
+        story = json.loads(message["content"].split("\n", 1)[1])
+        review = completed_scenes.project(g.module, current, door_turn=turn)
+        assert story["doors"] == review["doors"]
+        assert [slot["locked"] for slot in story["doors"]] == [case == "miss", True]
+        assert not turn.notes
+    assert not check_doors.for_turn(party, live_provider_call.LiveTurnScope()).view[0]
+    g.tracker(currentLocationId="M02")
+    assert not check_doors.for_turn(g.party(), scope).view[0]
+
+
 def test_door_turn_unavailable_read_is_shared(keyed_pair, monkeypatch):
     from core.ai.conversation_utils import compress_json_data
     from core.managers import check_doors
