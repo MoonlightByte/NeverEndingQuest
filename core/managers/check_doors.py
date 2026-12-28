@@ -86,7 +86,7 @@ def _face(face, room):
     return dict(face, methods=methods, kind=door["type"], lockDC=door.get("lockDC"), breakDC=door.get("breakDC"))
 
 
-def pairs(module, root="."):
+def pairs(module, root=".", *, display=None):
     """None means unavailable. Only a known absence or invalid declaration gives {}."""
     from utils.completed_scenes import _direct, _folder
 
@@ -126,11 +126,16 @@ def pairs(module, root="."):
                 if slot in seen or edge in seen or edge in hidden:
                     return {}
                 seen.update((slot, edge))
-                faces[start] = _face(face, rooms[start][1])
+                room = rooms[start][1]
+                faces[start] = _face(face, room)
                 if played[master] is not None:
-                    slot = played[master][start]["doors"][face["doorIndex"]]
+                    room = played[master][start]
+                    slot = room["doors"][face["doorIndex"]]
                     if not _same_slot(faces[start], slot):
                         return {}
+                if display is not None:
+                    # Display names must never enter the saved identity of a check.
+                    display[key, start] = room["doors"][face["doorIndex"]]
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
         return result
@@ -142,10 +147,10 @@ def pairs(module, root="."):
         return None
 
 
-def read_view(module, root="."):
+def read_view(module, root=".", *, display=None):
     """One optional read for one decision. No usable view means no overlay."""
     try:
-        declared = pairs(module, root)
+        declared = pairs(module, root, display=display)
         if declared is None:
             return None
         if not declared:
@@ -170,6 +175,56 @@ def _opened(pair, rows):
         if method and type(row.get("total")) is int and row["total"] >= method["dc"]:
             return True
     return False
+
+
+_METHOD_RULE = (
+    "Only when attempting to open this locked door by a listed method, put its doorId and that methodId "
+    "on rollCheck with the listed stat and DC. Leave both IDs off all other checks. Describe only the "
+    "attempt and let the engine decide after the roll whether the door opens."
+)
+
+
+def with_methods(messages, party):
+    """Append current-face methods only to the outgoing draft or review."""
+    from core.managers.check_hazards import place_of
+
+    place = place_of(party)
+    if not place:
+        return messages
+    module, here = place
+    display = {}
+    view = read_view(module, display=display)
+    if not view:
+        return messages
+    declared, rows = view
+    # An unreadable outcome cannot establish that a new attempt is available.
+    if any(not isinstance(row, dict) or not isinstance(row.get("pair"), dict)
+           or not isinstance(row.get("from"), str) or not isinstance(row.get("methodId"), str)
+           or type(row.get("success")) is not bool or type(row.get("total")) is not int
+           for row in rows.values()):
+        return messages
+    notes = []
+    for key, pair in declared.items():
+        face = pair["faces"].get(here)
+        if not face or not face["methods"] or _opened(pair, rows):
+            continue
+        slot = display[key, here]
+        name = slot.get("name")
+        if not slot["locked"] or not isinstance(name, str) or not name.strip():
+            continue
+        methods = [dict(methodId=method, stat=data["stat"], dc=data["dc"])
+                   for method, data in face["methods"].items()]
+        fact = dict(doorId=key, name=name, locked=True, methods=methods)
+        notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
+    return [*messages, *notes] if notes else messages
+
+
+def with_live_methods(messages):
+    try:
+        party = _read(Path("party_tracker.json"))
+    except Exception:
+        return messages
+    return with_methods(messages, party)
 
 
 def roads(module, root="."):

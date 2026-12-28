@@ -11382,3 +11382,175 @@ def test_door_pair_missing_binding_is_the_ordinary_result(door_pair, remaining):
     g.answers("20")
     assert actual == checks_state.load_checks_state()
     assert actual["placeWon"] and len(actual["results"]) == 1
+
+
+@pytest.mark.parametrize("state", [
+    "absent", "empty", "missing_methods", "no_methods", "bad_dc", "bad_stat", "no_name",
+    "other_room", "played_open", "bad_slot", "bad_ledger", "bad_result", "unreadable", "bad_json",
+])
+def test_door_methods_no_offer_keeps_both_requests(door_pair, monkeypatch, state):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors, checks_state
+
+    g = door_pair
+    declaration = g.master.parents[1] / "module_declaration.json"
+    if state == "absent":
+        declaration.unlink()
+    elif state == "empty":
+        g.install()
+    elif state == "missing_methods":
+        del g.pair["faces"][0]["methods"]
+        g.install(g.pair)
+    elif state == "no_methods":
+        g.pair["faces"][0]["methods"] = []
+        g.install(g.pair)
+    elif state == "bad_stat":
+        g.pair["faces"][0]["methods"][0]["stat"] = "wrong"
+        g.install(g.pair)
+    elif state == "other_room":
+        g.tracker(currentLocationId="M03")
+    elif state in ("bad_dc", "no_name", "played_open", "bad_slot"):
+        slot = g.rooms[0]["doors"][0]
+        path = g.master
+        if state == "bad_dc":
+            slot["breakDC"] = True
+        elif state == "no_name":
+            slot.pop("name")
+        else:
+            path = g.master.with_name("SM001.json")
+            slot.update({"locked": False} if state == "played_open" else {"lockDC": 16})
+        path.write_text(json.dumps(dict(locations=g.rooms)))
+    elif state == "bad_ledger":
+        checks_state.write_checks_state({"doorChecks": []})
+    elif state == "bad_result":
+        checks_state.write_checks_state({"doorChecks": {"prior": {"success": True}}})
+    elif state == "bad_json":
+        declaration.write_text("{")
+    else:
+        read = check_doors._read
+
+        def deny(path):
+            if path.name == declaration.name:
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(check_doors, "_read", deny)
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    messages = [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
+    assert check_doors.with_live_methods(messages) is messages
+    assert check_doors.with_methods(messages, party) is messages
+    assert len(messages) == 2
+
+
+def test_door_methods_old_save_without_pairs(door_pair):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors, checks_state
+    from updates.save_game_manager import SaveGameManager
+
+    g, saves = door_pair, SaveGameManager()
+    declaration = g.master.parents[1] / "module_declaration.json"
+    declaration.write_text(json.dumps(dict(format="neq-module-declaration", version=1)))
+    assert g.asks()["pending"]
+    before = checks_state.load_checks_state()
+    assert "doorChecks" not in before
+    assert saves.create_save_game("Before doors")[0]
+    g.answers("20")
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert checks_state.load_checks_state() == before
+    assert check_doors.with_live_methods([]) == []
+    assert check_doors.with_methods([], json.loads(Path("party_tracker.json").read_bytes())) == []
+    g.answers("20")
+    assert checks_state.load_checks_state()["placeWon"]
+
+
+def test_door_methods_last_in_draft_and_review(door_pair, monkeypatch):
+    import json
+    from pathlib import Path
+    import main
+
+    class Sent(BaseException):
+        pass
+
+    def capture(task, *args, **kw):
+        raise Sent(task, kw["messages"])
+
+    g = door_pair
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(main, "current_location_data", lambda *a, **kw: dict(g.rooms[0], description="A mill."))
+    history = [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
+    draft = json.dumps(dict(narration="Here.", actions=[]))
+    normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    with pytest.raises(Sent) as story:
+        main._get_live_ai_response(history, lead_note="Lead")
+    with pytest.raises(Sent) as review:
+        main.validate_ai_response(draft, "Go on.", "Validate", [], party, normalization=normal,
+                                  module_snapshot=dict(module_name=g.module, nodes={}),
+                                  campaign_end=False, lead_note="Lead")
+    expected = dict(role="system", content=(
+        '{"doorId":"crossing","name":"A","locked":true,"methods":['
+        '{"methodId":"force","stat":"check:strength","dc":12},'
+        '{"methodId":"pick","stat":"skill:investigation","dc":15}]}\n'
+        'Only when attempting to open this locked door by a listed method, put its doorId and that methodId '
+        'on rollCheck with the listed stat and DC. Leave both IDs off all other checks. Describe only the '
+        'attempt and let the engine decide after the roll whether the door opens.'))
+    for sent, task in ((story, "T067"), (review, "T065")):
+        called, messages = sent.value.args
+        assert called == task
+        assert messages[-1] == expected and messages.count(expected) == 1
+    assert history == [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
+
+
+def test_door_methods_two_locks_and_return(door_pair):
+    import json
+    from core.managers import check_doors
+    from updates.save_game_manager import SaveGameManager
+
+    g = door_pair
+    g.rooms[0]["connectivity"].append("M03")
+    gate = dict(g.rooms[0]["doors"][0], name="West", lockDC=17)
+    g.rooms[0]["doors"].append(gate)
+    g.rooms.append(dict(locationId="M03", connectivity=["M01"], doors=[gate]))
+    second = dict(id="west", faces=[dict(f, locationId=a, to=b, doorIndex=i) for f, (a, b, i) in
+                  zip(g.pair["faces"], [("M01", "M03", 2), ("M03", "M01", 0)])])
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    g.install(g.pair, second)
+
+    def offers():
+        return [json.loads(m["content"].splitlines()[0]) for m in check_doors.with_live_methods([])]
+
+    first, west = offers()
+    assert first["name"] == "A" and west["name"] == "West"
+    assert west["methods"][1] == dict(methodId="pick", stat="skill:investigation", dc=17)
+    assert g.asks(**g.force)["pending"]
+    g.answers("1")
+    assert offers() == [first, west]
+    assert g.asks(**g.force)["pending"]
+    g.answers("20")
+    assert offers() == [west]
+    g.tracker(currentLocationId="M02")
+    assert offers() == []
+    assert g.cross() == {("M01", "M02"): True, ("M02", "M01"): True,
+                         ("M01", "M03"): False, ("M03", "M01"): False}
+    saves = SaveGameManager()
+    assert saves.create_save_game("After the crossing")[0]
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert offers() == []
+    g.tracker(currentLocationId="M01")
+    assert offers() == [west]
+
+
+def test_door_methods_in_both_roll_check_signatures():
+    from pathlib import Path
+
+    prompts = Path(__file__).resolve().parents[1] / "prompts"
+    for stem, hazard, suffix in (
+        ("system_prompt", '"hazardId": string?', ', "doorId": string?, "methodId": string?'),
+        ("validation/validation_prompt", '"hazardId":str?', ',"doorId":str?,"methodId":str?'),
+    ):
+        for ending, anchor in ((".txt", "Optional hazardId: string"), ("_compressed.txt", hazard)):
+            text = (prompts / (stem + ending)).read_text(encoding="utf-8")
+            assert text.count(anchor + suffix) == text.count(suffix) == 1

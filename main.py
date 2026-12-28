@@ -6658,6 +6658,8 @@ def validate_ai_response(
             "role": "system",
             "content": "Engine note: the game was saved after the player's previous line; that request is done.",
         })
+    from core.managers import check_doors
+    validation_messages_to_send = check_doors.with_methods(validation_messages_to_send, party_tracker_data)
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
         try:
@@ -10888,6 +10890,8 @@ def _get_ai_response_impl(
         messages_to_send = [*messages_to_send, {"role": "user", "content": lead_note}]
     if damage_reminder:
         messages_to_send = [*messages_to_send, {"role": "system", "content": damage_reminder}]
+    from core.managers import check_doors
+    messages_to_send = check_doors.with_live_methods(messages_to_send)
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
