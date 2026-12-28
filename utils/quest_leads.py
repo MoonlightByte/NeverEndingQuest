@@ -641,7 +641,7 @@ def _untaken(main, side, atlas, level, authored, root) -> Optional[str]:
         for start in sorted(atlas.known):
             fresh = [end for end in atlas.snapshot["edges"].get(start, ())
                      if end in nodes and not atlas.been(end) and end not in told | hard and end in atlas.with_area
-                     and atlas.area_level(end) < way["recommendedLevel"] and not _secret(nodes, marks, walked, start, end)]
+                     and atlas.area_level(end) < way["recommendedLevel"] and not _secret(nodes, marks, walked, start, end, atlas.snapshot)]
             road = _quickest(roads, here, start, ticks, one=True) if fresh and start != here else []
             if start not in atlas.with_area or start != here and not road:
                 continue
@@ -682,7 +682,7 @@ def _ways(module, _, party, live, folder, authored, root):
             for way in entry[FIELD]["waypoints"] if _too_hard(way, level)}
 
     def secret(key):
-        return _secret(nodes, marks, walked, here, key)
+        return _secret(nodes, marks, walked, here, key, atlas.snapshot)
 
     if marks is None and any(map(secret, near)):
         return None  # the door rule cannot tell which ways are honest: a short list would deny them
@@ -952,7 +952,7 @@ def _made(rows, authored, atlas, spent, root, *, active=()) -> Tuple[Dict[str, d
     seen = quest_parts.Seen(atlas.module, (), root=root)
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
     roads = {start: {end for end in atlas.snapshot["edges"].get(start, ())
-                     if end in nodes and not _secret(nodes, marks, walked, start, end)} for start in nodes}
+                     if end in nodes and not _secret(nodes, marks, walked, start, end, atlas.snapshot)} for start in nodes}
 
     def reached(without=None):
         """The places that the party can get to, also without passing through this one."""
@@ -1077,7 +1077,9 @@ def _made(rows, authored, atlas, spent, root, *, active=()) -> Tuple[Dict[str, d
     return {key: waypoint(key, end, begins.get(key)) for key, end in {**out, **errands}.items()}, behind
 
 
-def _secret(nodes, marks, walked, start, end) -> bool:
+def _secret(nodes, marks, walked, start, end, snapshot=None) -> bool:
+    if snapshot and [start, end] in snapshot.get("openDoorEdges", ()):
+        return False
     if frozenset((start, end)) in walked:
         return False
     # Without the author's list a secret door at either end may stand on this way.
@@ -1166,7 +1168,9 @@ class _Atlas:
             return  # a save from before the engine's map
         if not _party_stands(party, live, "loc:%s/%s" % (module, here)):
             return  # the engine and the tracker disagree about the party's place
-        self.snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
+        from core.managers.check_doors import passage_snapshot
+        snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
+        self.snapshot = passage_snapshot(module, snapshot, folder.parent.parent)
         self.nodes = nodes = self.snapshot["nodes"]
         invalid = set(self.snapshot["invalid_location_ids"])
         if (self.snapshot["read_errors"] or here not in nodes or here in invalid
@@ -1273,7 +1277,7 @@ def _roads(module, snapshot, known, live) -> Dict[str, Set[str]]:
         for end in snapshot["edges"].get(start, ()):
             if end not in known or end == start:
                 continue
-            if frozenset((start, end)) in walked or (
+            if [start, end] in snapshot.get("openDoorEdges", ()) or frozenset((start, end)) in walked or (
                     end in stated and not _barred(nodes[start]) and not _barred(nodes[end])):
                 out.setdefault(start, set()).add(end)
     return out

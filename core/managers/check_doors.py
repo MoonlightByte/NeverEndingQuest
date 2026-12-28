@@ -1,0 +1,314 @@
+# SPDX-FileCopyrightText: 2026 MoonlightByte
+# SPDX-License-Identifier: Fair-Source-1.0
+# License: See LICENSE file in the repository root
+
+"""Two faces of one declared barrier. No inference from names, checks or paths."""
+
+import json
+from pathlib import Path
+
+from core.managers import checks_state
+from core.nql import checks
+
+
+def _read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _present(path):
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _rooms(folder):
+    from utils.completed_scenes import _direct
+
+    rooms = {}
+    for parent in (folder, _direct(folder, "areas")):
+        if not _present(parent):
+            continue
+        for path in parent.iterdir():
+            if not path.name.endswith("_BU.json"):
+                continue
+            if parent == folder and path.name.startswith(("module_", "map_", "party_")):
+                continue
+            area = _read(_direct(parent, path.name))
+            if not isinstance(area, dict) or not isinstance(area.get("locations"), list):
+                continue
+            for room in area["locations"]:
+                key = room["locationId"]
+                rooms[key] = None if key in rooms else (path, room)
+    return rooms
+
+
+def _played_rooms(folder, master):
+    """Follow the area reader's subdirectory, then legacy root preference."""
+    from utils.completed_scenes import _direct
+
+    name = master.name.removesuffix("_BU.json") + ".json"
+    for parent in (_direct(folder, "areas"), folder):
+        path = _direct(parent, name)
+        if _present(path):
+            rooms = _read(path)["locations"]
+            by_id = {room["locationId"]: room for room in rooms}
+            if len(by_id) != len(rooms):
+                raise ValueError
+            return by_id
+    return None
+
+
+def _same_slot(face, slot):
+    # The lock bit changes in play. Neither names nor descriptions identify a face.
+    return (isinstance(slot, dict) and slot.get("type") == face["kind"]
+            and slot.get("trapped") is False and type(slot.get("locked")) is bool
+            and all(type(slot.get(k)) is type(face[k]) and slot.get(k) == face[k]
+                    for k in ("lockDC", "breakDC")))
+
+
+def _face(face, room):
+    if not isinstance(room["connectivity"], list) or face["to"] not in room["connectivity"]:
+        raise ValueError
+    door = room["doors"][face["doorIndex"]]
+    if (door["locked"] is not True or door["trapped"] is not False
+            or door["type"] not in ("regular", "heavy")):
+        raise ValueError
+    methods = {}
+    for method in face["methods"]:
+        key, stat = method["id"], method["stat"]
+        dc = door[{"force": "breakDC", "pick": "lockDC"}[key]]
+        if (key in methods or checks.stat_id(stat) != stat or not stat.startswith(("skill:", "check:"))
+                or type(dc) is not int or dc < 1):
+            raise ValueError
+        methods[key] = {"stat": stat, "dc": dc}
+    return dict(face, methods=methods, kind=door["type"], lockDC=door.get("lockDC"), breakDC=door.get("breakDC"))
+
+
+def pairs(module, root="."):
+    """None means unavailable. Only a known absence or invalid declaration gives {}."""
+    from utils.completed_scenes import _direct, _folder
+
+    if not isinstance(module, str) or not module:
+        return {}
+    try:
+        folder = _folder(root, module.replace(" ", "_"))
+        declaration = _direct(folder, "module_declaration.json")
+        if not _present(declaration):
+            return {}
+        doc = _read(declaration)
+        if not doc.get("doorPairs"):
+            return {}
+        from core.validation.module_hazards import _validators
+        validator, _ = _validators("doorPairs")
+        validator_doc = {key: doc[key] for key in ("format", "version", "doorPairs")}
+        if not validator.is_valid(validator_doc):
+            return {}
+        rooms = _rooms(folder)
+        hidden = {(way["from"], way["to"]) for way in doc.get("hiddenWays", [])}
+        seen, result, played = set(), {}, {}
+        for pair in doc["doorPairs"]:
+            key = pair["id"]
+            a, b = pair["faces"]
+            x, y = a["locationId"], b["locationId"]
+            if (x == y or a["to"] != y or b["to"] != x or key in result
+                    or rooms[x][0] != rooms[y][0]):
+                return {}
+            master = rooms[x][0]
+            if master not in played:
+                played[master] = _played_rooms(folder, master)
+            faces = {}
+            for face in (a, b):
+                start = face["locationId"]
+                slot = (start, face["doorIndex"])
+                edge = (start, face["to"])
+                if slot in seen or edge in seen or edge in hidden:
+                    return {}
+                seen.update((slot, edge))
+                faces[start] = _face(face, rooms[start][1])
+                if played[master] is not None:
+                    slot = played[master][start]["doors"][face["doorIndex"]]
+                    if not _same_slot(faces[start], slot):
+                        return {}
+            result[key] = {"module": folder.name, "doorId": key,
+                           "generation": pair.get("generation", 1), "faces": faces}
+        return result
+    except (json.JSONDecodeError, UnicodeError, RecursionError):
+        return None
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return {}
+    except Exception:  # Optional declaration, schema and area reads only.
+        return None
+
+
+def read_view(module, root="."):
+    """One optional read for one decision. No usable view means no overlay."""
+    try:
+        declared = pairs(module, root)
+        if declared is None:
+            return None
+        if not declared:
+            return {}, {}
+        path = Path(root) / checks_state.CHECKS_STATE_PATH
+        state = _read(path) if _present(path) else {}
+        rows = state.get("doorChecks", {})
+        if isinstance(rows, dict):
+            return declared, rows
+    except Exception:
+        # Only reads of optional data. Never catch a write, draw or change of turn.
+        pass
+    return None
+
+
+def _opened(pair, rows):
+    for row in rows.values():
+        if not isinstance(row, dict) or row.get("pair") != pair or row.get("success") is not True:
+            continue
+        face = pair["faces"].get(row.get("from")) if isinstance(row.get("from"), str) else None
+        method = face and isinstance(row.get("methodId"), str) and face["methods"].get(row["methodId"])
+        if method and type(row.get("total")) is int and row["total"] >= method["dc"]:
+            return True
+    return False
+
+
+def roads(module, root="."):
+    """Directed edge -> passable. Undeclared edges have no entry."""
+    view = read_view(module, root)
+    if not view:
+        return {}
+    declared, rows = view
+    return {(start, face["to"]): _opened(pair, rows) for pair in declared.values()
+            for start, face in pair["faces"].items()}
+
+
+def project(module, location):
+    """Overlay the committed lock state on just the declared slots of this room."""
+    doors = location.get("doors")
+    if not isinstance(doors, list) or not doors or not isinstance(location.get("locationId"), str):
+        return location
+    view = read_view(module)
+    if not view:
+        return location
+    declared, rows = view
+    for pair in declared.values():
+        face = pair["faces"].get(location["locationId"])
+        if face and face["doorIndex"] < len(doors):
+            index = face["doorIndex"]
+            slot = doors[index]
+            if _same_slot(face, slot):
+                doors = list(doors)
+                doors[index] = dict(doors[index], locked=not _opened(pair, rows))
+                location = dict(location, doors=doors)
+    return location
+
+
+def local_pair(params, place, declared):
+    """Only a method offered on this face identifies a door check."""
+    key, method = params.get("doorId"), params.get("methodId")
+    if not (place and declared and isinstance(key, str) and isinstance(method, str)):
+        return None
+    pair = declared.get(key)
+    face = pair and pair["faces"].get(place[1])
+    return pair if face and method in face["methods"] else None
+
+
+def match(params, place, view=None):
+    """A check on a declared crossing is distinct from a search or a spent quest deed."""
+    if not place:
+        return None
+    view = view or read_view(place[0])
+    if not view:
+        return None
+    declared, rows = view
+    pair = local_pair(params, place, declared)
+    if not pair:
+        return None
+    method = pair["faces"][place[1]]["methods"][params["methodId"]]
+    if (method["stat"] != params.get("stat") or type(params.get("dc")) is not int
+            or method["dc"] != params["dc"] or _opened(pair, rows)):
+        return None
+    return pair
+
+
+def bind(params, place, party, view):
+    from core.managers.check_damage import target
+    from core.managers.combat_state import live_encounter_id
+
+    pair = match(params, place, view)
+    if not pair or live_encounter_id(party, strict=True):
+        return None
+    actor = target(params.get("characterName"), party)
+    if (not actor or actor[0]["name"] != params["characterName"]
+            or actor[2].get("name") != actor[0]["name"] or actor[2]["hitPoints"] <= 0):
+        return None
+    binding = {"pair": pair, "from": place[1], "methodId": params["methodId"], "actor": actor[0]}
+    return binding, actor[1], actor[2]
+
+
+def receipt(entry, scored):
+    if (scored.ok and scored.stat == entry["stat"] and scored.dc == entry["dc"]
+            and scored.character == entry["characterName"]):
+        return entry["doorCheckId"], dict(entry["door"], success=scored.success, total=scored.total)
+    return None
+
+
+def settle(entry, answer, result):
+    """Return None only when a readable declaration no longer has this pair."""
+    from core.managers import check_damage, checks_runtime
+
+    with check_damage.boundary():
+        from core.managers.check_hazards import place_of
+        from utils.encoding_utils import safe_json_load
+
+        if checks_state.pending_checks()[:1] != [entry]:
+            return result
+        bound = entry["door"]
+        params = dict(entry, doorId=bound["pair"]["doorId"], methodId=bound["methodId"])
+        party = safe_json_load("party_tracker.json", quiet=True)
+        place = place_of(party)
+        view = read_view(bound["pair"]["module"])
+        if not place or not view:
+            result["readerUnavailable"] = True
+            return result
+        if params["doorId"] not in view[0]:
+            return None
+        # A confirmed move or relock retires this attempt. A missing actor
+        # snapshot cannot establish that the queued roll is obsolete.
+        unresolved = f"{entry['characterName']} {checks.label(entry['stat'])}: not resolved"
+        if (place[0].replace(" ", "_") != bound["pair"]["module"] or place[1] != bound["from"]
+                or match(params, place, view) != bound["pair"]):
+            result["settled"] = checks_state.complete_pending(entry, unresolved)
+            return result
+        actor = bind(params, place, party, view)
+        if not actor:
+            result["readerUnavailable"] = True
+            return result
+        if (actor[0] != bound or actor[1] != "player"
+                or not isinstance(entry.get("doorCheckId"), str)):
+            result["settled"] = checks_state.complete_pending(entry, unresolved)
+            return result
+        scored = checks.resolve(actor[2], entry["stat"], dc=entry["dc"], mode=entry.get("mode"),
+                                faces=answer or None)
+        card = checks.describe(scored)
+        line = card + (f" [{entry['reason']}]" if entry.get("reason") else "")
+        settlement = checks_runtime.CheckSettlement(entry, scored) if scored.ok else None
+        # The win is for this door only. It is neither a free-standing check at
+        # the place nor evidence for a quest, an occupant or a stealth attempt.
+        result["settled"] = checks_state.complete_pending(
+            entry, line, settlement=settlement, failed=scored.success is False, door=receipt(entry, scored))
+    if result["settled"] and settlement:
+        result["settlement"] = settlement
+        checks_runtime._show_check_receipt(card, stat=scored.stat)
+    return result
+
+
+def passage_snapshot(module, snapshot, root="."):
+    """A local view only. Do not change the topology, walked history or cached atlas."""
+    crossings = roads(module, root)
+    if not crossings:
+        return snapshot
+    edges = {a: [b for b in ends if crossings.get((a, b), True)]
+             for a, ends in snapshot["edges"].items()}
+    return dict(snapshot, edges=edges,
+                openDoorEdges=[[a, b] for (a, b), opened in crossings.items() if opened])

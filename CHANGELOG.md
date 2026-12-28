@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.70] - 2026-12-28
+
+### Changed
+
+- Added and refreshed animated portraits for characters and creatures in The Thornwood Watch and Keep of Doom.
+- Added engine support for a check explicitly bound to a declared door and method. Success opens both sides. The game does not yet emit this binding.
+
 ## [1.2.69] - 2026-12-27
 
 ### Fixed

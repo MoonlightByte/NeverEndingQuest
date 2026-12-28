@@ -133,7 +133,7 @@ def _left_behind(state: Dict[str, Any], entry: Dict[str, Any], place: Any) -> Li
 
 
 def _same_check(waiting: Any, entry: Dict[str, Any]) -> bool:
-    return isinstance(waiting, dict) and all(waiting.get(k) == entry.get(k) for k in ("characterName", "stat", "dc"))
+    return isinstance(waiting, dict) and all(waiting.get(k) == entry.get(k) for k in ("characterName", "stat", "dc", "door"))
 
 
 def _waiting(state: Dict[str, Any], entry: Dict[str, Any], hazard: Any = None) -> int | None:
@@ -254,8 +254,25 @@ def keep_told(quest: str, text: str, after: int) -> bool:
     return True
 
 
+def _write_result(state, door):
+    if not door:
+        return write_checks_state(state)
+    from utils.transient_filesystem import ReadOnlySaveStop
+
+    # Still inside the campaign fence and ledger lease. Retry the identical
+    # snapshot once, never the draw or the append, even if the replace landed.
+    key, receipt = door
+    state.setdefault("doorChecks", {})[key] = receipt
+    try:
+        return write_checks_state(state)
+    except ReadOnlySaveStop:
+        raise
+    except OSError:
+        return load_checks_state() == state or write_checks_state(state)
+
+
 @_locked
-def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None) -> None:
+def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any = None, door=None) -> None:
     """``failed``: the check behind this line was scored and missed its DC. One mark
     for the batch, kept beside the lines and handed to a turn with them (#2577)."""
     state = load_checks_state()
@@ -264,7 +281,7 @@ def add_result(line: str, stealth: Any = None, *, failed: bool = False, won: Any
     _add_won(state, won)
     if failed:
         state["resultsFailed"] = True
-    write_checks_state(state)
+    _write_result(state, door)
 
 
 def pending_checks() -> List[Dict[str, Any]]:
@@ -283,7 +300,7 @@ def pop_pending() -> Dict[str, Any] | None:
 
 @_locked
 def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, settlement=None,
-                     failed: bool = False, won: Any = None) -> bool:
+                     failed: bool = False, won: Any = None, door=None) -> bool:
     """Remove a check only when its result can be saved in the same write.
 
     An EOF, process restart or failed write leaves the pending check available.
@@ -299,7 +316,7 @@ def complete_pending(entry: Dict[str, Any], line: str, stealth: Any = None, *, s
     _add_won(state, won)
     if failed:
         state["resultsFailed"] = True  # as in add_result
-    write_checks_state(state)
+    _write_result(state, door)
     if settlement is not None:
         settlement.position = len(state["results"])
     return True
