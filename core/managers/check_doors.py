@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Fair-Source-1.0
 # License: See LICENSE file in the repository root
 
-"""Two faces of one declared barrier. No inference from names, checks or paths."""
+"""Two faces of one declared door. Openings never decide permission to travel."""
 
 import json
 from pathlib import Path
@@ -52,12 +52,13 @@ def _played_rooms(folder, master):
     for parent in (_direct(folder, "areas"), folder):
         path = _direct(parent, name)
         if _present(path):
-            rooms = _read(path)["locations"]
+            doc = _read(path)
+            rooms = doc["locations"]
             by_id = {room["locationId"]: room for room in rooms}
             if len(by_id) != len(rooms):
                 raise ValueError
-            return by_id
-    return None
+            return path, doc, by_id
+    return _direct(master.parent, name), None, {}
 
 
 def _same_slot(face, slot):
@@ -86,7 +87,40 @@ def _face(face, room):
     return dict(face, methods=methods, kind=door["type"], lockDC=door.get("lockDC"), breakDC=door.get("breakDC"))
 
 
-def pairs(module, root=".", *, display=None):
+def _carried(module):
+    """Only current party sheets. Acquisition history can outlive a transfer."""
+    from core.managers.item_acquisition import _held_member_paths
+
+    party = _read(Path("party_tracker.json"))
+    members, helpers = party["partyMembers"], party.get("partyNPCs", [])
+    if (party["module"].replace(" ", "_") != module or not isinstance(members, list)
+            or not members or not isinstance(helpers, list)):
+        raise ValueError
+    paths = _held_member_paths(party)
+    if len(paths) != len(members) + len(helpers):
+        raise ValueError
+    held = set()
+    for path in paths:
+        sheet = _read(Path(path))
+        if not isinstance(sheet.get("equipment"), list):
+            raise ValueError
+        for field in ("equipment", "ammunition"):
+            items = sheet.get(field, [])
+            if not isinstance(items, list):
+                raise ValueError
+            for item in items:
+                ident = item.get("catalog_id")
+                if ident is None:
+                    continue
+                count = item.get("quantity", 1)
+                if not isinstance(ident, str) or type(count) is not int or count < 0:
+                    raise ValueError
+                if count:
+                    held.add(ident)
+    return held
+
+
+def pairs(module, root=".", *, display=None, sources=None, crossing=None):
     """None means unavailable. Only a known absence or invalid declaration gives {}."""
     from utils.completed_scenes import _direct, _folder
 
@@ -108,6 +142,7 @@ def pairs(module, root=".", *, display=None):
         rooms = _rooms(folder)
         hidden = {(way["from"], way["to"]) for way in doc.get("hiddenWays", [])}
         seen, result, played = set(), {}, {}
+        held = None
         for pair in doc["doorPairs"]:
             key = pair["id"]
             a, b = pair["faces"]
@@ -118,8 +153,11 @@ def pairs(module, root=".", *, display=None):
             master = rooms[x][0]
             if master not in played:
                 played[master] = _played_rooms(folder, master)
+            path, area, live = played[master]
             faces = {}
-            played_open = False
+            played_open = crossing in ((x, y), (y, x))
+            needs_update = False
+            keys = pair.get("keyCatalogIds", ())
             for face in (a, b):
                 start = face["locationId"]
                 slot = (start, face["doorIndex"])
@@ -129,25 +167,41 @@ def pairs(module, root=".", *, display=None):
                 seen.update((slot, edge))
                 room = rooms[start][1]
                 faces[start] = _face(face, room)
-                if played[master] is not None:
-                    room = played[master][start]
+                if area is not None:
+                    room = live[start]
                     slot = room["doors"][face["doorIndex"]]
                     if not _same_slot(faces[start], slot):
                         return {}
                     if not slot["locked"]:
                         played_open = True
+                if room["doors"][face["doorIndex"]]["locked"]:
+                    needs_update = True
                 if display is not None:
-                    # A check receipt cannot rule out an opening by key. Require
-                    # explicit keyless data, without changing saved identities.
+                    # A named alternative with no typed keys cannot be checked.
                     original = rooms[start][1]["doors"][face["doorIndex"]]
                     current = room["doors"][face["doorIndex"]]
-                    if current["locked"] and original.get("keyname") == current.get("keyname") == "":
+                    if keys or original.get("keyname") == current.get("keyname") == "":
                         display[key, start] = current.get("name")
+            if keys:
+                from core.nql import item_catalog
+
+                if any(item_catalog.module_catalog_id(folder.name, k.rsplit("/", 1)[-1]) != k for k in keys):
+                    return None
+                if not played_open:
+                    if held is None:
+                        try:
+                            held = _carried(folder.name)
+                        except Exception:
+                            # Unavailable possessions cannot retire a pending binding.
+                            return None
+                    played_open = bool(held.intersection(keys))
             result[key] = {"module": folder.name, "doorId": key,
                            "generation": pair.get("generation", 1), "faces": faces}
             if played_open:
                 # An already open pair cannot bind, so this stays out of saved attempts.
                 result[key]["playedOpen"] = True
+            if sources is not None and needs_update:
+                sources[key] = master, path, area
         return result
     except (json.JSONDecodeError, UnicodeError, RecursionError):
         return None
@@ -157,10 +211,35 @@ def pairs(module, root=".", *, display=None):
         return None
 
 
-def read_view(module, root=".", *, display=None):
+def _publish(changes, source):
+    """Apply both bits under the area's existing writer lock in one replace."""
+    from utils.file_operations import atomic_lock_paths, safe_write_json
+    from utils.path_transaction_lock import path_transaction_lock
+
+    master, path, area = source
+    target = atomic_lock_paths(path)[1]
+    with path_transaction_lock(target, suffix=".lock", timeout_seconds=0.1) as lock:
+        if lock is None:
+            return
+        current = _read(path) if _present(path) else None
+        if current != area:
+            return  # Never overwrite a newer room. The next projection can retry.
+        doc = current if current is not None else _read(master)
+        rooms = {room["locationId"]: room for room in doc["locations"]}
+        for pair in changes:
+            for place, face in pair["faces"].items():
+                slot = rooms[place]["doors"][face["doorIndex"]]
+                if not _same_slot(face, slot):
+                    return
+                slot["locked"] = False
+        safe_write_json(str(path), doc, acquire_lock=False, on_read_only="raise")
+
+
+def read_view(module, root=".", *, display=None, remember=False, crossing=None):
     """One optional read for one decision. No usable view means no overlay."""
     try:
-        declared = pairs(module, root, display=display)
+        sources = {}
+        declared = pairs(module, root, display=display, sources=sources, crossing=crossing)
         if declared is None:
             return None
         if not declared:
@@ -169,11 +248,28 @@ def read_view(module, root=".", *, display=None):
         state = _read(path) if _present(path) else {}
         rows = state.get("doorChecks", {})
         if isinstance(rows, dict):
+            if remember:
+                changes = {}
+                for key, source in sources.items():
+                    if _opened(declared[key], rows):
+                        changes.setdefault(source[1], []).append(declared[key])
+                for group in changes.values():
+                    _publish(group, sources[group[0]["doorId"]])
             return declared, rows
     except Exception:
-        # Only reads of optional data. Never catch a write, draw or change of turn.
+        # The optional area mirror must not undo a committed game action.
         pass
     return None
+
+
+def remember_openings(module=None, *, crossing=None):
+    """Reconcile played areas only after a committed change."""
+    if module is None:
+        try:
+            module = _read(Path("party_tracker.json"))["module"]
+        except Exception:
+            return
+    read_view(module, remember=True, crossing=crossing)
 
 
 def _opened(pair, rows):
@@ -205,7 +301,7 @@ def with_methods(messages, party):
         return messages
     module, here = place
     display = {}
-    view = read_view(module, display=display)
+    view = read_view(module, display=display, remember=True)
     if not view:
         return messages
     declared, rows = view
@@ -372,6 +468,5 @@ def settle(entry, answer, result):
 
 
 def passage_snapshot(module, snapshot, root="."):
-    """Give leads positive evidence only. Leave every travel edge as authored."""
-    opened = [[a, b] for (a, b), known in roads(module, root).items() if known]
-    return dict(snapshot, openDoorEdges=opened) if opened else snapshot
+    """Neither routing nor leads depend on the presence of a door declaration."""
+    return snapshot

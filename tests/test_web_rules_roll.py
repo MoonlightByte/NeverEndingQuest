@@ -10896,7 +10896,8 @@ def test_door_pair_one_write_two_faces_no_unrelated_deed(door_pair, monkeypatch)
     assert writes == [20, 20] and len(g.waiting()) == 1
     assert len(checks_state.load_checks_state()["results"]) == 1
     assert g.view() == [False, True, False] and all(g.cross().values())
-    assert ways() == {"M01": {"M02"}, "M02": {"M01"}}
+    # The lead uses its own map and walking history, never a door override.
+    assert ways() == quest_leads._roads(g.module, graph, set(nodes), {})
     row = dict(locationId="M01", stat="check:strength", dc=12, missedToo=True)
     assert not quest_parts.Seen(g.module, ()).scored(row)
     g.answers("17")
@@ -11038,6 +11039,8 @@ def test_door_pair_companion_opens_once_and_departure_cannot_move_the_lock(door_
     assert first == dict(g.rooms[0]["doors"][0], locked=False)
     assert second == g.rooms[0]["doors"][1]
     g.install(dict(g.pair, generation=2))
+    assert g.view() == [False, True, False]
+    g.master.with_name("SM001.json").write_bytes(g.master.read_bytes())
     assert g.view() == [True, True, True]
 
 
@@ -11103,7 +11106,8 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
     assert [d["locked"] for d in json.loads(message["content"].split("\n", 1)[1])["doors"]] == [False, True]
     from core.managers.check_doors import passage_snapshot
     view = passage_snapshot(g.module, graph)
-    assert not quest_leads._secret(nodes, None, (), "M01", "M02", view)
+    assert view is graph
+    assert quest_leads._secret(nodes, None, (), "M01", "M02", view)
     assert quest_leads._secret(nodes, None, (), "M01", "M02")
 
     def commit():
@@ -11122,7 +11126,7 @@ def test_door_pair_action_and_travel_use_one_crossing(door_pair, monkeypatch):
     assert commit()
     g.install(dict(g.pair, generation=2))
     assert commit()
-    assert not any(g.cross().values())
+    assert all(g.cross().values())
 
 
 @pytest.mark.parametrize("case", [
@@ -11134,10 +11138,10 @@ def test_door_pair_preserves_walkable_routes(door_pair, case):
     from pathlib import Path
     from core.managers import check_doors, checks_state
     from updates.save_game_manager import SaveGameManager
+    from utils import quest_leads
 
     g = door_pair
     live = g.master.with_name("SM001.json")
-    graph = {"edges": {"M01": ["M02", "M03"], "M02": ["M01"], "M03": []}}
     if case.startswith("key_"):
         for room in g.rooms:
             room["doors"][0]["keyname"] = "Wheel key"
@@ -11162,21 +11166,27 @@ def test_door_pair_preserves_walkable_routes(door_pair, case):
         g.install(g.pair)
         live.write_bytes(g.master.read_bytes())
         assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
-        assert json.loads(live.read_bytes())["locations"] == g.rooms
         assert check_doors.pairs(g.module)
     if case.startswith("roll_"):
         if case == "roll_far":
             g.tracker(currentLocationId="M02")
         assert g.asks(**g.force)["pending"]
         g.answers("20")
+    opened = case.startswith(("prior_", "roll_")) or case in ("key_near", "key_far")
+    check_doors.remember_openings()
+    rooms = json.loads(live.read_bytes())["locations"]
+    assert [s["locked"] for r in rooms for s in r["doors"]] == [not opened, True, not opened]
+    nodes = {r["locationId"]: dict(location_data=r, internal_connections=r["connectivity"],
+                                   area_connectivity_ids=[]) for r in rooms}
+    graph = dict(nodes=nodes, edges={k: n["internal_connections"] for k, n in nodes.items()})
     g.install()
     baseline = check_doors.passage_snapshot(g.module, graph)
     assert baseline is graph
+    leads = quest_leads._roads(g.module, baseline, set(nodes), {})
     g.install(g.pair)
     current = check_doors.passage_snapshot(g.module, graph)
-    assert current["edges"] is baseline["edges"]
-    opened = case.startswith(("prior_", "roll_")) or case in ("key_near", "key_far")
-    assert current.get("openDoorEdges", []) == ([["M01", "M02"], ["M02", "M01"]] if opened else [])
+    assert current is baseline
+    assert quest_leads._roads(g.module, current, set(nodes), {}) == leads
     assert g.view() == [not opened, True, not opened]
     assert bool(checks_state.load_checks_state().get("doorChecks")) == case.startswith("roll_")
     for here in ("M01", "M02"):
@@ -11513,6 +11523,228 @@ def test_door_methods_no_offer_keeps_both_requests(door_pair, monkeypatch, state
     assert len(messages) == 2
 
 
+@pytest.fixture
+def keyed_pair(door_pair):
+    import json
+    from pathlib import Path
+    from core.managers import check_doors, item_acquisition
+
+    g = door_pair
+    keys = ["wheel_key", "old_key", "wrong_key"]
+    folder = g.master.parents[1]
+    items = [dict(itemKey=k, name=k, description="A key.", kind="miscellaneous",
+                  magical=False, consumable=False, equipment=None) for k in keys]
+    (folder / "module_items.json").write_text(json.dumps(dict(
+        format="neq-module-items", version=1, namespace="the_silent_mill", items=items)))
+    for room in g.rooms:
+        room["doors"][0]["keyname"] = "Wheel key or old key"
+        room["lootItems"] = [dict(itemKey=k, quantity=1) for k in keys]
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    g.live = g.master.with_name("SM001.json")
+    g.live.write_bytes(g.master.read_bytes())
+    g.keys = ["itemdef:module/the_silent_mill/" + k for k in keys]
+    Path("characters/oda.json").write_text(json.dumps(dict(g.sheet(), equipment=[])))
+    g.pair["keyCatalogIds"] = g.keys[:2]
+    g.install(g.pair)
+    g.party = lambda: json.loads(Path("party_tracker.json").read_bytes())
+
+    def offers():
+        messages = check_doors.with_live_methods([])
+        assert messages == check_doors.with_methods([], g.party())
+        return len(messages)
+
+    def acquire(i):
+        result = item_acquisition.execute_acquisition("Oda", None, 1, request_id="key", party_tracker=g.party(),
+                                                      catalog_id=g.keys[i])
+        assert result["success"], result
+
+    g.acquire, g.offers = acquire, offers
+    g.bits = lambda: [r["doors"][0]["locked"] for r in json.loads(g.live.read_bytes())["locations"]]
+    return g
+
+
+@pytest.mark.parametrize("side", ["M01", "M02"])
+@pytest.mark.parametrize("key", [0, 1, 2])
+def test_declared_key_opens_both_faces_on_acquisition(keyed_pair, side, key):
+    import json
+    from pathlib import Path
+    from core.managers import checks_state
+    from updates.save_game_manager import SaveGameManager
+
+    g = keyed_pair
+    g.tracker(currentLocationId=side)
+    assert g.offers() == 1
+    g.acquire(key)
+    closed = key == 2
+    assert g.bits() == [closed, closed]
+    assert g.offers() == int(closed)
+    sheet = g.sheet()
+    assert any(r["catalog_id"] == g.keys[key] and r["quantity"] == 1 for r in sheet["equipment"])
+    assert not checks_state.load_checks_state().get("doorChecks") and not g.waiting()
+    # Keep the take receipt, remove the actual possession.
+    Path("characters/oda.json").write_text(json.dumps(dict(sheet, equipment=[])))
+    saves = SaveGameManager()
+    assert saves.create_save_game("After the gift")[0]
+    g.live.write_bytes(g.master.read_bytes())
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert g.bits() == [closed, closed]
+    for here in ("M01", "M02"):
+        g.tracker(currentLocationId=here)
+        assert g.offers() == int(closed)
+        assert g.view() == [closed, True, closed]
+
+
+@pytest.mark.parametrize("kind", ["helper", "zero", "departed", "receipt", "held_before_load"])
+def test_door_keys_use_current_sheets(keyed_pair, kind):
+    import json
+    from pathlib import Path
+    from updates.save_game_manager import SaveGameManager
+
+    g = keyed_pair
+    g.tracker(currentLocationId="M02")
+    party = g.party()
+    gear = dict(catalog_id=g.keys[1], item_name="Key", quantity=0 if kind == "zero" else 1)
+    if kind == "helper":
+        party["partyNPCs"] = [dict(name="Pip", occupantId="p1")]
+        Path("party_tracker.json").write_text(json.dumps(party))
+    if kind in ("helper", "departed"):
+        Path("characters/pip.json").write_text(json.dumps(dict(g.sheet(), name="Pip", equipment=[gear])))
+    else:
+        sheet = dict(g.sheet(), equipment=[] if kind == "receipt" else [gear],
+                     acquisitions=[dict(catalogId=g.keys[1], quantity=1, source=dict(locationId="M01"))])
+        Path("characters/oda.json").write_text(json.dumps(sheet))
+    if kind == "held_before_load":
+        g.install()
+        saves = SaveGameManager()
+        assert saves.create_save_game("With a key")[0]
+        g.install(g.pair)
+        assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+        assert g.bits() == [False, False]
+    closed = kind not in ("helper", "held_before_load")
+    assert g.offers() == int(closed)
+    assert g.bits() == [closed, closed]
+
+
+@pytest.mark.parametrize("source", ["oda.json", "party_tracker.json", "module_declaration.json",
+                                    "SM001.json", "checks_state.json", "invalid_sheet", "empty_sheet", "unknown_key"])
+def test_door_keys_uncertain_no_offer(keyed_pair, monkeypatch, source):
+    from pathlib import Path
+    from core.managers import check_doors, checks_state
+
+    g = keyed_pair
+    checks_state.write_checks_state(checks_state._empty())
+    assert g.offers() == 1
+    if source == "invalid_sheet":
+        Path("characters/oda.json").write_text('{"equipment":null}')
+    elif source == "empty_sheet":
+        Path("characters/oda.json").write_text('{}')
+    elif source == "unknown_key":
+        g.pair["keyCatalogIds"] = ["itemdef:module/the_silent_mill/no_such_id"]
+        g.install(g.pair)
+    else:
+        read = check_doors._read
+
+        def deny(path):
+            if path.name == source:
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(check_doors, "_read", deny)
+    assert g.offers() == 0
+    assert g.bits() == [True, True]
+
+
+def test_door_keys_unreadable_bag_keeps_bound_answer(keyed_pair):
+    from pathlib import Path
+    from core.managers import checks_runtime, checks_state
+
+    g = keyed_pair
+    bag = Path("characters/oda.json")
+    saved = bag.read_bytes()
+    assert g.asks(**g.force)["pending"]
+    before = g.waiting()
+    bag.write_text('{}')
+    assert checks_runtime.settle_pending_rolls("20", [])["readerUnavailable"]
+    assert g.waiting() == before and g.bits() == [True, True]
+    bag.write_bytes(saved)
+    g.answers("20")
+    assert g.bits() == [False, False]
+    assert len(checks_state.load_checks_state()["doorChecks"]) == 1
+
+
+@pytest.mark.parametrize("trip", ["near", "far", "detour", "another", "handoff", "planned"])
+def test_door_direct_arrival_only(keyed_pair, trip):
+    import json
+    from pathlib import Path
+    from core.ai import action_handler
+    from core.managers import checks_state
+    from updates.save_game_manager import SaveGameManager
+
+    g = keyed_pair
+    start, end = ("M02", "M01") if trip == "far" else ("M01", "M02")
+    if trip == "another":
+        end = "M03"
+    path = [start, "M03", end] if trip == "detour" else [start, end]
+    record = dict(kind="current_transition", version=2, operation_id="one", module_name=g.module,
+                  movement_kind="within_module", origin_location_id=start, destination_location_id=end,
+                  phase="planned" if trip == "planned" else "movement_committed", path=path,
+                  module_handoff={} if trip == "handoff" else None)
+    g.tracker(currentLocationId=start if trip == "planned" else end)
+    marker = Path(action_handler.PENDING_LOCATION_TRANSITION_FILE)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(record))
+    for _ in range(2):
+        action_handler.commit_current_transition_arrival("one")
+    closed = trip not in ("near", "far")
+    assert g.bits() == [closed, closed]
+    assert not checks_state.load_checks_state().get("doorChecks") and not g.waiting()
+    marker.unlink()
+    saves = SaveGameManager()
+    assert saves.create_save_game("After travel")[0]
+    g.live.write_bytes(g.master.read_bytes())
+    assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert g.bits() == [closed, closed]
+    for side in ("M01", "M02"):
+        g.tracker(currentLocationId=side)
+        assert g.offers() == int(closed)
+
+
+@pytest.mark.parametrize("stops", [1, 2, None])
+def test_door_engine_arrival_uses_its_own_stop_count(keyed_pair, monkeypatch, stops):
+    from core.ai import action_handler
+    from core.managers import location_manager
+    from core.nql import travel
+    from utils import path_encounter_analyzer
+
+    g = keyed_pair
+    g.tracker(currentArea="Mill", currentAreaId="SM001", currentLocation="M01", currentLocationId="M01")
+    nodes = {r["locationId"]: dict(location_data=r, location_name=r["locationId"],
+                                   area_name="Mill", area_id="SM001") for r in g.rooms}
+    graph = dict(module_name=g.module, snapshot_hash="graph", nodes=nodes,
+                 edges={k: n["location_data"]["connectivity"] for k, n in nodes.items()})
+    monkeypatch.setattr(path_encounter_analyzer, "build_active_module_snapshot", lambda *a, **kw: graph)
+    monkeypatch.setattr(path_encounter_analyzer, "analyze_path_for_encounters", lambda *a, **kw: {})
+    monkeypatch.setattr(travel, "engine_route", lambda *a, **kw: dict(verdict="approved", stops=stops, minutes=5))
+    monkeypatch.setattr(travel, "realign", lambda *a: None)
+
+    def arrive(*args, **kw):
+        g.tracker(currentLocationId="M02", currentLocation="M02")
+        return {}
+
+    monkeypatch.setattr(location_manager, "handle_location_transition", arrive)
+    params = {"newLocation": "M02"}
+    plan = action_handler.pre_validate_transition(
+        params, g.party(), [], None, None, engine_only=True, return_plan=True).plan
+    assert plan.authority == "engine" and plan.path == ("M01", "M02")
+    assert g.bits() == [True, True]
+    result = action_handler.process_action(dict(action="transitionLocation", parameters=params),
+                                           g.party(), g.rooms[0], [], approved_transition_plan=plan)
+    assert result["status"] == "continue"
+    assert action_handler.load_current_transition_checkpoint()["path"] == []
+    assert g.bits() == [stops != 1] * 2
+    assert g.offers() == int(stops != 1)
+
+
 @pytest.mark.parametrize("source", ["master_key", "played_key", "missing", "invalid", "open"])
 def test_door_methods_uncertain_face_withholds_both_sides(door_pair, source):
     import json
@@ -11551,8 +11783,13 @@ def test_door_methods_far_side_success_survives_load(door_pair):
     assert g.asks(**g.pick)["pending"]
     g.answers("20")
     assert g.view() == [False, True, False]
+    live = g.master.with_name("SM001.json")
+    opened = live.read_bytes()
+    assert [r["doors"][0]["locked"] for r in json.loads(opened)["locations"]] == [False, False]
     assert saves.create_save_game("From the far side")[0]
+    live.write_bytes(g.master.read_bytes())
     assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+    assert live.read_bytes() == opened
     assert g.cross() == {("M01", "M02"): True, ("M02", "M01"): True}
     for here in ("M01", "M02"):
         g.tracker(currentLocationId=here)
