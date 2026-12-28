@@ -2,6 +2,20 @@
   "format": "neq-module-declaration",
   "version": 1,
   "module": "Keep_of_Doom",
+  "doorPairs": [
+    {
+      "id": "d01",
+      "generation": 1,
+      "keyCatalogIds": [
+        "itemdef:module/keep_of_doom/lord_vaels_signet_ring",
+        "itemdef:module/keep_of_doom/raven_sigil_bronze_key"
+      ],
+      "faces": [
+        {"locationId":"C05","doorIndex":0,"to":"C07","methods":[{"id":"force","stat":"check:strength"},{"id":"pick","stat":"check:dexterity"}]},
+        {"locationId":"C07","doorIndex":0,"to":"C05","methods":[{"id":"force","stat":"check:strength"},{"id":"pick","stat":"check:dexterity"}]}
+      ]
+    }
+  ],
   "puzzles": [
     {"id":"hidden-entrance","locationId":"B09","label":"Hidden entrance","xpTier":"minor"},
     {"id":"gatehouse-phrase","locationId":"C02","label":"Gatehouse challenge","rewardOccupant":{"id":"animated_armor","resolution":"standDown"}},
