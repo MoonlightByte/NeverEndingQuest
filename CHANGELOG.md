@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Added and refreshed animated portraits for characters and creatures in The Thornwood Watch and Keep of Doom.
+
 ## [1.2.69] - 2026-12-27
 
 ### Fixed
