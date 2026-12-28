@@ -110,6 +110,7 @@ def update_character_with_effects(
     casting_resource=None,
     post_combat=None,
     opening_hold=None,
+    *, helped_retry=False,
 ):
     """Classifier-first T078 -> T079 character update for a migrated campaign.
 
@@ -152,6 +153,7 @@ def update_character_with_effects(
                 casting_resource=casting_resource,
                 post_combat=post_combat,
                 opening_hold=opening_hold,
+                **({"helped_retry": True} if helped_retry is True else {}),
             )
     if success and classifier.cast and not (opening_hold or {}).get("held"):
         from core.managers.concentration_runtime import record_cast
@@ -418,7 +420,8 @@ def _end_concentration_group(matches, reason):
 
 
 def prepare_character_update(character_name, changes, party_tracker_data=None, affects=None, casting_resource=None,
-                             base_sheet=None, reserved_ids=None, action_context=None, post_combat=None):
+                             base_sheet=None, reserved_ids=None, action_context=None, post_combat=None,
+                             *, helped_retry=False):
     """Freeze required T078/T079 output and advisory sheet corrections. `base_sheet`
     is an earlier same-character sibling's frozen after (#1549)."""
     resolved, role, _path, sheet = _resolve_character(character_name)
@@ -437,6 +440,7 @@ def prepare_character_update(character_name, changes, party_tracker_data=None, a
         base_sheet=base_sheet,
         reserved_ids=reserved_ids,
         action_context=action_context,
+        **({"helped_retry": True} if helped_retry is True else {}),
         post_combat=post_combat,
     )
     if not isinstance(receipt, dict):

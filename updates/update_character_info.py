@@ -2664,6 +2664,13 @@ def update_character_info(
             )
 
 
+_HELPED_RETRY_UPDATE = (
+    "For a cast that adds a die to a chosen skill, use operation=add with that skill's die and, "
+    "for a concentration spell, set effect.concentration=true and effect.caster to the caster's "
+    "full name even though the engine writes the concentration record."
+)
+
+
 def _update_character_info_unlocked(
     character_name,
     changes,
@@ -2681,6 +2688,7 @@ def _update_character_info_unlocked(
     post_combat=None,
     opening_hold=None,
     report_backup_failure=False,
+    helped_retry=False,
 ):
     """
     Unified function to update character information for both players and NPCs
@@ -3298,7 +3306,9 @@ Character Role: {character_role}
 
             response = capture_and_fanout("T079", api_client.create_completion,
                 _request_provider=MODEL_PROVIDER,
-                messages=messages,
+                # Repairs edit the original final user message. Append once per send.
+                messages=messages if helped_retry is not True else [
+                    *messages, {"role": "system", "content": _HELPED_RETRY_UPDATE}],
                 model=char_update_config["model"],
                 temperature=TEMPERATURE,
                 **{k: v for k, v in char_update_config.items() if k != "model"})
