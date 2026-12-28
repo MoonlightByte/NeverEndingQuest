@@ -93,7 +93,37 @@ test('whole area exposes terrain at discoveries only, even if the fog texture fa
   for (const red of samples.routes) expect(red).toBeGreaterThan(200)
 })
 
+test('fog rolls over fixed discoveries and stays still with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/play/')
+  await page.getByRole('tab', { name: 'Map' }).click()
+  const fog = page.locator('.atlas-fog')
+  const banks = fog.locator('.atlas-fog-bank')
+  await expect(banks).toHaveCount(2)
+  // A running transform alone doesn't guarantee that the image has any
+  // height, especially on the first desktop layout in Firefox.
+  const height = await fog.evaluate((el) => el.clientHeight)
+  expect(height).toBeGreaterThan(0)
+  for (const bank of await banks.all()) {
+    await expect.poll(() => bank.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(height)
+  }
+  const positions = () =>
+    fog.locator('.fog-clearing').evaluateAll((spots) => spots.map((spot) => spot.getAttribute('transform')))
+  const before = await positions()
+  expect(before).toHaveLength(3)
+  const wind = () => banks.first().evaluate((el) => getComputedStyle(el).transform)
+  const start = await wind()
+  await expect.poll(wind).not.toBe(start)
+  expect(await positions()).toEqual(before)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(banks.first()).toBeHidden()
+  await expect(banks.last()).toBeHidden()
+  await expect(fog.locator('image').first()).toBeVisible()
+  expect(await positions()).toEqual(before)
+})
+
 test('theme toggle persists across reload and the expand view opens and closes', async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/play/')
   await expect(page.getByLabel('Connected')).toBeVisible({ timeout: 15_000 })
   await page.getByRole('tab', { name: 'Map' }).click()
@@ -107,10 +137,13 @@ test('theme toggle persists across reload and the expand view opens and closes',
   await page.getByRole('button', { name: '⤢ expand' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.locator('svg[data-mapper]')).toBeVisible()
+  await expect(page.locator('.neq-map-tab .atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'paused')
+  await expect(dialog.locator('.atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'running')
   await expect(dialog.getByText(/places discovered/)).toBeVisible()
   await page.screenshot({ path: info.outputPath('expanded-map.png') })
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.neq-map-tab .atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'running')
   await expect(page.getByRole('button', { name: '⤢ expand' })).toBeFocused()
 })
 

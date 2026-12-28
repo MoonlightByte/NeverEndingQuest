@@ -239,9 +239,19 @@ body .atlas-surface .atlas-tools button:hover,
   inset: 0;
   display: block;
   pointer-events: none;
+  container-type: size;
 }
-[data-map-theme='night'] .atlas-fog image {
+/* Firefox can retain a near-zero height for percentage-sized SVG images
+   when the map opens. Follow the laid-out fog viewport as it resizes. */
+.atlas-fog image {
+  width: 100cqw;
+  height: 100cqh;
+}
+[data-map-theme='night'] .atlas-fog-mist {
   opacity: 0.56;
+}
+.atlas-fog-bank {
+  display: none;
 }
 /* The chart has no landscape. Put a tint on the paper beneath the
    existing ink, labels and compass, leaving the mapper in charge of exits. */
@@ -261,8 +271,35 @@ body .atlas-surface .atlas-tools button:hover,
   fill: transparent;
 }
 @media (prefers-reduced-motion: no-preference) {
+  /* Offset the banks by half a cycle. Each is invisible when it resets,
+     so the wind keeps moving without a jump or reversal. */
+  .atlas-fog-bank {
+    display: block;
+    transform-origin: center;
+    animation: atlas-fog-drift 42s linear -8s infinite;
+  }
+  .atlas-fog-near {
+    animation-delay: -29s;
+    scale: -1.12;
+  }
+  [inert] .atlas-fog-bank {
+    animation-play-state: paused;
+  }
   .atlas-fog [data-new='true'] {
     animation: lift-mist 650ms ease-out;
+  }
+}
+@keyframes atlas-fog-drift {
+  from {
+    transform: translate(-14%, 5%) scale(1.32);
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.58;
+  }
+  to {
+    transform: translate(14%, -5%) scale(1.32);
+    opacity: 0;
   }
 }
 @keyframes lift-mist {

@@ -3,6 +3,8 @@ import mist from '../../assets/atlas/fog.webp'
 import type { Site } from './atlasGeometry'
 import type { ViewBox } from './useMapPanZoom'
 
+const texture = { href: mist, width: '100%', height: '100%', preserveAspectRatio: 'xMidYMid slice' }
+
 interface Props {
   sites: (Site & { radius?: number })[]
   roads?: { key: string; line: string }[]
@@ -88,7 +90,13 @@ export function ExplorationFog({ sites, roads, hidden, radius, view, contain }: 
       <g mask={'url(#' + id + ')'}>
         {/* Keep the unknown opaque even before the illustration loads or if it fails. */}
         <rect width="100%" height="100%" fill="#061923" />
-        <image href={mist} width="100%" height="100%" preserveAspectRatio="xMidYMid slice" />
+        {/* Only the mist moves. The solid backing and discovery mask stay
+            fixed, even when the two passing banks fade through each other. */}
+        <g className="atlas-fog-mist">
+          <image {...texture} />
+          <image {...texture} className="atlas-fog-bank" />
+          <image {...texture} className="atlas-fog-bank atlas-fog-near" />
+        </g>
       </g>
     </svg>
   )
