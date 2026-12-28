@@ -53,6 +53,7 @@ See LICENSE file for full terms.
 
 import copy
 from core.ai import history_markers as hm
+from core.ai.rolling_turn_ids import player_turn_id
 import json
 import hashlib
 import subprocess
@@ -552,6 +553,7 @@ def _new_current_transition_checkpoint(
             parameters = action.get("parameters", {})
             action_record["receipt"] = {
                 "kind": "saveGame",
+                "player_save_turn": player_turn_id(),
                 "description": parameters.get("description", ""),
                 "save_mode": parameters.get("saveMode", "essential"),
                 "save_folder": "save_%s_%s"
@@ -2194,7 +2196,8 @@ def apply_current_transition_action(operation_id, action_index):
     if family == "saveGame":
         from updates.save_game_manager import SaveGameManager
 
-        success, message = SaveGameManager().create_save_game(
+        manager = SaveGameManager(player_save_turn=receipt.get("player_save_turn"))
+        success, message = manager.create_save_game(
             receipt["description"],
             receipt["save_mode"],
             save_folder=receipt["save_folder"],
@@ -9676,7 +9679,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             save_mode = parameters.get("saveMode", "essential")  # "essential" or "full"
             
             # Create save game
-            manager = SaveGameManager()
+            manager = SaveGameManager(player_save_turn=player_turn_id())
             success, message = manager.create_save_game(description, save_mode)
             
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):

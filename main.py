@@ -6638,7 +6638,11 @@ def validate_ai_response(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": won_here},
         )
-    for note in filter(None, (stop_note, left_note)):
+    from core.ai.rolling_turn_ids import previous_turn_saved
+
+    saved_note = ("Engine note: the game was saved after the player's previous line; that request is done."
+                  if previous_turn_saved(conversation_history) else None)
+    for note in filter(None, (stop_note, left_note, saved_note)):
         # #2577: the last words before the player's own.
         validation_messages_to_send.insert(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
