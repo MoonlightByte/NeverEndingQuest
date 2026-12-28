@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.72] - 2026-12-28
+
 ### Fixed
 
 - When a companion helps you retry a skill check, the game now tells the storyteller and the effects updater who gets the extra die and who casts the spell.
