@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.69] - 2026-12-27
+
 ### Fixed
 
 - The reply checker now gets a reminder when the game already saved at the player's request on the previous turn.
 - The fight planner now sees when a prepared spell still has a free feat use after the hero runs out of spell slots (#2577).
+
+### Changed
+
+- The adventure maker's build report also flags a puzzle item that can be lost and a needed item that has no way to be found, without changing the adventure (#2577).
 
 ## [1.2.68] - 2026-12-27
 
