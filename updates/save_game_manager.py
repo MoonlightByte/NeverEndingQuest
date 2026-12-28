@@ -1947,6 +1947,8 @@ class SaveGameManager:
             from core.ai.rolling_turn_ids import restore_for_load
 
             restore_for_load(save_path)
+            from core.managers import check_doors
+            check_doors.remember_openings()
             return RestoreOutcome("selected_applied", RESTORE_PLAYER_LINES["selected_applied"])
             
         except Exception as e:

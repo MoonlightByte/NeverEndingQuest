@@ -264,11 +264,15 @@ def _write_result(state, door):
     key, receipt = door
     state.setdefault("doorChecks", {})[key] = receipt
     try:
-        return write_checks_state(state)
+        saved = write_checks_state(state)
     except ReadOnlySaveStop:
         raise
     except OSError:
-        return load_checks_state() == state or write_checks_state(state)
+        saved = load_checks_state() == state or write_checks_state(state)
+    if saved and receipt["success"]:
+        from core.managers import check_doors
+        check_doors.remember_openings(receipt["pair"]["module"])
+    return saved
 
 
 @_locked

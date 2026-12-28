@@ -23,6 +23,10 @@
         "properties": {
           "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"},
           "generation": {"type": "integer", "minimum": 1},
+          "keyCatalogIds": {
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^itemdef:module/[a-z0-9_]+/[a-z0-9_]+$"}
+          },
           "faces": {
             "type": "array", "minItems": 2, "maxItems": 2,
             "items": {

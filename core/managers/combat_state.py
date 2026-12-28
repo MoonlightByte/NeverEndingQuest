@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 
+# A fight can open and close between ordinary inputs. Keep its boundary in memory only.
+FIGHT_BOUNDARY = object()
 COMBAT_STATE_VERSION = 1
 ACTIVE_STATUS = "alive"
 RESOLVED_HOSTILE_STATUSES = frozenset({"dead", "defeated", "unconscious"})
@@ -1059,6 +1061,8 @@ def activate_encounter(expected_tracker_value, encounter_id, history_marker):
             world["activeCombatEncounter"] = encounter_id
             if not safe_write_json("party_tracker.json", tracker):
                 raise CombatStateConflict("Could not conditionally activate encounter")
+            global FIGHT_BOUNDARY
+            FIGHT_BOUNDARY = object()
         else:
             existing_history = safe_json_load(history_path)
             if not _history_marks_encounter(existing_history, encounter_id):
