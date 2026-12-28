@@ -331,13 +331,12 @@ def copy_for_save(save_root, save_id, metadata, player_turn=None):
                           "history": live["history"]}
                 if publish(_stage(dest, header, list(rows.values())), dest):
                     binding = metadata[SAVE_BINDING_KEY] = {"campaign": campaign, "save": save_id}
-                    # Only the approved saveGame action supplies a turn. A toolbar
-                    # snapshot can preserve an existing receipt but cannot earn one.
-                    if rows:
+                    # A toolbar or menu snapshot must not inherit a chat
+                    # receipt, even when it includes precisely the same turns.
+                    if rows and _uuid_version(player_turn) == 4:
                         last = next(reversed(rows))
-                        if (_uuid_version(rows[last]) == 4 and rows[last] in (player_turn, live.get("savedTurn"))
-                                and isinstance(history[last].get(hm.PLAYER_INPUT_FIELD), str)):
-                            binding["savedTurn"] = rows[last]
+                        if rows[last] == player_turn and isinstance(history[last].get(hm.PLAYER_INPUT_FIELD), str):
+                            binding["savedTurn"] = player_turn
                 return frozenset(rows.values())
     except (OSError, ValueError, TypeError, RecursionError):
         pass

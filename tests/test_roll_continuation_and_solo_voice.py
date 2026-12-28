@@ -13660,7 +13660,7 @@ def test_the_builder_page_says_for_which_level(salt_road):
 
 
 @pytest.mark.parametrize("case", ["direct", "loaded", "fresh", "toolbar", "old", "wrong", "broken", "failed",
-                                  "hurt", "local", "intervening"])
+                                  "hurt", "local", "intervening", "toolbar_after_chat"])
 def test_reviewer_only_hears_about_previous_successful_save_action(won_world, monkeypatch, case):
     import json
     import main
@@ -13702,6 +13702,10 @@ def test_reviewer_only_hears_about_previous_successful_save_action(won_world, mo
 
     if case not in ("direct", "failed"):
         folder = manager.list_save_games()[0]["save_folder"]
+        if case == "toolbar_after_chat":
+            # Same turn, same included history, different source of the snapshot.
+            folder = "save_20300512_100000"
+            assert manager.create_save_game(save_folder=folder)[0]
         path = Path(manager.get_save_directory()) / folder / "save_metadata.json"
         metadata = json.loads(path.read_bytes())
         if case in ("old", "wrong"):
