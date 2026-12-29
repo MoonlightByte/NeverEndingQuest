@@ -839,7 +839,7 @@ def _location_text(location):
     return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
 
 
-def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=True):
+def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=False):
     """Validate the T026 sidecar against the accepted stubs and roster slots."""
     from core.validation.module_hazards import validate_entries
 
@@ -1634,7 +1634,7 @@ def _declared_search_stock(adv, catalog, units):
 
 
 def _search_candidates(folder, sidecar, normalization, rooms, pack, needed, catalog):
-    """Rebind stock to its original room and holding feature after both makers finish."""
+    """Rebind stock to its original room and holding feature after the default maker finishes."""
     definitions = {item["itemKey"]: item for item in pack["items"]}
     stock = Counter(row["itemKey"] for area in rooms.values() for room in area
                     for row in room.get("lootItems", []))
@@ -1680,8 +1680,12 @@ def publish_search_finds(folder, module, sidecar, normalization):
     from core.managers import search_here
     from core.nql import item_catalog
     from core.validation import module_items
+    from utils.build_inputs import build_story_first
     from utils.roster_conversion import DECLARATION
 
+    # Do not revive placement evidence in a resumed story-first workspace.
+    if build_story_first():
+        return
     folder = folder.absolute()
     path = folder / DECLARATION
     doc = json.loads(path.read_bytes())

@@ -10279,10 +10279,10 @@ def test_maker_placement_is_only_in_the_first_typed_room_request():
     import json
     from core.generators import location_generator as writer, module_generator as maker
 
-    def schema(loot, provider="openai"):
+    def schema(loot, provider="openai", placement=True):
         fmt, _ = writer._t026_request_options(provider, {}, {"type": "object", "required": ["locations"],
             "properties": {"locations": {"type": "array", "items": {"type": "string"}}}},
-            1, include_declarations=True, include_loot=loot)
+            1, include_declarations=True, include_loot=loot, include_placement=placement)
         return fmt["json_schema"]["schema"]["properties"]
 
     assert "lootPlacements" not in schema(False)
@@ -10294,7 +10294,51 @@ def test_maker_placement_is_only_in_the_first_typed_room_request():
     assert len(json.dumps(record, separators=(",", ":"))) == 327
     slot["required"].pop()
     assert slot == schema(True, "legacy")["lootPlacements"]["items"]
+    assert slot == schema(True, placement=False)["lootPlacements"]["items"]
     assert len(maker.PLACEMENT_WORDS.encode("ascii")) == 538
+
+
+@pytest.mark.parametrize("finale", [None, "A01"])
+def test_maker_placement_only_opts_in_from_the_default_entry_point(monkeypatch, finale):
+    import json
+    import model_config
+    from core.generators import location_generator as writer, module_generator as maker
+    from utils import build_inputs
+
+    class Captured(Exception):
+        pass
+
+    def intercept(task, _fn, **request):
+        assert task == "T026"
+        raise Captured(request)
+
+    monkeypatch.setattr(writer, "capture_and_fanout", intercept)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    monkeypatch.setattr(model_config, "resolve_callsite_config", lambda *_: {"model": "offline"})
+    gen = writer.LocationGenerator.__new__(writer.LocationGenerator)
+    gen.generation_schema = {"type": "object", "required": ["locations"],
+                             "properties": {"locations": {"type": "array", "items": {"type": "string"}}}}
+    area = dict(areaId="R001", areaName="Upper Town", locations=[dict(locationId="A01")])
+
+    def first(story, direct):
+        monkeypatch.setattr(build_inputs, "build_story_first", lambda: story)
+        with pytest.raises(Captured) as call:
+            if direct:
+                gen.generate_location_batch(area, {}, {}, area["locations"], finale_location_id=finale, room_rules=object())
+            else:
+                gen.generate_locations(area, {}, {}, finale_location_id=finale)
+        return call.value.args[0]
+
+    story, fallback, default = first(True, True), first(True, False), first(False, False)
+    assert json.dumps(story) == json.dumps(fallback)
+    suffix = maker.PLACEMENT_WORDS
+    message = default["messages"][-1]
+    assert message["content"].endswith(suffix) and suffix not in story["messages"][-1]["content"]
+    message["content"] = message["content"][:-len(suffix)]
+    slot = default["response_format"]["json_schema"]["schema"]["properties"]["lootPlacements"]["items"]
+    assert slot["required"].pop() == "placement"
+    del slot["properties"]["placement"]
+    assert json.dumps(story) == json.dumps(default)
 
 
 @pytest.mark.parametrize("case", [
@@ -10310,7 +10354,10 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     from core.generators.area_levels import write_area_levels
     from core.managers import search_here
 
+    from utils import build_inputs
+
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: False)
     folder, module = _levelled_forges(tmp_path, levels=(1, 1), puzzles=())
     area = _forge_read(folder, "areas/R001_BU.json")
     start, stock = area["locations"][:2]
@@ -10356,7 +10403,7 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
         source["locations"][1]["locationId"] = slot["locationId"] = "X02"
         normalization = [{"X001": "Y001", "X02": "Y02"}, {"Y001": "R001", "Y02": "A02"}]
     ident = source["areaId"]
-    side = {ident: maker.capture_location_declarations(ident, source["locations"], batch)}
+    side = {ident: maker.capture_location_declarations(ident, source["locations"], batch, allow_placement=True)}
     assert "placement" not in side[ident][0]["placements"][0]["row"]
     side = maker.retain_location_declarations(json.loads(json.dumps(side)), [source])
     decl = _forge_read(folder, "module_declaration.json")
@@ -13721,7 +13768,10 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
                         placement=dict(shown="hidden", holderRef=0, beforeRemoval="nothing"))
             batch = dict(itemDefinitions=[spare, poker], lootPlacements=[
                 self._location_declarations["R001"][0]["placements"][0]["row"], slot])
-            self._location_declarations["R001"] = capture_location_declarations("R001", area["locations"], batch)
+            # Also pass an old opt-in packet to story-first, as if a checkpoint supplied it.
+            self._location_declarations["R001"] = capture_location_declarations(
+                "R001", area["locations"], batch, allow_placement=True,
+            )
         self.party_start_source, self.module_data = "entry", dict(moduleName=self.config.module_name, mainPlot={})
 
     def side_by_side(task, name, jobs, parent=None, on_beat=None):
@@ -13773,7 +13823,7 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         assert len(_forge_read(folder, "module_items.json")["items"]) == (2 if placement == "old" else 3)
         assert all("beforeRemoval" not in job[1] and "holderRef" not in job[1] for job in asked)
         found = search_here.declared(folder.name)
-        if placement == "hidden":
+        if placement == "hidden" and not story_first:
             assert list(found) == [named[1]] and found[named[1]]["name"] == "Iron shovel"
         else:
             assert not found and "searchFinds" not in _forge_read(folder, "module_declaration.json")
