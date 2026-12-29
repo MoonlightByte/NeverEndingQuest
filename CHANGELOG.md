@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.73] - 2026-12-28
+
+### Changed
+
+- The map now opens up as the party visits places: unexplored terrain stays under a slowly drifting fog on desktop and mobile.
+
+### Fixed
+
+- The adventure maker keeps a puzzle linked to its reward when it wrote the reward item's identifier with different capitals or a hyphen.
 - When the reviewer flags a move for skipping your first step, both storyteller and reviewer get a reminder to follow your order on the retry (#2577).
+
 ## [1.2.72] - 2026-12-28
 
 ### Fixed
