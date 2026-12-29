@@ -1535,6 +1535,7 @@ Return no commentary or Markdown.
         )
         # Only the default maker opts in. Story-first calls this batch method directly.
         use_placement = include_placement and provider == "openai" and room_rules is None
+        stock_prompt = candidate_prompt
         if use_placement:
             from core.generators.module_generator import PLACEMENT_WORDS
 
@@ -1681,10 +1682,22 @@ Do not return commentary or Markdown.
         first_includes_loot = True
         try:
             try:
-                with provisional_module_request():
-                    first_response = _semantic_call(
-                        candidate_prompt, len(location_stubs), has_finale, include_loot=True,
-                    )
+                try:
+                    with provisional_module_request():
+                        first_response = _semantic_call(
+                            candidate_prompt, len(location_stubs), has_finale, include_loot=True,
+                        )
+                except api_client.ProviderCallError as failure:
+                    if (not use_placement or is_module_build_stop(failure) or api_client.is_wall_cut(failure)
+                            or isinstance(failure, api_client.ProviderEmptyResponse)):
+                        raise
+                    # A schema refusal need not identify the offending field.
+                    # Restore the original stock contract once, then its ordinary fallbacks.
+                    use_placement = False
+                    with provisional_module_request():
+                        first_response = _semantic_call(
+                            stock_prompt, len(location_stubs), has_finale, include_loot=True,
+                        )
             except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
                 if isinstance(exc, api_client.ProviderCallError) and is_module_build_stop(exc):
                     raise

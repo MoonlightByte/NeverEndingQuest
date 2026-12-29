@@ -10340,12 +10340,31 @@ def test_maker_placement_only_opts_in_from_the_default_entry_point(monkeypatch, 
     del slot["properties"]["placement"]
     assert json.dumps(story) == json.dumps(default)
 
+    # No field name, diagnostic wording or status code needed to recover stock.
+    from core.ai import api_client
+
+    attempts = []
+
+    def refuse(task, _fn, **request):
+        attempts.append(request)
+        if len(attempts) == 1:
+            raise api_client.ProviderCallError("openai", "offline", task)
+        raise Captured(request)
+
+    monkeypatch.setattr(writer, "capture_and_fanout", refuse)
+    assert json.dumps(first(False, False)) == json.dumps(story)
+    assert len(attempts) == 2 and attempts[0]["messages"][-1]["content"].endswith(suffix)
+
 
 @pytest.mark.parametrize("case", [
     "ordinary", "absent", "invalid", "unreadable", "partial", "extra", "open", "reward", "given", "other",
     "checked", "something", "unknown", "negative", "bool", "missing holder", "blank holder", "new holder",
     "two units", "two sites", "two finds", "shared holder", "no need", "repaired", "remapped", "check", "check added",
     "live check", "no checks field", "null checks", "unreadable sidecar", "reader refused", "write failed",
+    "discarded puzzle", "duplicated puzzle", "other room unknown", "unrelated puzzle", "late puzzle",
+    "hazard", "late hazard", "trap", "locked door", "trapped door", "ordinary door", "readables", "leads", "locks",
+    "needs", "handedOver", "found", "newThing", "bad deed", "other new thing", "final deed", "final check",
+    "conflict", "unknown neighbor", "unreadable neighbor", "other namespace", "first read failed",
 ])
 def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     import copy
@@ -10403,12 +10422,76 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
         source["locations"][1]["locationId"] = slot["locationId"] = "X02"
         normalization = [{"X001": "Y001", "X02": "Y02"}, {"Y001": "R001", "Y02": "A02"}]
     ident = source["areaId"]
+    puzzle = dict(id="riddle", locationId="A02", label="Balance", xpTier="minor", rewardSlot=None,
+                  rewardItemKey="copper_hook")
+    hazard = dict(id="pin", locationId="A02", label="Pin", check=dict(stats=["skill:investigation"], dc=14),
+                  failureDamage=dict(count=1, sides=4, damageType="piercing"))
+    if case == "discarded puzzle":
+        batch["puzzles"] = [dict(puzzle, xpTier=None)]
+    if case == "duplicated puzzle":
+        batch["puzzles"] = [puzzle, dict(puzzle, rewardItemKey=None)]
+    if case in ("other room unknown", "unrelated puzzle"):
+        batch["puzzles"] = [dict(puzzle, locationId="A01", rewardItemKey=None if case == "unrelated puzzle" else "other")]
+    if case == "hazard":
+        batch["hazards"] = [hazard]
     side = {ident: maker.capture_location_declarations(ident, source["locations"], batch, allow_placement=True)}
-    assert "placement" not in side[ident][0]["placements"][0]["row"]
+    assert "placement" not in side[ident][-1]["placements"][0]["row"]
+    if case in ("needs", "handedOver", "found", "newThing", "bad deed", "other new thing"):
+        deed = {case: ["copper_hook"]}
+        if case == "newThing":
+            deed = {"newThing": item}
+        if case == "other new thing":
+            deed = {"newThing": dict(item, itemKey="other_key"), "found": ["other_key"]}
+        if case == "bad deed":
+            deed = {"needs": ["unknown_key"]}
+        maker.exclude_deed_claims(side, [dict(quests=[dict(deeds=[deed])])])
+        maker.exclude_deed_claims(side, [dict(quests=[])])  # a rewrite cannot clear the veto
+    if case == "first read failed":
+        pack = folder.parent / "Neighbor" / "module_items.json"
+        pack.parent.mkdir()
+        pack.write_text(json.dumps(dict(maker.item_pack(module), items=[item])))
+        read, denied = Path.read_bytes, []
+
+        def once(path):
+            if path.resolve() == pack.resolve() and not denied:
+                denied.append(path)
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(Path, "read_bytes", once)
     side = maker.retain_location_declarations(json.loads(json.dumps(side)), [source])
     decl = _forge_read(folder, "module_declaration.json")
     assert maker.publish_location_declarations(folder, module, decl, side, normalization, write_declaration=True)
     assert "searchFinds" not in decl and "placement" not in json.dumps(decl)
+    if case == "first read failed":
+        assert len(denied) == 1
+    if case in ("conflict", "unknown neighbor", "unreadable neighbor", "other namespace"):
+        pack = folder.parent / "Neighbor" / "module_items.json"
+        pack.parent.mkdir()
+        owner = "Other" if case == "other namespace" else module
+        pack.write_text("{" if case == "unknown neighbor" else json.dumps(dict(maker.item_pack(owner), items=[item])))
+        if case == "unreadable neighbor":
+            read = Path.read_bytes
+
+            def refused(path):
+                if path.resolve() == pack.resolve():
+                    raise PermissionError
+                return read(path)
+
+            monkeypatch.setattr(Path, "read_bytes", refused)
+    if case in ("late hazard", "late puzzle"):
+        if case == "late hazard":
+            decl["hazards"] = [hazard]
+        else:
+            decl["puzzles"] = [dict(id="late", locationId="A02", label="Latch", xpTier="minor")]
+        (folder / "module_declaration.json").write_text(json.dumps(decl))
+    if case in ("final deed", "final check"):
+        done = dict(found=["copper_hook"]) if case == "final deed" else dict(
+            checks=[dict(stat="skill:investigation", locationId="A02", dc=14)])
+        for path in folder.glob("module_plot*.json"):
+            plot = json.loads(path.read_text())
+            plot["plotPoints"][0]["parts"] = [dict(id="work", label="Inspect", locationId="A02", done=done)]
+            path.write_text(json.dumps(plot))
     if case == "unreadable sidecar":
         side[ident][0]["placements"][0]["discovery"] = None
     if case == "reader refused":
@@ -10425,6 +10508,12 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     for path in (folder / "areas").glob("R001*.json"):
         area = json.loads(path.read_bytes())
         stock = area["locations"][1]
+        if case in ("locked door", "trapped door", "ordinary door"):
+            stock["doors"] = [dict(locked=case == "locked door", trapped=case == "trapped door")]
+        if case == "trap":
+            stock["traps"] = [dict(triggerDC=14)]
+        if case in ("readables", "leads", "locks"):
+            stock["typedFacts"] = {case: [dict(check=dict(stat="skill:perception", dc=14))]}
         if case == "new holder":
             stock["features"][0]["name"] = "Bench"
         if case == "two sites":
@@ -10442,7 +10531,7 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     assert write_area_levels(folder, module, normalization=normalization, location_declarations=side) == {}
     path = folder / "module_declaration.json"
     after = json.loads(path.read_bytes())
-    if case in ("ordinary", "remapped"):
+    if case in ("ordinary", "remapped", "other namespace", "ordinary door", "unrelated puzzle", "other new thing"):
         cid = "itemdef:module/" + maker.item_pack(module)["namespace"] + "/copper_hook"
         row = dict(locationId="A02", catalogId=cid, concealment={}, taken=False)
         assert after == dict(decl, searchFinds=[row])
@@ -13727,7 +13816,7 @@ def test_whoever_ends_a_quest_is_not_marked_as_bound_to_their_post(forge_writer)
 
 
 @pytest.mark.parametrize("story_first", [False, True])
-@pytest.mark.parametrize("placement", ["old", "hidden", "check added"])
+@pytest.mark.parametrize("placement", ["old", "hidden", "door only", "check added"])
 def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_path, monkeypatch, story_first, placement):
     """From the creator's own entry point to the published folder, both kinds of build. The second adventure finds its ids taken."""
     import json
@@ -13780,6 +13869,8 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         held.append(module_refresh_lock_owned())
         asked.append(jobs[0])
         answer = _forge_answer()
+        if placement == "door only":
+            answer["PP001"]["deeds"][1] = _forge_deed("south", "Reach the south smithy", "A03", beingThere=True)
         if placement == "hidden":
             answer["PP001"]["deeds"][1] = _forge_deed("south", "Find the shovel", "A03", found=["iron_shovel"])
         answer["SQ001"]["deeds"].append(_forge_deed("poker", "Take the bent poker", "A02", found=["bent_poker"]))
@@ -13823,12 +13914,14 @@ def test_the_creator_publishes_an_adventure_whose_quests_the_engine_can_end(tmp_
         assert len(_forge_read(folder, "module_items.json")["items"]) == (2 if placement == "old" else 3)
         assert all("beforeRemoval" not in job[1] and "holderRef" not in job[1] for job in asked)
         found = search_here.declared(folder.name)
-        if placement == "hidden" and not story_first:
+        if placement == "door only" and not story_first:
             assert list(found) == [named[1]] and found[named[1]]["name"] == "Iron shovel"
         else:
             assert not found and "searchFinds" not in _forge_read(folder, "module_declaration.json")
-            if placement == "check added":
-                assert rooms[named[1]]["dcChecks"]
+        if placement == "hidden":
+            assert any(quest_parts.ways(part).get("found") == ["iron_shovel"] for part in parts["PP001"].values())
+        if placement == "check added":
+            assert rooms[named[1]]["dcChecks"]
         places.append(set(rooms))
     assert places[0] == {"A01", "A02", "A03", "B01"} and not places[0] & places[1]
     assert sorted(path.name for path in (tmp_path / "modules").iterdir() if path.is_dir() and path.name != "logs") == ["First_Forges", "Second_Forges"]

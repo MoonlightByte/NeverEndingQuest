@@ -1074,7 +1074,8 @@ def _ties(builder, candidate, folder, adv):
 def _sender(builder, progress):
     """``ask`` for ask_for_deeds: the calls of one round, side by side."""
     from core.generators.module_declaration import side_by_side
-    from utils.build_inputs import build_provider
+    from core.generators.module_generator import exclude_deed_claims
+    from utils.build_inputs import build_provider, build_story_first
     from utils.capture.live_provider_call import _LADDER_SENDS, BuildProviderScope
 
     rounds = []
@@ -1098,6 +1099,8 @@ def _sender(builder, progress):
             scope.add_bound(len(jobs) * _LADDER_SENDS)  # an optional round never takes a send from the build's own calls
         answers = side_by_side(TASK, "quest_deeds", [(schema, prompt + form) for _, schema, prompt in jobs],
                                parent=scope if in_game else None, on_beat=beat)
+        if not build_story_first():
+            exclude_deed_claims(getattr(builder, "_location_declarations", {}), answers)
         rows = [read_answer(schema, answer) for (_, schema, _), answer in zip(jobs, answers)]
         # joined() always deep-copies its inputs before editing.
         rounds.append([quest for group in rows for quest in group])
