@@ -25,8 +25,7 @@ REVIEW_INSTRUCTION = (
 
 def declared(module):
     """All or nothing. One unique stock unit at one place. No item or DC guessed from text."""
-    from core.managers.check_doors import _rooms, _read, _played_rooms
-    from core.validation.module_hazards import _validators
+    from core.managers.check_doors import _read
     from utils.completed_scenes import _direct, _folder
 
     if not isinstance(module, str) or not module:
@@ -34,40 +33,48 @@ def declared(module):
     try:
         folder = _folder(".", module.replace(" ", "_"))
         doc = _read(_direct(folder, "module_declaration.json"))
-        if not doc.get("searchFinds") or doc.get("module", folder.name) != folder.name:
-            return {}
-        validator, _ = _validators("searchFinds")
-        if not validator.is_valid({k: doc[k] for k in ("format", "version", "searchFinds")}):
-            return {}
-        rooms = _rooms(folder)
-        by_place, used, played = {}, set(), {}
-        for row in doc["searchFinds"]:
-            place, cid = row["locationId"], row["catalogId"]
-            if row.get("taken", False) is not False:
-                return {}
-            if row["concealment"]:
-                continue  # Leave authored checks and their consequences to the ordinary game.
-            if place in by_place or cid in used:
-                return {}
-            master, room = rooms[place]
-            if master not in played:
-                _, area, by_id = _played_rooms(folder, master)
-                played[master] = by_id if area is not None else None
-            sources = [room]
-            if played[master] is not None:
-                sources.append(played[master][place])
-            for source in sources:
-                listing, complete = item_catalog.loot_resolution(source, module)
-                match, = [e for e in listing if e["catalogId"] == cid]
-                if not complete or match["authored"] != 1 or not match["name"].isprintable():
-                    return {}
-            used.add(cid)
-            by_place[place] = dict(row, name=match["name"])
-        return by_place
+        return read_declared_finds(folder, doc, lambda source: item_catalog.loot_resolution(source, module))
     except item_acquisition._stops():
         raise
     except Exception:  # An optional declaration or any dependency was unreadable.
         return {}
+
+
+def read_declared_finds(folder, doc, resolve):
+    """Shared with the maker before the candidate has an installed catalog."""
+    from core.managers.check_doors import _rooms, _played_rooms
+    from core.validation.module_hazards import _validators
+
+    if not doc.get("searchFinds") or doc.get("module", folder.name) != folder.name:
+        return {}
+    validator, _ = _validators("searchFinds")
+    if not validator.is_valid({k: doc[k] for k in ("format", "version", "searchFinds")}):
+        return {}
+    rooms = _rooms(folder)
+    by_place, used, played = {}, set(), {}
+    for row in doc["searchFinds"]:
+        place, cid = row["locationId"], row["catalogId"]
+        if row.get("taken", False) is not False:
+            return {}
+        if row["concealment"]:
+            continue  # Leave authored checks and their consequences to the ordinary game.
+        if place in by_place or cid in used:
+            return {}
+        master, room = rooms[place]
+        if master not in played:
+            _, area, by_id = _played_rooms(folder, master)
+            played[master] = by_id if area is not None else None
+        sources = [room]
+        if played[master] is not None:
+            sources.append(played[master][place])
+        for source in sources:
+            listing, complete = resolve(source)
+            match, = [e for e in listing if e["catalogId"] == cid]
+            if not complete or match["authored"] != 1 or not match["name"].isprintable():
+                return {}
+        used.add(cid)
+        by_place[place] = dict(row, name=match["name"])
+    return by_place
 
 
 # Even a refused Load cancels drafts. Only an applied Load or a fresh

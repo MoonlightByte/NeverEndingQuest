@@ -553,6 +553,10 @@ def _t026_request_options(
                 "schema": _strict_openai_schema(constrained),
             },
         }
+        if include_loot and provider == "openai":
+            from core.generators.module_generator import add_placement_schema
+
+            add_placement_schema(response_format["json_schema"]["schema"])
     elif provider == "gemini":
         # T026 requires complete objects, unlike partial-delta callsites that
         # deliberately use the converter's historical defaults.
@@ -1527,6 +1531,10 @@ Return no commentary or Markdown.
         candidate_prompt = batch_prompt.replace(
             declarations_prompt, declarations_prompt + "\n\n" + _T026_LOOT_WORDS + "\n\n" + _T026_LINK_WORDS, 1,
         )
+        if provider == "openai":
+            from core.generators.module_generator import PLACEMENT_WORDS
+
+            candidate_prompt += PLACEMENT_WORDS
         module_name = module_data.get("moduleName", "")
         area_id = area_data.get("areaId", area_data.get("areaName", ""))
 
@@ -1570,7 +1578,9 @@ Return no commentary or Markdown.
             if declarations:
                 from core.generators.module_generator import capture_location_declarations
 
-                accepted = capture_location_declarations(area_id, result["locations"], declarations, replaced)
+                accepted = capture_location_declarations(
+                    area_id, result["locations"], declarations, replaced, allow_placement=provider == "openai",
+                )
                 if accepted:
                     result["location_declarations"] = accepted
             return result

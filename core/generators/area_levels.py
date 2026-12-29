@@ -84,6 +84,14 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
         except Exception:
             losses = [dict(code="detectorFailed", detector="puzzle_losses")]
         try:
+            from core.generators.module_generator import publish_search_finds
+
+            publish_search_finds(folder, module, location_declarations, normalization)
+        except ReadOnlySaveStop:
+            raise
+        except Exception as exc:
+            warning(f"MODULE_DECLARATION: optional finds unavailable ({type(exc).__name__})", category="module_creation")
+        try:
             from core.generators.module_generator import item_discovery
 
             missing = list(item_discovery(folder))

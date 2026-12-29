@@ -729,6 +729,32 @@ def location_declaration_schema(*, include_item_links=False):
     return {"puzzles": puzzles, "hazards": hazards}
 
 
+# T026, after the complete room brief and after strict schema conversion.
+PLACEMENT_WORDS = (
+    "\n\nReport each lootPlacements row from the finished room without changing it. "
+    "Set shown to open, given, reward, checked (roll required), hidden (ordinary search reveals it in place) or other. "
+    "For hidden items give holderRef (zero-based index in that room's existing features) and answer beforeRemoval: "
+    "what does opening, moving or reaching into the hiding place set off before the item is removed? "
+    "Use nothing or something. A consequence of removal alone is outside this question. "
+    "Use null for inapplicable, unclear or conflicting answers."
+)
+
+
+def add_placement_schema(schema):
+    slot = schema["properties"]["lootPlacements"]["items"]
+    slot["properties"]["placement"] = {
+        "type": "object",
+        "properties": {
+            "shown": {"type": "string", "enum": ["open", "given", "reward", "checked", "hidden", "other"]},
+            "holderRef": {"type": ["integer", "null"], "minimum": 0},
+            "beforeRemoval": {"type": ["string", "null"], "enum": ["nothing", "something", None]},
+        },
+        "required": ["shown", "holderRef", "beforeRemoval"],
+        "additionalProperties": False,
+    }
+    slot["required"].append("placement")
+
+
 def location_loot_schema():
     """Optional typed loot fields in the T026 envelope only."""
     schema_path = Path(__file__).resolve().parents[2] / "schemas" / "module_items_schema.json"
@@ -813,7 +839,7 @@ def _location_text(location):
     return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
 
 
-def capture_location_declarations(area_id, locations, declarations, replaced=()):
+def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=True):
     """Validate the T026 sidecar against the accepted stubs and roster slots."""
     from core.validation.module_hazards import validate_entries
 
@@ -910,7 +936,7 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
             else:
                 _declaration_warning(area_id, f"{defect}: {diagnostics[0]}")
     try:
-        batch = _capture_typed_loot(indexed, declarations, replaced)
+        batch = _capture_typed_loot(indexed, declarations, replaced, allow_placement)
         if batch is not None:
             batch = _without_core_rules_items(area_id, batch)
         if batch is not None:
@@ -935,7 +961,20 @@ def _loot_slot(location, slot):
             and isinstance(table[slot], str) and bool(table[slot].strip()))
 
 
-def _capture_typed_loot(indexed, declarations, replaced):
+def _ordinary_hiding_place(record, room):
+    if not isinstance(record, dict) or set(record) != {"shown", "holderRef", "beforeRemoval"}:
+        return False
+    index, features = record["holderRef"], room.get("features")
+    if (record["shown"] != "hidden" or record["beforeRemoval"] != "nothing"
+            or room.get("dcChecks") != [] or not isinstance(features, list)
+            or type(index) is not int or not 0 <= index < len(features)):
+        return False
+    holder = features[index]
+    return isinstance(holder, dict) and all(isinstance(holder.get(k), str) and holder[k].strip()
+                                            for k in ("name", "description"))
+
+
+def _capture_typed_loot(indexed, declarations, replaced, allow_placement):
     from core.generators.location_generator import _location_stub_ids
     from core.validation.module_items import flat_item_definition, loot_row_issue, valid_item_key
 
@@ -954,8 +993,12 @@ def _capture_typed_loot(indexed, declarations, replaced):
     if len(defined) != len(definition_keys):
         raise ValueError("duplicate_item_key", "itemDefinitions")
     packets, slots, room_keys = [], set(), {}
-    for row in placements:
-        if not isinstance(row, dict) or set(row) != {"locationId", "itemKey", "quantity", "lootTableIndex"}:
+    holders = Counter()
+    for original in placements:
+        # Optional evidence is never part of the ordinary stock decoder.
+        row = dict(original) if isinstance(original, dict) else {}
+        evidence = row.pop("placement", None) if allow_placement else None
+        if set(row) != {"locationId", "itemKey", "quantity", "lootTableIndex"}:
             raise ValueError("invalid_placement", "lootPlacements")
         try:
             loc_id, = _location_stub_ids([row])
@@ -976,8 +1019,17 @@ def _capture_typed_loot(indexed, declarations, replaced):
             raise ValueError("duplicate_fallback_slot", loc_id)
         slots.add((loc_id, slot))
         counts[item["itemKey"]] += 1
-        packets.append({"row": dict(row), "locationIndex": index,
-                        "fallback": location["lootTable"][slot], "authoredText": _location_text(location)})
+        packet = {"row": row, "locationIndex": index,
+                  "fallback": location["lootTable"][slot], "authoredText": _location_text(location)}
+        if isinstance(evidence, dict) and type(evidence.get("holderRef")) is int:
+            holders[loc_id, evidence["holderRef"]] += 1
+        if _ordinary_hiding_place(evidence, location):
+            packet["discovery"] = dict(record=dict(evidence), features=copy.deepcopy(location["features"]))
+        packets.append(packet)
+    for packet in packets:
+        source = packet.get("discovery")
+        if source and holders[packet["row"]["locationId"], source["record"]["holderRef"]] != 1:
+            del packet["discovery"]
     return {"kind": "typedLoot", "definitions": [dict(row) for row in definitions], "placements": packets}
 
 
@@ -1581,8 +1633,105 @@ def _declared_search_stock(adv, catalog, units):
     return local
 
 
+def _search_candidates(folder, sidecar, normalization, rooms, pack, needed, catalog):
+    """Rebind stock to its original room and holding feature after both makers finish."""
+    definitions = {item["itemKey"]: item for item in pack["items"]}
+    stock = Counter(row["itemKey"] for area in rooms.values() for room in area
+                    for row in room.get("lootItems", []))
+    batches = [(area, batch) for area, packets in sidecar.items() for batch in packets
+               if batch["kind"] == "typedLoot"]
+    claims = Counter(p["row"]["itemKey"] for _, batch in batches for p in batch["placements"])
+    for area, batch in batches:
+        # As in the trial, do not grant new access from a batch with a lost puzzle or reward.
+        if any(puzzle_losses(folder, {area: sidecar[area]}, normalization)):
+            continue
+        for packet in batch["placements"]:
+            source = packet.get("discovery")
+            if not source:
+                continue
+            row = packet["row"]
+            key, place, final_area = row["itemKey"], row["locationId"], area
+            for remap in normalization:
+                final_area = remap.get(final_area, final_area)
+                place = remap.get(place, place)
+            if ((place, key) not in needed or key not in catalog or claims[key] != 1 or stock[key] != 1
+                    or definitions[key] not in batch["definitions"]
+                    or type(row["quantity"]) is not int or row["quantity"] != 1):
+                continue
+            index = packet["locationIndex"]
+            locations = rooms.get(final_area, [])
+            if type(index) is not int or not 0 <= index < len(locations):
+                continue
+            room = locations[index]
+            if (room["locationId"] != place or room["features"] != source["features"]
+                    or not _ordinary_hiding_place(source["record"], room)
+                    or _location_text(room) != packet["authoredText"] or not room["dmInstructions"].strip()
+                    or {"itemKey": key, "quantity": 1} not in room["lootItems"]):
+                continue
+            yield dict(locationId=place, catalogId=catalog[key]["id"], concealment={}, taken=False)
+
+
+def publish_search_finds(folder, module, sidecar, normalization):
+    """Only on the final private candidate. Never in the quest preview or a repair."""
+    if not sidecar or normalization is None or not any(
+            "discovery" in p for packets in sidecar.values() for batch in packets
+            if batch["kind"] == "typedLoot" for p in batch["placements"]):
+        return
+    from core.managers import search_here
+    from core.nql import item_catalog
+    from core.validation import module_items
+    from utils.roster_conversion import DECLARATION
+
+    folder = folder.absolute()
+    path = folder / DECLARATION
+    doc = json.loads(path.read_bytes())
+    if "searchFinds" in doc or doc.get("module") != module or module != folder.name:
+        return
+    needed = {(place, key) for place, key, _ in _stock_without_discovery(folder)}
+    pack_path = folder / module_items.PACK_FILE
+    pack = json.loads(pack_path.read_bytes())
+    valid, issues = module_items.accepted_items(pack, pack_path)
+    if issues or not needed:
+        return
+    entries = item_catalog._module_entries(pack, str(pack_path), None)[2]
+    rewards = set(doc.get("puzzleRewardItems", {}).values())
+    catalog = {row["itemKey"]: row for row in entries if row["itemKey"] in valid}
+    available = {key: entry for key, entry in catalog.items() if key not in rewards}
+    rooms = _creator_roster(folder)
+    rows = list(_search_candidates(folder, sidecar, normalization, rooms, pack, needed, available))
+    counts = Counter(row["locationId"] for row in rows)
+    rows = [row for row in rows if counts[row["locationId"]] == 1]
+    if not rows:
+        return
+
+    # The installed catalog cannot see a private candidate. Feed the reader
+    # its accepted pack and reject any divergent played copy, including new checks.
+    masters = {room["locationId"]: room for area in rooms.values() for room in area}
+
+    def resolve(room):
+        raw = room["lootItems"]
+        keys = module_items.item_keys(raw)
+        if room != masters[room["locationId"]] or any(module_items.loot_row_issue(v, valid, keys) for v in raw):
+            return [], False
+        return [dict(catalogId=catalog[v["itemKey"]]["id"], name=catalog[v["itemKey"]]["name"],
+                     authored=v["quantity"]) for v in raw], True
+
+    candidate = dict(doc, searchFinds=rows)
+    expected = {row["locationId"]: row["catalogId"] for row in rows}
+    found = search_here.read_declared_finds(folder, candidate, resolve)
+    if {place: row["catalogId"] for place, row in found.items()} == expected:
+        _write_typed_loot({path: candidate}, folder, path)
+
+
 def item_discovery(folder):
-    """Report use without typed local discovery evidence. Not proof of a dead end.
+    """The advisory remains independent of optional placement evidence."""
+    for place, key, uses in _stock_without_discovery(folder):
+        yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
+                   uses=sorted(uses), access="unverified")
+
+
+def _stock_without_discovery(folder):
+    """Yield use without typed local discovery evidence. Not proof of a dead end.
 
     A lock can have other solutions. No access conditions are inferred from
     prose. A handover is an outgoing item, not a gift to the party.
@@ -1661,8 +1810,7 @@ def item_discovery(folder):
                 local.add((row["locationId"], rewards.get(row["id"])))
     for place, key in sorted(stock - local):
         if uses.get(key):
-            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
-                       uses=sorted(uses[key]), access="unverified")
+            yield place, key, uses[key]
 
 
 def trap_hazards(folder, areas):
