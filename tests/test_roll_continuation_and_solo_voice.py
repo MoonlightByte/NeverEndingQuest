@@ -5995,6 +5995,93 @@ def reviewed(under_way, monkeypatch):
     return game
 
 
+@pytest.mark.parametrize("case", [
+    "approved", "no move", "local transfer", "local removal", "travel", "action_order",
+    "party", "absent", "unknown", "wrong type", "malformed", "order", "order then other", "order with help",
+    "local model", "automatic",
+])
+def test_first_step_only_after_order_refusal_of_projected_move(reviewed, monkeypatch, case):
+    """Replay 368. Check both outgoing packets, including a fresh input on the same scope."""
+    import json
+    from types import SimpleNamespace
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    game, main = reviewed, reviewed.main
+    if case == "local model":
+        import model_config
+        monkeypatch.setattr(model_config, "MODEL_PROVIDER", "lmstudio")
+    move = game.move("TW05")
+    local = case in ("local transfer", "local removal")
+    start = [] if case == "no move" else [move]
+    if local:
+        start.insert(0, dict(action="transferItem" if case == "local transfer" else "updatePartyNPCs",
+                             parameters={"operation": "remove"}))
+    drafts = [game.draft(*start)]
+    verdicts = []
+    if case == "malformed":
+        verdicts.append(dict(valid=0, reason="Try again.", category="order"))
+    elif case != "approved":
+        if not local:
+            refusal = dict(valid=False, reason="Order the steps.")
+            if case != "absent":
+                refusal["category"] = {
+                    "unknown": "Order", "wrong type": ["order"], "order then other": "order",
+                    "order with help": "order", "automatic": "order", "local model": "order",
+                }.get(case, case)
+            verdicts.append(refusal)
+        drafts.append(game.draft())
+    if case == "order then other":
+        verdicts.append(dict(valid=False, reason="Try once more.", category="other"))
+        drafts.append(game.draft())
+    ok = dict(valid=True, reason="Good.", category="order")
+    verdicts.extend([ok, ok])
+    drafts.append(game.draft())
+    packets = []
+
+    def send(task, *args, **kwargs):
+        assert task in ("T067", "T065")
+        packets.append((task, kwargs["messages"]))
+        text = drafts.pop(0) if task == "T067" else json.dumps(verdicts.pop(0))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], sent_messages=None)
+
+    monkeypatch.setattr(main, "_ask_who_comes_along", lambda *a: None)
+    monkeypatch.setattr(main, "capture_and_fanout", send)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    history = [dict(role="user", content="We go on.")]
+    scope = LiveTurnScope()
+    help_note = dict(role="system", content="Private retry fact.")
+    if case == "order with help":
+        monkeypatch.setattr(main, "_turn_retry_note", lambda *a: help_note["content"])
+    for _ in range(2):
+        result = main._review_dm_candidate(
+            None, accepted_history=history, player_input="We go on.", party=game.party, validation_prompt="V",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+            location_graph=None, module_snapshot=game.snapshot, campaign_end=False, turn_roster={}, player_turn=case != "automatic")
+        assert result["status"] == "accepted"
+    assert not drafts and not verdicts and history == [dict(role="user", content="We go on.")]
+    note = dict(role="system", content=(
+        "Follow the player's first step over conflicting corrections or companion suggestions. "
+        "If a step comes before travel, resolve only that step from the current sheets and ask if ready to go. "
+        "A promise to go later is only intent. "
+        "If travel comes first, move with the current party and required escorts and defer later requests."
+    ))
+    if local:
+        assert [task for task, _ in packets[:2]] == ["T067", "T067"]
+    if case == "malformed":
+        assert packets[1] == packets[2] and packets[1][0] == "T065"
+    for i, (task, messages) in enumerate(packets):
+        expected = case in ("order", "order then other", "order with help", "local model") and 2 <= i < len(packets) - 2
+        assert messages.count(note) == int(expected)
+        if case == "order with help":
+            assert messages[-2 if expected else -1] == help_note
+        if expected:
+            assert [m for m in messages if m["role"] == "system"][-1] == note
+            if task == "T065" and case != "order with help":
+                assert messages[-4 if case == "local model" else -3] == note
+            else:
+                assert messages[-1] == note
+
+
 def test_the_reviewer_sees_a_standard_item_by_its_name(reviewed):
     """replay93: with its id the reviewer refused the gift 3 of 3 times."""
     import shutil

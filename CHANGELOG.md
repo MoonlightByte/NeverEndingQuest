@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When the reviewer flags a move for skipping your first step, both storyteller and reviewer get a reminder to follow your order on the retry (#2577).
 ## [1.2.72] - 2026-12-28
 
 ### Fixed
