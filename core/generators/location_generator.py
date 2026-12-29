@@ -691,6 +691,17 @@ def _is_structured_context_limit_error(
     )
 
 
+def _placement_schema_refused(error):
+    """Only the OpenAI response schema has a release-stock retry."""
+    original = error.original_error
+    body = getattr(original, "body", None)
+    body = body if isinstance(body, dict) else {}
+    detail = body.get("error")
+    detail = detail if isinstance(detail, dict) else {}
+    return any(code in ("invalid_json_schema", "invalid_response_schema")
+               for code in (getattr(original, "code", None), body.get("code"), detail.get("code")))
+
+
 def _is_finale_schema_rejection(error):
     """Use structured provider codes and a path scoped to the added schema field."""
     original = error.original_error
@@ -1535,6 +1546,8 @@ Return no commentary or Markdown.
         )
         # Only the default maker opts in. Story-first calls this batch method directly.
         use_placement = include_placement and provider == "openai" and room_rules is None
+        collect_rewards = use_placement
+        reward_claims = set()
         stock_prompt = candidate_prompt
         if use_placement:
             from core.generators.module_generator import PLACEMENT_WORDS
@@ -1545,6 +1558,10 @@ Return no commentary or Markdown.
 
         def _decode(response, stubs, accept_finale, *, include_declarations=True, include_loot=True):
             parsed = _parse_t026_response(response.choices[0].message.content)
+            if collect_rewards:
+                from core.generators.module_generator import remember_reward_claims
+
+                remember_reward_claims(reward_claims, parsed)
             selection = parsed.pop("combatFinale", None)
             declarations = {}
             if include_declarations:
@@ -1580,11 +1597,12 @@ Return no commentary or Markdown.
             result = _validate_location_batch_contract(parsed, stubs, self.schema)
             if choice is not None:
                 result["finale_choice"] = choice
-            if declarations:
+            if declarations or reward_claims:
                 from core.generators.module_generator import capture_location_declarations
 
                 accepted = capture_location_declarations(
                     area_id, result["locations"], declarations, replaced, allow_placement=use_placement,
+                    earlier_rewards=reward_claims,
                 )
                 if accepted:
                     result["location_declarations"] = accepted
@@ -1689,7 +1707,8 @@ Do not return commentary or Markdown.
                         )
                 except api_client.ProviderCallError as failure:
                     if (not use_placement or is_module_build_stop(failure) or api_client.is_wall_cut(failure)
-                            or isinstance(failure, api_client.ProviderEmptyResponse)):
+                            or isinstance(failure, api_client.ProviderEmptyResponse)
+                            or not _placement_schema_refused(failure)):
                         raise
                     # A schema refusal need not identify the offending field.
                     # Restore the original stock contract once, then its ordinary fallbacks.

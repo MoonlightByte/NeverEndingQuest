@@ -10340,20 +10340,36 @@ def test_maker_placement_only_opts_in_from_the_default_entry_point(monkeypatch, 
     del slot["properties"]["placement"]
     assert json.dumps(story) == json.dumps(default)
 
-    # No field name, diagnostic wording or status code needed to recover stock.
+    # A provider's typed code is decisive. Its message never is.
+    from concurrent.futures import CancelledError
+    from types import SimpleNamespace
     from core.ai import api_client
 
-    attempts = []
+    for original, retry in (
+            (SimpleNamespace(code="invalid_json_schema"), True),
+            (SimpleNamespace(body={"error": {"code": "invalid_response_schema"}}), True),
+            (None, False), (ConnectionError(), False),
+            (SimpleNamespace(code="context_length_exceeded"), False),
+            (SimpleNamespace(code="invalid_request_error"), False), (CancelledError(), False)):
+        attempts = []
 
-    def refuse(task, _fn, **request):
-        attempts.append(request)
-        if len(attempts) == 1:
-            raise api_client.ProviderCallError("openai", "offline", task)
-        raise Captured(request)
+        def refuse(task, _fn, **request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                raise api_client.ProviderCallError("openai", "offline", task, original_error=original,
+                                                   message="Invalid schema for response_format")
+            raise Captured(request)
 
-    monkeypatch.setattr(writer, "capture_and_fanout", refuse)
-    assert json.dumps(first(False, False)) == json.dumps(story)
-    assert len(attempts) == 2 and attempts[0]["messages"][-1]["content"].endswith(suffix)
+        monkeypatch.setattr(writer, "capture_and_fanout", refuse)
+        if isinstance(original, CancelledError):
+            with pytest.raises(api_client.ProviderCallError):
+                first(False, False)
+            assert len(attempts) == 1
+            continue
+        second = first(False, False)
+        assert len(attempts) == 2 and attempts[0]["messages"][-1]["content"].endswith(suffix)
+        assert (json.dumps(second) == json.dumps(story)) is retry
+        assert ("lootPlacements" in second["response_format"]["json_schema"]["schema"]["properties"]) is retry
 
 
 @pytest.mark.parametrize("case", [
@@ -10366,6 +10382,8 @@ def test_maker_placement_only_opts_in_from_the_default_entry_point(monkeypatch, 
     "needs", "handedOver", "found", "newThing", "bad deed", "other new thing", "final deed", "final check",
     "needs only", "wrong pickup", "missing pickup site", "final wrong pickup", "final handover", "competing claim",
     "conflict", "unknown neighbor", "unreadable neighbor", "other namespace", "first read failed",
+    "across", "across dropped", "across normalized", "across blank", "across unknown", "across unrelated",
+    "earlier reward", "unresolved new", "ambiguous new", "blank new", "duplicate alias",
 ])
 def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     import copy
@@ -10407,9 +10425,9 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     if case != "absent":
         slot["placement"] = record
     batch = dict(itemDefinitions=[item], lootPlacements=[slot])
-    if case in ("two finds", "shared holder"):
+    if case in ("two finds", "shared holder", "across unrelated"):
         stock["features"].append(dict(name="Rack", description="Spare tools."))
-        second = dict(record, holderRef=1) if case == "two finds" else dict(record, beforeRemoval="something")
+        second = dict(record, holderRef=1) if case != "shared holder" else dict(record, beforeRemoval="something")
         batch["itemDefinitions"].append(dict(item, itemKey="iron_hook", name="Iron hook"))
         batch["lootPlacements"].append(dict(slot, itemKey="iron_hook", lootTableIndex=1, placement=second))
         stock["lootTable"].append("Iron hook")
@@ -10437,6 +10455,32 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
         batch["hazards"] = [hazard]
     side = {ident: maker.capture_location_declarations(ident, source["locations"], batch, allow_placement=True)}
     assert "placement" not in side[ident][-1]["placements"][0]["row"]
+    if case.startswith("across"):
+        key = {"across normalized": "Copper-Hook", "across blank": "", "across unknown": "lost_key",
+               "across unrelated": "iron_hook"}.get(case, "copper_hook")
+        rows = [dict(puzzle, locationId="B01", rewardItemKey=key)]
+        if case in ("across dropped", "across unrelated"):
+            rows.append(dict(rows[0], rewardItemKey=None))
+        side["K001"] = maker.capture_location_declarations(
+            "K001", [dict(locationId="B01")], dict(puzzles=rows), allow_placement=True)
+    if case == "earlier reward":
+        claims = set()
+        maker.remember_reward_claims(claims, dict(puzzles=[puzzle]))
+        side["K001"] = maker.capture_location_declarations(
+            "K001", [], {}, earlier_rewards=claims, allow_placement=True)
+    if case in ("unresolved new", "ambiguous new", "blank new", "duplicate alias"):
+        key = "" if case == "blank new" else "Unbound!"
+        bindings = maker.FindBindings()
+        deeds = [dict(newThing=dict(itemKey=key))] * (2 if case == "duplicate alias" else 1)
+        maker.exclude_deed_claims(side, [dict(quests=[dict(deeds=deeds)])], bindings)
+        if case == "duplicate alias":
+            bindings.bind(key, "one")
+        if case == "ambiguous new":
+            bindings.bind(key, "one")
+            bindings.bind(key, "two")
+        bindings.start_round()
+        bindings.bind(key, "one")
+        bindings.apply(side)
     if case in ("needs", "handedOver", "found", "newThing", "bad deed", "other new thing", "wrong pickup",
                 "missing pickup site", "competing claim", "needs only", "final deed"):
         deed = {case: ["copper_hook"], "locationId": "A02"}
@@ -10546,12 +10590,13 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     path = folder / "module_declaration.json"
     after = json.loads(path.read_bytes())
     if case in ("ordinary", "remapped", "other namespace", "ordinary door", "unrelated puzzle", "other new thing",
-                "needs", "found", "needs only", "final deed"):
+                "needs", "found", "needs only", "final deed", "across unrelated"):
         cid = "itemdef:module/" + maker.item_pack(module)["namespace"] + "/copper_hook"
         row = dict(locationId="A02", catalogId=cid, concealment={}, taken=False)
         assert after == dict(decl, searchFinds=[row])
         assert search_here.declared(module) == {"A02": dict(row, name="Copper hook")}
-        assert not list(maker.item_discovery(folder))
+        if case != "across unrelated":
+            assert not list(maker.item_discovery(folder))
         before.pop(path)
     else:
         assert "searchFinds" not in after and search_here.declared(module) == {}
@@ -13857,6 +13902,32 @@ def test_whoever_ends_a_quest_is_not_marked_as_bound_to_their_post(forge_writer)
     (forge_writer.folder / "module_declaration.json").write_text(json.dumps(forge_writer.builder.declared_facts(forge_writer.folder)))
     assert omitted() == 0
     assert forge_writer.publish()[1] == ["PP001", "SQ001", "PP002"] and omitted() == 1
+
+
+@pytest.mark.parametrize("case", ["alias", "alias handover", "blank", "distinct"])
+def test_maker_placement_keeps_the_writers_binding_before_a_repair(forge_writer, monkeypatch, case):
+    from utils import build_inputs
+
+    monkeypatch.setattr(build_inputs, "build_story_first", lambda: False)
+    slot = dict(row=dict(locationId="A02", itemKey="bent_poker", quantity=1, lootTableIndex=0),
+                locationIndex=1, fallback="a bent poker", discovery={"private": True},
+                authoredText={k: _FORGE_ROOMS["R001"][1][1][k] for k in ("description", "dmInstructions")})
+    item = dict(itemKey="bent_poker", name="Bent poker", description="A poker.", kind="miscellaneous",
+                magical=False, consumable=False, equipment=None, heal=None)
+    forge_writer.builder._location_declarations = {
+        "R001": [dict(kind="typedLoot", definitions=[item], placements=[slot])]}
+    first, second = _forge_answer(), _forge_answer()
+    first["PP001"]["deeds"][0]["locationId"] = "A01"
+    alias = "" if case == "blank" else "Bent Poker!"
+    thing = dict(itemKey=alias, name="Other" if case == "distinct" else "Bent poker",
+                 description="A poker.", lies="On the rack.", loot=None)
+    first["PP001"]["deeds"][1] = _forge_deed("south", "Take the poker", "A02", newThing=thing)
+    if case == "alias handover":
+        first["PP001"]["deeds"][2]["handedOver"] = [alias]
+    answer = forge_writer.plan(first, second)
+    assert len(forge_writer.sent) == 2 and len(answer["quests"]) == 3
+    assert ("discovery" in slot) == (case == "distinct")
+    assert slot["row"]["itemKey"] == "bent_poker"
 
 
 @pytest.mark.parametrize("story_first", [False, True])

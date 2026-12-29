@@ -839,7 +839,22 @@ def _location_text(location):
     return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
 
 
-def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=False):
+def remember_reward_claims(keys, reply):
+    """Record even a discarded T026 puzzle before narrowing the answer."""
+    rows = reply.get("puzzles", [])
+    if not isinstance(rows, list):
+        keys.add(None)
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            keys.add(None)
+        elif row.get("rewardItemKey") is not None:
+            key = row["rewardItemKey"]
+            keys.add(key if isinstance(key, str) and key.strip() else None)
+
+
+def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=False,
+                                  earlier_rewards=()):
     """Validate the T026 sidecar against the accepted stubs and roster slots."""
     from core.validation.module_hazards import validate_entries
 
@@ -851,6 +866,12 @@ def capture_location_declarations(area_id, locations, declarations, replaced=(),
         except (KeyError, TypeError, AttributeError):
             pass  # A malformed claim cannot invalidate the ordinary batch.
     captured = []
+    if allow_placement or earlier_rewards:
+        keys = set(earlier_rewards)
+        remember_reward_claims(keys, declarations)
+        if keys:
+            # This packet must survive even when no room or unit survives.
+            captured.append(dict(kind="findClaims", keys=None if None in keys else sorted(keys)))
     for kind in ("hazards", "puzzles"):
         rows = declarations.get(kind, [])
         if not isinstance(rows, list):
@@ -988,15 +1009,53 @@ def _find_exclusions(declarations, placements, indexed):
     return sites, claimed
 
 
-def exclude_deed_claims(sidecar, answers):
-    """Before T134 filtering, withdraw only private evidence, never stock."""
+def _exclude_items(slots, claimed):
+    # Removing private evidence is monotonic across rounds. Never remove stock.
+    for slot in slots:
+        if "discovery" in slot and (claimed is None or slot["row"]["itemKey"] in claimed):
+            slot.pop("discovery", None)
+
+
+def _stock_slots(sidecar):
     if not isinstance(sidecar, dict):
-        return
-    slots = [p for packets in sidecar.values() if isinstance(packets, list)
-             for batch in packets if isinstance(batch, dict) and batch.get("kind") == "typedLoot"
-             and isinstance(batch.get("placements"), list) for p in batch["placements"] if isinstance(p, dict)]
+        return []
+    return [p for packets in sidecar.values() if isinstance(packets, list)
+            for batch in packets if isinstance(batch, dict) and batch.get("kind") == "typedLoot"
+            and isinstance(batch.get("placements"), list) for p in batch["placements"] if isinstance(p, dict)]
+
+
+class FindBindings:
+    """Keep the actual T134 bindings even if a repair replaces the entire answer."""
+
+    def __init__(self):
+        self.keys = set()
+        self.pending = set()
+        self.bound = {}
+        self.uncertain = False
+
+    def start_round(self):
+        # A subsequent newThing cannot account for a discarded alias.
+        if self.pending:
+            self.uncertain = True
+        self.pending.clear()
+
+    def bind(self, raw, key):
+        self.pending.discard(raw)
+        if not key or self.bound.setdefault(raw, key) != key:
+            self.uncertain = True
+        self.keys.update((raw, key))
+
+    def apply(self, sidecar):
+        _exclude_items(_stock_slots(sidecar), None if self.uncertain or self.pending else self.keys)
+
+
+def exclude_deed_claims(sidecar, answers, bindings=None):
+    """Before T134 filtering, withdraw only private evidence, never stock."""
+    slots = _stock_slots(sidecar)
     if not any("discovery" in p for p in slots):
         return
+    if bindings is not None:
+        bindings.start_round()
     claimed, referenced = set(), set()
     try:
         counts = Counter(p["row"]["itemKey"] for p in slots)
@@ -1019,15 +1078,22 @@ def exclude_deed_claims(sidecar, answers):
                             claimed.update(key for key in keys if sites.get(key) != deed.get("locationId"))
                     if deed.get("newThing") is not None:
                         key = deed["newThing"]["itemKey"]
-                        counts[key] += 1  # a distinct new thing can bind its own references
+                        if not isinstance(key, str) or not key.strip():
+                            raise ValueError
+                        if bindings is not None:
+                            if key in bindings.pending:
+                                raise ValueError  # Two definitions cannot establish a unique alias.
+                            bindings.pending.add(key)
+                        # A new thing can resolve to existing stock at this very site.
+                        counts.setdefault(key, 1)
                         claimed.add(key)
         if any(counts[key] != 1 for key in referenced | claimed):
             claimed = None
     except (KeyError, TypeError, AttributeError, ValueError):
         claimed = None
-    for slot in slots:
-        if claimed is None or slot["row"]["itemKey"] in claimed:
-            slot.pop("discovery", None)
+    if bindings is not None and claimed is not None:
+        bindings.keys.update(claimed)
+    _exclude_items(slots, claimed)
 
 
 def _room_has_check(room):
@@ -1186,6 +1252,9 @@ def _location_declaration_rows(sidecar, areas):
             continue
         locations = areas.get(area_id) or []
         for packet in packets:
+            if isinstance(packet, dict) and packet.get("kind") == "findClaims":
+                yield area_id, packet
+                continue
             if isinstance(packet, dict) and packet.get("kind") == "typedLoot":
                 try:
                     if any(not _loot_room_matches(row, locations, row["row"]["locationId"])
@@ -1256,7 +1325,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
 
-    if not sidecar:
+    if not sidecar or not any(p["kind"] != "findClaims" for packets in sidecar.values() for p in packets):
         return
     # A casting variant must recompute the suffixes from its own final beings.
     for kind in ("puzzles", "hazards", "puzzleRewardItems"):
@@ -1822,6 +1891,19 @@ def publish_search_finds(folder, module, sidecar, normalization):
     entries = item_catalog._module_entries(pack, str(pack_path), None)[2]
     rewards = set(doc.get("puzzleRewardItems", {}).values())
     catalog = {row["itemKey"]: row for row in entries if row["itemKey"] in valid}
+    # Reward claims are module-wide, including other areas with no stock.
+    # Resolve the same identifier variant as the reward writer, never a name.
+    for packets in sidecar.values():
+        for packet in packets:
+            if packet["kind"] != "findClaims":
+                continue
+            if not packet.get("keys"):
+                return
+            for raw in packet["keys"]:
+                key = raw if module_items.valid_item_key(raw) else raw.lower().replace("-", "_")
+                if not raw.isascii() or key not in catalog:
+                    return
+                rewards.update((raw, key))
     available = {key: entry for key, entry in catalog.items() if key not in rewards}
     rooms = _creator_roster(folder)
     rows = list(_search_candidates(folder, sidecar, normalization, rooms, pack, needed, available))
