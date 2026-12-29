@@ -4771,6 +4771,12 @@ def _verdict_log_reason(reason, limit=200):
 # and names no place, as the game may lead the party on past a stop it knows: a line about the
 # review itself was sent back as no scene, and no other draft could cure that.
 _MOVE_WORDS_LINE = "You set out."
+_FIRST_STEP_REMINDER = (
+    "Follow the player's first step over conflicting corrections or companion suggestions. "
+    "If a step comes before travel, resolve only that step from the current sheets and ask if ready to go. "
+    "A promise to go later is only intent. "
+    "If travel comes first, move with the current party and required escorts and defer later requests."
+)
 
 # The reviewer's note on a stop that does not lie on the way to the draft's own goal (#2577):
 # only the player's line tells a stop they asked for from a wrong guess at the way.
@@ -5934,6 +5940,7 @@ def validate_ai_response(
     stop_note=None,
     left_note=None,
     retry_note=None,
+    order_repair=False,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -6706,6 +6713,14 @@ def validate_ai_response(
     validation_config = _t065_response_format(_val_provider, validation_config)
     if retry_note:
         validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": retry_note}]
+    if order_repair:
+        # Last system note, keeping the intent/draft pair and local template tail together.
+        validation_messages_to_send = list(validation_messages_to_send)
+        tail = 3 if _val_provider == "lmstudio" else 2
+        if validation_messages_to_send[-1]["role"] == "system":
+            tail = 0
+        validation_messages_to_send.insert(len(validation_messages_to_send) - tail,
+                                           {"role": "system", "content": _FIRST_STEP_REMINDER})
     attempt = 0
     while True:
         attempt += 1
@@ -10596,6 +10611,7 @@ def _get_ai_response_impl(
     lead_note=None,
     door_turn=None,
     retry_note=None,
+    order_repair=False,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -10916,11 +10932,14 @@ def _get_ai_response_impl(
         messages_to_send = [*messages_to_send, {"role": "system", "content": damage_reminder}]
     from core.managers import check_doors
     messages_to_send = check_doors.with_live_methods(messages_to_send, turn=door_turn)
+    if retry_note:
+        messages_to_send = [*messages_to_send, {"role": "system", "content": retry_note}]
+    if order_repair:
+        messages_to_send = [*messages_to_send, {"role": "system", "content": _FIRST_STEP_REMINDER}]
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
-        messages=messages_to_send if not retry_note else [
-            *messages_to_send, {"role": "system", "content": retry_note}],
+        messages=messages_to_send,
         model=selected_config["model"],
         temperature=TEMPERATURE,
         **detached_t067_kwargs,
@@ -11414,6 +11433,7 @@ def _get_live_ai_response(
     lead_note=None,
     door_turn=None,
     retry_note=None,
+    order_repair=False,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -11428,6 +11448,7 @@ def _get_live_ai_response(
         **({"lead_note": lead_note} if lead_note else {}),
         door_turn=door_turn,
         **({"retry_note": retry_note} if retry_note else {}),
+        **({"order_repair": True} if order_repair else {}),
     )
 
 def ensure_main_system_prompt(conversation_history, main_system_prompt_text):
@@ -16160,6 +16181,7 @@ def _review_dm_candidate_body(
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
     sent_retry_note = False
+    order_repair = False
     rejected_candidate = initial_candidate if correction_reason else None
     retry_correction = correction_reason
     retry_stage = "publication" if correction_reason else "structure"
@@ -16317,6 +16339,7 @@ def _review_dm_candidate_body(
                     ) else {}),
                     **({"lead_note": storyteller_leads} if storyteller_leads else {}),
                     **({"retry_note": retry_note} if retry_note else {}),
+                    **({"order_repair": True} if order_repair else {}),
                 )
                 # Evidence belongs to this draft, never the scope or a later follow-up.
                 sent_retry_note = bool(retry_note)
@@ -17294,6 +17317,7 @@ def _review_dm_candidate_body(
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": draft_notes} if draft_notes else {}),
                 **({"retry_note": retry_note} if retry_note else {}),
+                **({"order_repair": True} if order_repair else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
                 **({"left_note": left_note} if left_note else {}),
@@ -17341,6 +17365,11 @@ def _review_dm_candidate_body(
                 is_valid = validation_result is True
                 validation_reason = validation_result if isinstance(validation_result, str) else ""
             if not is_valid:
+                # Only a reviewed move can arm the reminder for the rest of this input.
+                if (isinstance(review_facts, dict) and review_facts.get("narrationStage") == "after_commit"
+                        and isinstance(validation_result, tuple) and validation_result[0] is False
+                        and validation_result[2:] == ("order",)):
+                    order_repair = True
                 rejected_candidate = ai_response_content
                 trip_judged.update(action_handler.trip_entries(ai_response_content))
                 if moved_on:
