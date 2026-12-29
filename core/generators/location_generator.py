@@ -511,6 +511,7 @@ def _t026_request_options(
     *,
     include_declarations=False,
     include_loot=False,
+    include_placement=False,
 ):
     """Build provider-native output controls for one T026 semantic call."""
     constrained = _schema_with_exact_location_count(schema, expected_count)
@@ -553,6 +554,10 @@ def _t026_request_options(
                 "schema": _strict_openai_schema(constrained),
             },
         }
+        if include_loot and include_placement and provider == "openai":
+            from core.generators.module_generator import add_placement_schema
+
+            add_placement_schema(response_format["json_schema"]["schema"])
     elif provider == "gemini":
         # T026 requires complete objects, unlike partial-delta callsites that
         # deliberately use the converter's historical defaults.
@@ -684,6 +689,17 @@ def _is_structured_context_limit_error(
         isinstance(code, str) and code.strip().lower() in known_codes
         for code in codes
     )
+
+
+def _placement_schema_refused(error):
+    """Only the OpenAI response schema has a release-stock retry."""
+    original = error.original_error
+    body = getattr(original, "body", None)
+    body = body if isinstance(body, dict) else {}
+    detail = body.get("error")
+    detail = detail if isinstance(detail, dict) else {}
+    return any(code in ("invalid_json_schema", "invalid_response_schema")
+               for code in (getattr(original, "code", None), body.get("code"), detail.get("code")))
 
 
 def _is_finale_schema_rejection(error):
@@ -1315,7 +1331,8 @@ Use only standard ASCII characters -- no smart quotes, no em-dashes, no Unicode 
                                *,
                                finale_location_id=None,
                                finale_rosters=STORY_FIRST_ROSTERS,
-                               room_rules=None) -> Dict[str, Any]:
+                               room_rules=None,
+                               include_placement=False) -> Dict[str, Any]:
         """Generate all locations for an area in one go for better coherence.
 
         room_rules: what the caller asks of a room beyond the schema (story-first's RoomRules). A room that breaks it
@@ -1527,11 +1544,24 @@ Return no commentary or Markdown.
         candidate_prompt = batch_prompt.replace(
             declarations_prompt, declarations_prompt + "\n\n" + _T026_LOOT_WORDS + "\n\n" + _T026_LINK_WORDS, 1,
         )
+        # Only the default maker opts in. Story-first calls this batch method directly.
+        use_placement = include_placement and provider == "openai" and room_rules is None
+        collect_rewards = use_placement
+        reward_claims = set()
+        stock_prompt = candidate_prompt
+        if use_placement:
+            from core.generators.module_generator import PLACEMENT_WORDS
+
+            candidate_prompt += PLACEMENT_WORDS
         module_name = module_data.get("moduleName", "")
         area_id = area_data.get("areaId", area_data.get("areaName", ""))
 
         def _decode(response, stubs, accept_finale, *, include_declarations=True, include_loot=True):
             parsed = _parse_t026_response(response.choices[0].message.content)
+            if collect_rewards:
+                from core.generators.module_generator import remember_reward_claims
+
+                remember_reward_claims(reward_claims, parsed)
             selection = parsed.pop("combatFinale", None)
             declarations = {}
             if include_declarations:
@@ -1567,10 +1597,13 @@ Return no commentary or Markdown.
             result = _validate_location_batch_contract(parsed, stubs, self.schema)
             if choice is not None:
                 result["finale_choice"] = choice
-            if declarations:
+            if declarations or reward_claims:
                 from core.generators.module_generator import capture_location_declarations
 
-                accepted = capture_location_declarations(area_id, result["locations"], declarations, replaced)
+                accepted = capture_location_declarations(
+                    area_id, result["locations"], declarations, replaced, allow_placement=use_placement,
+                    earlier_rewards=reward_claims,
+                )
                 if accepted:
                     result["location_declarations"] = accepted
             return result
@@ -1588,6 +1621,7 @@ Return no commentary or Markdown.
                 finale_rosters if with_finale else None,
                 include_declarations=include_declarations,
                 include_loot=include_loot,
+                include_placement=use_placement,
             )
             try:
                 response = capture_and_fanout(
@@ -1666,10 +1700,23 @@ Do not return commentary or Markdown.
         first_includes_loot = True
         try:
             try:
-                with provisional_module_request():
-                    first_response = _semantic_call(
-                        candidate_prompt, len(location_stubs), has_finale, include_loot=True,
-                    )
+                try:
+                    with provisional_module_request():
+                        first_response = _semantic_call(
+                            candidate_prompt, len(location_stubs), has_finale, include_loot=True,
+                        )
+                except api_client.ProviderCallError as failure:
+                    if (not use_placement or is_module_build_stop(failure) or api_client.is_wall_cut(failure)
+                            or isinstance(failure, api_client.ProviderEmptyResponse)
+                            or not _placement_schema_refused(failure)):
+                        raise
+                    # A schema refusal need not identify the offending field.
+                    # Restore the original stock contract once, then its ordinary fallbacks.
+                    use_placement = False
+                    with provisional_module_request():
+                        first_response = _semantic_call(
+                            stock_prompt, len(location_stubs), has_finale, include_loot=True,
+                        )
             except (api_client.ProviderCallError, LocationBatchCapacityError) as exc:
                 if isinstance(exc, api_client.ProviderCallError) and is_module_build_stop(exc):
                     raise
@@ -1948,9 +1995,12 @@ Invalid locations and deterministic validation paths:
         # Generate all locations in batch
         finale_options = ({"finale_location_id": finale_location_id, "finale_rosters": finale_rosters}
                           if finale_location_id is not None else {})
+        # A fallback within a story-first build also keeps the release request.
+        from utils.build_inputs import build_story_first
+
         location_data = self.generate_location_batch(
             area_data, plot_data, module_data, location_stubs, context, excluded_names, context_header,
-            **finale_options,
+            include_placement=not build_story_first(), **finale_options,
         )
         
         # Ensure each location has required fields and connections

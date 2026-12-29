@@ -729,6 +729,32 @@ def location_declaration_schema(*, include_item_links=False):
     return {"puzzles": puzzles, "hazards": hazards}
 
 
+# T026, after the complete room brief and after strict schema conversion.
+PLACEMENT_WORDS = (
+    "\n\nReport each lootPlacements row from the finished room without changing it. "
+    "Set shown to open, given, reward, checked (roll required), hidden (ordinary search reveals it in place) or other. "
+    "For hidden items give holderRef (zero-based index in that room's existing features) and answer beforeRemoval: "
+    "what does opening, moving or reaching into the hiding place set off before the item is removed? "
+    "Use nothing or something. A consequence of removal alone is outside this question. "
+    "Use null for inapplicable, unclear or conflicting answers."
+)
+
+
+def add_placement_schema(schema):
+    slot = schema["properties"]["lootPlacements"]["items"]
+    slot["properties"]["placement"] = {
+        "type": "object",
+        "properties": {
+            "shown": {"type": "string", "enum": ["open", "given", "reward", "checked", "hidden", "other"]},
+            "holderRef": {"type": ["integer", "null"], "minimum": 0},
+            "beforeRemoval": {"type": ["string", "null"], "enum": ["nothing", "something", None]},
+        },
+        "required": ["shown", "holderRef", "beforeRemoval"],
+        "additionalProperties": False,
+    }
+    slot["required"].append("placement")
+
+
 def location_loot_schema():
     """Optional typed loot fields in the T026 envelope only."""
     schema_path = Path(__file__).resolve().parents[2] / "schemas" / "module_items_schema.json"
@@ -813,12 +839,39 @@ def _location_text(location):
     return {key: location.get(key) for key in _LOCATION_TEXT_FIELDS}
 
 
-def capture_location_declarations(area_id, locations, declarations, replaced=()):
+def remember_reward_claims(keys, reply):
+    """Record even a discarded T026 puzzle before narrowing the answer."""
+    rows = reply.get("puzzles", [])
+    if not isinstance(rows, list):
+        keys.add(None)
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            keys.add(None)
+        elif row.get("rewardItemKey") is not None:
+            key = row["rewardItemKey"]
+            keys.add(key if isinstance(key, str) and key.strip() else None)
+
+
+def capture_location_declarations(area_id, locations, declarations, replaced=(), *, allow_placement=False,
+                                  earlier_rewards=()):
     """Validate the T026 sidecar against the accepted stubs and roster slots."""
     from core.validation.module_hazards import validate_entries
 
     indexed = {loc["locationId"]: (index, loc) for index, loc in enumerate(locations)}
+    exclusions = None
+    if allow_placement:
+        try:
+            exclusions = _find_exclusions(declarations, declarations.get("lootPlacements", []), indexed)
+        except (KeyError, TypeError, AttributeError):
+            pass  # A malformed claim cannot invalidate the ordinary batch.
     captured = []
+    if allow_placement or earlier_rewards:
+        keys = set(earlier_rewards)
+        remember_reward_claims(keys, declarations)
+        if keys:
+            # This packet must survive even when no room or unit survives.
+            captured.append(dict(kind="findClaims", keys=None if None in keys else sorted(keys)))
     for kind in ("hazards", "puzzles"):
         rows = declarations.get(kind, [])
         if not isinstance(rows, list):
@@ -910,7 +963,7 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
             else:
                 _declaration_warning(area_id, f"{defect}: {diagnostics[0]}")
     try:
-        batch = _capture_typed_loot(indexed, declarations, replaced)
+        batch = _capture_typed_loot(indexed, declarations, replaced, allow_placement, exclusions)
         if batch is not None:
             batch = _without_core_rules_items(area_id, batch)
         if batch is not None:
@@ -935,7 +988,135 @@ def _loot_slot(location, slot):
             and isinstance(table[slot], str) and bool(table[slot].strip()))
 
 
-def _capture_typed_loot(indexed, declarations, replaced):
+def _find_exclusions(declarations, placements, indexed):
+    """Read original T026 rows, even those the ordinary decoder will discard."""
+    sites, claimed = set(), set()
+    for kind in ("puzzles", "hazards"):
+        rows = declarations.get(kind, [])
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
+            site = row["locationId"]
+            if site not in indexed:
+                return None
+            sites.add(site)
+            key = row.get("rewardItemKey")
+            if key is not None:
+                units = [slot for slot in placements if slot["itemKey"] == key]
+                if len(units) != 1 or units[0]["locationId"] != site or units[0]["quantity"] != 1:
+                    return None
+                claimed.add(key)
+    return sites, claimed
+
+
+def _exclude_items(slots, claimed):
+    # Removing private evidence is monotonic across rounds. Never remove stock.
+    for slot in slots:
+        if "discovery" in slot and (claimed is None or slot["row"]["itemKey"] in claimed):
+            slot.pop("discovery", None)
+
+
+def _stock_slots(sidecar):
+    if not isinstance(sidecar, dict):
+        return []
+    return [p for packets in sidecar.values() if isinstance(packets, list)
+            for batch in packets if isinstance(batch, dict) and batch.get("kind") == "typedLoot"
+            and isinstance(batch.get("placements"), list) for p in batch["placements"] if isinstance(p, dict)]
+
+
+class FindBindings:
+    """Keep the actual T134 bindings even if a repair replaces the entire answer."""
+
+    def __init__(self):
+        self.keys = set()
+        self.pending = set()
+        self.bound = {}
+        self.uncertain = False
+
+    def start_round(self):
+        # A subsequent newThing cannot account for a discarded alias.
+        if self.pending:
+            self.uncertain = True
+        self.pending.clear()
+
+    def bind(self, raw, key):
+        self.pending.discard(raw)
+        if not key or self.bound.setdefault(raw, key) != key:
+            self.uncertain = True
+        self.keys.update((raw, key))
+
+    def apply(self, sidecar):
+        _exclude_items(_stock_slots(sidecar), None if self.uncertain or self.pending else self.keys)
+
+
+def exclude_deed_claims(sidecar, answers, bindings=None):
+    """Before T134 filtering, withdraw only private evidence, never stock."""
+    slots = _stock_slots(sidecar)
+    if not any("discovery" in p for p in slots):
+        return
+    if bindings is not None:
+        bindings.start_round()
+    claimed, referenced = set(), set()
+    try:
+        counts = Counter(p["row"]["itemKey"] for p in slots)
+        sites = {p["row"]["itemKey"]: p["row"]["locationId"] for p in slots}
+        for answer in answers:
+            if answer is None:
+                continue
+            for quest in answer["quests"]:
+                for deed in quest["deeds"]:
+                    for field in ("needs", "handedOver", "found"):
+                        keys = deed.get(field, [])
+                        if not isinstance(keys, list):
+                            raise ValueError
+                        # Needing an item elsewhere or finding it here is a goal,
+                        # not evidence of a second way to obtain it.
+                        referenced.update(keys)
+                        if field == "handedOver":
+                            claimed.update(keys)
+                        elif field == "found":
+                            claimed.update(key for key in keys if sites.get(key) != deed.get("locationId"))
+                    if deed.get("newThing") is not None:
+                        key = deed["newThing"]["itemKey"]
+                        if not isinstance(key, str) or not key.strip():
+                            raise ValueError
+                        if bindings is not None:
+                            if key in bindings.pending:
+                                raise ValueError  # Two definitions cannot establish a unique alias.
+                            bindings.pending.add(key)
+                        # A new thing can resolve to existing stock at this very site.
+                        counts.setdefault(key, 1)
+                        claimed.add(key)
+        if any(counts[key] != 1 for key in referenced | claimed):
+            claimed = None
+    except (KeyError, TypeError, AttributeError, ValueError):
+        claimed = None
+    if bindings is not None and claimed is not None:
+        bindings.keys.update(claimed)
+    _exclude_items(slots, claimed)
+
+
+def _room_has_check(room):
+    facts = room.get("typedFacts", {})
+    return (room.get("dcChecks") != [] or room.get("traps", []) != []
+            or bool(facts.get("locks"))
+            or any(row.get("check") is not None for k in ("readables", "leads") for row in facts.get(k, [])))
+
+
+def _ordinary_hiding_place(record, room):
+    if not isinstance(record, dict) or set(record) != {"shown", "holderRef", "beforeRemoval"}:
+        return False
+    index, features = record["holderRef"], room.get("features")
+    if (record["shown"] != "hidden" or record["beforeRemoval"] != "nothing"
+            or _room_has_check(room) or not isinstance(features, list)
+            or type(index) is not int or not 0 <= index < len(features)):
+        return False
+    holder = features[index]
+    return isinstance(holder, dict) and all(isinstance(holder.get(k), str) and holder[k].strip()
+                                            for k in ("name", "description"))
+
+
+def _capture_typed_loot(indexed, declarations, replaced, allow_placement, exclusions):
     from core.generators.location_generator import _location_stub_ids
     from core.validation.module_items import flat_item_definition, loot_row_issue, valid_item_key
 
@@ -954,8 +1135,12 @@ def _capture_typed_loot(indexed, declarations, replaced):
     if len(defined) != len(definition_keys):
         raise ValueError("duplicate_item_key", "itemDefinitions")
     packets, slots, room_keys = [], set(), {}
-    for row in placements:
-        if not isinstance(row, dict) or set(row) != {"locationId", "itemKey", "quantity", "lootTableIndex"}:
+    holders = Counter()
+    for original in placements:
+        # Optional evidence is never part of the ordinary stock decoder.
+        row = dict(original) if isinstance(original, dict) else {}
+        evidence = row.pop("placement", None) if allow_placement else None
+        if set(row) != {"locationId", "itemKey", "quantity", "lootTableIndex"}:
             raise ValueError("invalid_placement", "lootPlacements")
         try:
             loc_id, = _location_stub_ids([row])
@@ -976,8 +1161,22 @@ def _capture_typed_loot(indexed, declarations, replaced):
             raise ValueError("duplicate_fallback_slot", loc_id)
         slots.add((loc_id, slot))
         counts[item["itemKey"]] += 1
-        packets.append({"row": dict(row), "locationIndex": index,
-                        "fallback": location["lootTable"][slot], "authoredText": _location_text(location)})
+        packet = {"row": row, "locationIndex": index,
+                  "fallback": location["lootTable"][slot], "authoredText": _location_text(location)}
+        if isinstance(evidence, dict) and type(evidence.get("holderRef")) is int:
+            holders[loc_id, evidence["holderRef"]] += 1
+        if exclusions and loc_id not in exclusions[0] and item["itemKey"] not in exclusions[1]:
+            try:
+                if _ordinary_hiding_place(evidence, location):
+                    packet["discovery"] = dict(record=dict(evidence), features=copy.deepcopy(location["features"]),
+                                               itemKey=item["itemKey"])
+            except (KeyError, TypeError, AttributeError):
+                pass
+        packets.append(packet)
+    for packet in packets:
+        source = packet.get("discovery")
+        if source and holders[packet["row"]["locationId"], source["record"]["holderRef"]] != 1:
+            del packet["discovery"]
     return {"kind": "typedLoot", "definitions": [dict(row) for row in definitions], "placements": packets}
 
 
@@ -1051,6 +1250,9 @@ def _location_declaration_rows(sidecar, areas):
             continue
         locations = areas.get(area_id) or []
         for packet in packets:
+            if isinstance(packet, dict) and packet.get("kind") == "findClaims":
+                yield area_id, packet
+                continue
             if isinstance(packet, dict) and packet.get("kind") == "typedLoot":
                 try:
                     if any(not _loot_room_matches(row, locations, row["row"]["locationId"])
@@ -1121,7 +1323,7 @@ def publish_location_declarations(path, module, declaration, sidecar, normalizat
     from core.validation.module_hazards import validate_entries, validate_puzzle_rewards
     from utils.roster_conversion import Game, seeds
 
-    if not sidecar:
+    if not sidecar or not any(p["kind"] != "findClaims" for packets in sidecar.values() for p in packets):
         return
     # A casting variant must recompute the suffixes from its own final beings.
     for kind in ("puzzles", "hazards", "puzzleRewardItems"):
@@ -1581,8 +1783,164 @@ def _declared_search_stock(adv, catalog, units):
     return local
 
 
+def _search_candidates(folder, sidecar, normalization, rooms, pack, needed, catalog):
+    """Rebind stock to its original room and holding feature after the default maker finishes."""
+    definitions = {item["itemKey"]: item for item in pack["items"]}
+    stock = Counter(row["itemKey"] for area in rooms.values() for room in area
+                    for row in room.get("lootItems", []))
+    batches = [(area, batch) for area, packets in sidecar.items() for batch in packets
+               if batch["kind"] == "typedLoot"]
+    claims = Counter(p["row"]["itemKey"] for _, batch in batches for p in batch["placements"])
+    for area, batch in batches:
+        # As in the trial, do not grant new access from a batch with a lost puzzle or reward.
+        if any(puzzle_losses(folder, {area: sidecar[area]}, normalization)):
+            continue
+        for packet in batch["placements"]:
+            source = packet.get("discovery")
+            if not source:
+                continue
+            row = packet["row"]
+            key, place, final_area = row["itemKey"], row["locationId"], area
+            for remap in normalization:
+                final_area = remap.get(final_area, final_area)
+                place = remap.get(place, place)
+            if (key != source.get("itemKey") or (place, key) not in needed or key not in catalog or claims[key] != 1 or stock[key] != 1
+                    or definitions[key] not in batch["definitions"]
+                    or type(row["quantity"]) is not int or row["quantity"] != 1):
+                continue
+            index = packet["locationIndex"]
+            locations = rooms.get(final_area, [])
+            if type(index) is not int or not 0 <= index < len(locations):
+                continue
+            room = locations[index]
+            if (room["locationId"] != place or room["features"] != source["features"]
+                    or not _ordinary_hiding_place(source["record"], room)
+                    or _location_text(room) != packet["authoredText"] or not room["dmInstructions"].strip()
+                    or {"itemKey": key, "quantity": 1} not in room["lootItems"]):
+                continue
+            yield dict(locationId=place, catalogId=catalog[key]["id"], concealment={}, taken=False)
+
+
+def _unique_find_namespace(folder, namespace):
+    """The ordinary stock preflight skips unreadable packs. Finds require certainty."""
+    from core.nql import item_catalog
+    from core.validation.module_items import PACK_FILE
+
+    # Atomic publication uses modules/<private directory>/<final name>.
+    root = folder.parent
+    if root.name != "modules":
+        root = root.parent if root.parent.name == "modules" else Path("modules").absolute()
+    for neighbor in root.iterdir():
+        if neighbor == folder:
+            continue
+        path = neighbor / PACK_FILE
+        try:
+            path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            if path.is_symlink():
+                return False
+            continue
+        try:
+            pack = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return False
+        result = item_catalog._module_entries(pack, str(path), None)
+        if result[0] != "ok" or result[1] == namespace:
+            return False
+    return True
+
+
+def publish_search_finds(folder, module, sidecar, normalization):
+    """Only on the final private candidate. Never in the quest preview or a repair."""
+    if not sidecar or normalization is None or not any(
+            "discovery" in p for packets in sidecar.values() for batch in packets
+            if batch["kind"] == "typedLoot" for p in batch["placements"]):
+        return
+    from core.generators.quest_writer import Adventure
+    from core.managers import search_here
+    from core.nql import item_catalog
+    from core.validation import module_items
+    from utils import quest_parts
+    from utils.build_inputs import build_story_first
+    from utils.roster_conversion import DECLARATION
+
+    # Do not revive placement evidence in a resumed story-first workspace.
+    if build_story_first():
+        return
+    folder = folder.absolute()
+    path = folder / DECLARATION
+    doc = json.loads(path.read_bytes())
+    if "searchFinds" in doc or doc.get("module") != module or module != folder.name:
+        return
+    # A final deed can also come from a pre-existing plot or a resumed build.
+    goals = {}
+    parts = quest_parts.declared(Adventure(folder).plot)
+    for group in parts.values():
+        for part in group.values():
+            for key in quest_parts.ways(part).get("found", ()):
+                goals.setdefault(key, set()).add(part.get("locationId"))
+    needed = {(place, key) for place, key, uses in _stock_without_discovery(folder)
+              if "handedOver" not in uses and (key not in goals or goals[key] == {place})}
+    pack_path = folder / module_items.PACK_FILE
+    pack = json.loads(pack_path.read_bytes())
+    valid, issues = module_items.accepted_items(pack, pack_path)
+    if issues or not needed or not _unique_find_namespace(folder, pack["namespace"]):
+        return
+    entries = item_catalog._module_entries(pack, str(pack_path), None)[2]
+    rewards = set(doc.get("puzzleRewardItems", {}).values())
+    catalog = {row["itemKey"]: row for row in entries if row["itemKey"] in valid}
+    # Reward claims are module-wide, including other areas with no stock.
+    # Resolve the same identifier variant as the reward writer, never a name.
+    for packets in sidecar.values():
+        for packet in packets:
+            if packet["kind"] != "findClaims":
+                continue
+            if not packet.get("keys"):
+                return
+            for raw in packet["keys"]:
+                key = raw if module_items.valid_item_key(raw) else raw.lower().replace("-", "_")
+                if not raw.isascii() or key not in catalog:
+                    return
+                rewards.update((raw, key))
+    available = {key: entry for key, entry in catalog.items() if key not in rewards}
+    rooms = _creator_roster(folder)
+    rows = list(_search_candidates(folder, sidecar, normalization, rooms, pack, needed, available))
+    blocked = {record["locationId"] for kind in ("puzzles", "hazards") for record in doc.get(kind, [])}
+    blocked.update(check["locationId"] for group in parts.values()
+                   for part in group.values() for check in quest_parts.ways(part).get("checks", []))
+    counts = Counter(row["locationId"] for row in rows)
+    rows = [row for row in rows if counts[row["locationId"]] == 1 and row["locationId"] not in blocked]
+    if not rows:
+        return
+
+    # The installed catalog cannot see a private candidate. Feed the reader
+    # its accepted pack and reject any divergent played copy, including new checks.
+    masters = {room["locationId"]: room for area in rooms.values() for room in area}
+
+    def resolve(room):
+        raw = room["lootItems"]
+        keys = module_items.item_keys(raw)
+        if room != masters[room["locationId"]] or any(module_items.loot_row_issue(v, valid, keys) for v in raw):
+            return [], False
+        return [dict(catalogId=catalog[v["itemKey"]]["id"], name=catalog[v["itemKey"]]["name"],
+                     authored=v["quantity"]) for v in raw], True
+
+    candidate = dict(doc, searchFinds=rows)
+    expected = {row["locationId"]: row["catalogId"] for row in rows}
+    found = search_here.read_declared_finds(folder, candidate, resolve)
+    if {place: row["catalogId"] for place, row in found.items()} == expected:
+        _write_typed_loot({path: candidate}, folder, path)
+
+
 def item_discovery(folder):
-    """Report use without typed local discovery evidence. Not proof of a dead end.
+    """The advisory remains independent of optional placement evidence."""
+    for place, key, uses in _stock_without_discovery(folder):
+        yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
+                   uses=sorted(uses), access="unverified")
+
+
+def _stock_without_discovery(folder):
+    """Yield use without typed local discovery evidence. Not proof of a dead end.
 
     A lock can have other solutions. No access conditions are inferred from
     prose. A handover is an outgoing item, not a gift to the party.
@@ -1661,8 +2019,7 @@ def item_discovery(folder):
                 local.add((row["locationId"], rewards.get(row["id"])))
     for place, key in sorted(stock - local):
         if uses.get(key):
-            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
-                       uses=sorted(uses[key]), access="unverified")
+            yield place, key, uses[key]
 
 
 def trap_hazards(folder, areas):
