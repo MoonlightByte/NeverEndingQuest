@@ -1258,6 +1258,11 @@ class SaveGameManager:
                 from utils.module_refresh_lock import module_refresh_lock
 
                 finish_interrupted_checks(lifecycle_locked=True)
+                try:
+                    from core.managers.search_here import retry_acknowledgments
+                    retry_acknowledgments()
+                except Exception:
+                    pass  # An optional reveal cannot veto the snapshot.
 
                 with _active_combat_snapshot_lease(
                     timeout_seconds=None,
@@ -1707,6 +1712,11 @@ class SaveGameManager:
                                     )
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
+                                        try:
+                                            from core.managers.search_here import discard_acknowledgments
+                                            discard_acknowledgments()
+                                        except Exception:
+                                            pass  # Only an applied Load replaces the session.
                                         finish_interrupted_checks(lifecycle_locked=True)
                                         try:
                                             from core.managers.checks_state import discard_search_work

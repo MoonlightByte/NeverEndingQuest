@@ -407,6 +407,11 @@ def _reset_global_state_locked(*, reset_prepared=False, keep_tracker=False):
     for file in effects_tracker_files:
         if os.path.exists(file):
             os.remove(file)
+    try:
+        from core.managers.search_here import discard_acknowledgments
+        discard_acknowledgments()
+    except Exception:
+        pass  # Optional search state cannot block a fresh campaign.
     
     # Reset current location to Keep of Doom starting point
     starting_location = {

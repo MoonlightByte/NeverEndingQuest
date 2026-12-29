@@ -14698,7 +14698,7 @@ def test_search_here_only_listed_place(quay):
     assert q.start() is False and "searchDelivery" not in checks_state.load_checks_state() and not q.read(q.sheet)["equipment"]
 
 
-@pytest.mark.parametrize("fault", ["once", "always", "raises", "load"])
+@pytest.mark.parametrize("fault", ["once", "always", "raises", "cancel"])
 def test_search_here_failed_publication_write_is_never_a_retelling(quay, monkeypatch, fault):
     from utils.capture.live_provider_call import bump_game_epoch
 
@@ -14720,18 +14720,110 @@ def test_search_here_failed_publication_write_is_never_a_retelling(quay, monkeyp
     q.s.acknowledge(result)
     assert q.s.acknowledgments_due() and q.s.turn(q.party) == q.s.Taking(result.name)
     assert q.start() is False
-    if fault == "load":
+    if fault == "cancel":
         bump_game_epoch("restore")
     q.s.retry_acknowledgments()
     state = checks_state.load_checks_state()
     assert not {"searchDelivery", "searchRetells"}.intersection(state)
-    assert len(calls) == (1 if fault == "load" else 2)
-    assert state.get("searchReveals", []) == ([result.offer.identity] if fault == "once" else [])
+    assert len(calls) == 2
+    assert state.get("searchReveals", []) == ([result.offer.identity] if fault in ("once", "cancel") else [])
     assert q.s.acknowledgments_due() == (fault in ("always", "raises"))
-    if fault == "load":
-        assert isinstance(q.s.turn(q.party), q.s.Search)
-    else:
+    assert q.s.turn(q.party) == q.s.Taking(result.name) and q.start() is False
+
+
+def test_search_here_cancellation_between_display_and_acknowledgment(quay, monkeypatch):
+    from utils.capture.live_provider_call import bump_game_epoch
+
+    q = quay
+    monkeypatch.setattr(q.s, "_unwritten", {})
+    result = q.start()
+    bump_game_epoch("restore")
+    assert not q.s.current(result, q.party)
+    q.s.acknowledge(result, shown=True)
+    assert checks_state.load_checks_state()["searchReveals"] == [result.offer.identity]
+    assert q.start() is False
+
+
+@pytest.mark.parametrize("case", ["retry", "still fails", "raises", "refused", "rollback", "older save", "reset"])
+def test_search_here_shown_fact_across_snapshot_boundaries(quay, monkeypatch, case):
+    from updates.save_game_manager import SaveGameManager
+
+    q = quay
+    monkeypatch.setattr(q.s, "_unwritten", {})
+    manager = SaveGameManager()
+
+    def save():
+        ok, why = manager.create_save_game()
+        assert ok, why
+        return manager.list_save_games()[0]["save_folder"]
+
+    if case in ("rollback", "older save"):
+        folder = save()
+    write = checks_state.safe_write_json
+    attempts = []
+
+    def fault(path, state, *args, **kwargs):
+        if state.get("searchReveals"):
+            attempts.append(state["searchReveals"])
+            if case == "raises":
+                raise OSError("read only")
+            if len(attempts) == 1 or case == "still fails":
+                return False
+        return write(path, state, *args, **kwargs)
+
+    monkeypatch.setattr(checks_state, "safe_write_json", fault)
+    result = q.start()
+    q.s.acknowledge(result)
+    identity = result.offer.identity
+    assert attempts == [[identity]] and q.s.acknowledgments_due()
+    assert q.s.turn(q.party) == q.s.Taking(result.name) and q.start() is False
+
+    if case == "reset":
+        from utils.reset_campaign import _reset_global_state_locked
+        _reset_global_state_locked(reset_prepared=True)
+        assert not q.s.acknowledgments_due()
+        q.s.retry_acknowledgments()
+        assert not checks_state.load_checks_state().get("searchReveals")
+        return
+    if case in ("refused", "rollback"):
+        if case == "refused":
+            folder = "save_20991231_235959"
+        else:
+            def reject(*args):
+                raise ValueError("selected snapshot failed verification")
+            monkeypatch.setattr(manager, "_verify_selected_restore", reject)
+        outcome = manager.restore_save_game_outcome(folder)
+        assert outcome.disposition == ("unchanged" if case == "refused" else "previous_restored")
+        assert q.s.acknowledgments_due() and q.s.turn(q.party) == q.s.Taking(result.name)
+        assert q.start() is False
+        q.s.retry_acknowledgments()
+        assert checks_state.load_checks_state()["searchReveals"] == [identity]
+        assert not q.s.acknowledgments_due() and q.start() is False
+        return
+
+    if case != "older save":
+        folder = save()
+        assert attempts == [[identity], [identity]]
+        saved = Path(manager.get_save_directory()) / folder / checks_state.CHECKS_STATE_PATH
+        archived = q.read(saved) if saved.exists() else {}
+        assert archived.get("searchReveals", []) == ([identity] if case == "retry" else [])
+        assert q.s.acknowledgments_due() == (case != "retry")
         assert q.s.turn(q.party) == q.s.Taking(result.name) and q.start() is False
+
+    monkeypatch.setattr(checks_state, "safe_write_json", write)
+    assert manager.restore_save_game_outcome(folder).disposition == "selected_applied"
+    assert not q.s.acknowledgments_due()
+    q.s.retry_acknowledgments()
+    if case != "retry":
+        q.s.acknowledge(result)  # Even a delayed callback from the old world is stale.
+        assert not checks_state.load_checks_state().get("searchReveals")
+        # Only a successful Load of a snapshot without the reveal permits a new telling.
+        again = q.start()
+        assert isinstance(again, q.s.Result)
+        q.s.acknowledge(again)
+    assert q.s.turn(q.party) == q.s.Taking(result.name) and q.start() is False
+    assert checks_state.load_checks_state()["searchReveals"] == [identity]
+    assert not q.read(q.sheet)["equipment"]
 
 
 @pytest.mark.parametrize("bad", [

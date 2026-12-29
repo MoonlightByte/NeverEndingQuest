@@ -70,8 +70,13 @@ def declared(module):
         return {}
 
 
+# Even a refused Load cancels drafts. Only an applied Load or a fresh
+# campaign replaces the world in which a reveal has already been shown.
+_world = 0
+
+
 def _session():
-    return os.path.abspath(checks_state.CHECKS_STATE_PATH), game_epoch()
+    return os.path.abspath(checks_state.CHECKS_STATE_PATH), _world
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,7 @@ class Search:
     actor: str
     row: dict
     session: tuple
+    draft_epoch: int
 
     @property
     def key(self):
@@ -103,6 +109,12 @@ _unwritten = {}
 
 def acknowledgments_due():
     return bool(_unwritten)
+
+
+def discard_acknowledgments():
+    global _world
+    _world += 1
+    _unwritten.clear()
 
 
 def retry_acknowledgments():
@@ -132,7 +144,7 @@ def turn(party):
         if (not all(isinstance(s, str) and s.strip() for s in (here, actor))
                 or not current_location_data(party, consumer="search") or _taken(party, row["catalogId"])):
             return None
-        offer = Search(party["module"], here, actor, row, _session())
+        offer = Search(party["module"], here, actor, row, _session(), game_epoch())
         if offer.identity in state.get("searchReveals", []) or offer.key in _unwritten:
             return Taking(row["name"])
         return offer
