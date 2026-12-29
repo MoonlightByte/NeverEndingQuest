@@ -5995,6 +5995,93 @@ def reviewed(under_way, monkeypatch):
     return game
 
 
+@pytest.mark.parametrize("case", [
+    "approved", "no move", "local transfer", "local removal", "travel", "action_order",
+    "party", "absent", "unknown", "wrong type", "malformed", "order", "order then other", "order with help",
+    "local model", "automatic",
+])
+def test_first_step_only_after_order_refusal_of_projected_move(reviewed, monkeypatch, case):
+    """Replay 368. Check both outgoing packets, including a fresh input on the same scope."""
+    import json
+    from types import SimpleNamespace
+    from utils.capture.live_provider_call import LiveTurnScope
+
+    game, main = reviewed, reviewed.main
+    if case == "local model":
+        import model_config
+        monkeypatch.setattr(model_config, "MODEL_PROVIDER", "lmstudio")
+    move = game.move("TW05")
+    local = case in ("local transfer", "local removal")
+    start = [] if case == "no move" else [move]
+    if local:
+        start.insert(0, dict(action="transferItem" if case == "local transfer" else "updatePartyNPCs",
+                             parameters={"operation": "remove"}))
+    drafts = [game.draft(*start)]
+    verdicts = []
+    if case == "malformed":
+        verdicts.append(dict(valid=0, reason="Try again.", category="order"))
+    elif case != "approved":
+        if not local:
+            refusal = dict(valid=False, reason="Order the steps.")
+            if case != "absent":
+                refusal["category"] = {
+                    "unknown": "Order", "wrong type": ["order"], "order then other": "order",
+                    "order with help": "order", "automatic": "order", "local model": "order",
+                }.get(case, case)
+            verdicts.append(refusal)
+        drafts.append(game.draft())
+    if case == "order then other":
+        verdicts.append(dict(valid=False, reason="Try once more.", category="other"))
+        drafts.append(game.draft())
+    ok = dict(valid=True, reason="Good.", category="order")
+    verdicts.extend([ok, ok])
+    drafts.append(game.draft())
+    packets = []
+
+    def send(task, *args, **kwargs):
+        assert task in ("T067", "T065")
+        packets.append((task, kwargs["messages"]))
+        text = drafts.pop(0) if task == "T067" else json.dumps(verdicts.pop(0))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], sent_messages=None)
+
+    monkeypatch.setattr(main, "_ask_who_comes_along", lambda *a: None)
+    monkeypatch.setattr(main, "capture_and_fanout", send)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    history = [dict(role="user", content="We go on.")]
+    scope = LiveTurnScope()
+    help_note = dict(role="system", content="Private retry fact.")
+    if case == "order with help":
+        monkeypatch.setattr(main, "_turn_retry_note", lambda *a: help_note["content"])
+    for _ in range(2):
+        result = main._review_dm_candidate(
+            None, accepted_history=history, player_input="We go on.", party=game.party, validation_prompt="V",
+            npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+            location_graph=None, module_snapshot=game.snapshot, campaign_end=False, turn_roster={}, player_turn=case != "automatic")
+        assert result["status"] == "accepted"
+    assert not drafts and not verdicts and history == [dict(role="user", content="We go on.")]
+    note = dict(role="system", content=(
+        "Follow the player's first step over conflicting corrections or companion suggestions. "
+        "If a step comes before travel, resolve only that step from the current sheets and ask if ready to go. "
+        "A promise to go later is only intent. "
+        "If travel comes first, move with the current party and required escorts and defer later requests."
+    ))
+    if local:
+        assert [task for task, _ in packets[:2]] == ["T067", "T067"]
+    if case == "malformed":
+        assert packets[1] == packets[2] and packets[1][0] == "T065"
+    for i, (task, messages) in enumerate(packets):
+        expected = case in ("order", "order then other", "order with help", "local model") and 2 <= i < len(packets) - 2
+        assert messages.count(note) == int(expected)
+        if case == "order with help":
+            assert messages[-2 if expected else -1] == help_note
+        if expected:
+            assert [m for m in messages if m["role"] == "system"][-1] == note
+            if task == "T065" and case != "order with help":
+                assert messages[-4 if case == "local model" else -3] == note
+            else:
+                assert messages[-1] == note
+
+
 def test_the_reviewer_sees_a_standard_item_by_its_name(reviewed):
     """replay93: with its id the reviewer refused the gift 3 of 3 times."""
     import shutil
@@ -9905,6 +9992,141 @@ def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkey
             dict(code="missingTrapHazard", locationId="A02", triggerDC=13, missing=1)])
     if case in ("write failed", "broken report", "detector failed"):
         assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
+
+
+@pytest.mark.parametrize("requests,stock,kept", [
+    (["kiln_pin"], "here", [0]),
+    (["Kiln-Pin"], "here", [0]),
+    (["KILN_PIN"], "here", [0]),
+    (["kiln-pin"], "duplicate", []),
+    (["kiln-pin"], "none", []),
+    (["kiln-pin"], "other room", []),
+    (["kiln-pin"], "two units", []),
+    (["kiln-pin", "KILN_PIN"], "here", []),
+    (["kiln_pin", "kiln_pin"], "here", []),
+    (["kiln-pin", "kiln_pin"], "here", [1]),
+    (["kiln_pin", "kiln-pin"], "here", [0]),
+    (["K\u0130LN-PIN"], "here", []),
+    (["item-kiln-pin"], "here", []),
+    (["kiln pin"], "here", []),
+    (["kiln-pin"], "other batch", []),
+])
+def test_puzzle_identifier_at_publication(tmp_path, monkeypatch, requests, stock, kept):
+    import json
+    from core.generators import module_generator as maker
+
+    monkeypatch.chdir(tmp_path)
+    name = "Glassworks"
+    folder = tmp_path / name
+    (folder / "areas").mkdir(parents=True)
+    rooms = [dict(locationId=loc, description="A kiln.", dmInstructions="A cold flue.",
+                  lootTable=["Kiln pin"]) for loc in ("A01", "A02")]
+    item = dict(itemKey="kiln_pin", name="Kiln pin", description="Glass.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    puzzles = [dict(id="PZ%d" % i, label="Valve %d" % i, locationId="A01", xpTier="minor",
+                    rewardItemKey=key) for i, key in enumerate(requests)]
+    slot = dict(locationId="A02" if stock == "other room" else "A01", itemKey="kiln_pin",
+                quantity=2 if stock == "two units" else 1, lootTableIndex=0)
+    batch = dict(puzzles=puzzles, itemDefinitions=[item] * (2 if stock == "duplicate" else 1),
+                 lootPlacements=[] if stock == "none" else [slot])
+    side = {"A001": maker.capture_location_declarations("A001", rooms, batch)}
+    if stock == "other batch":
+        side["B001"] = [side["A001"].pop()]
+    area = dict(areaId="A001", areaName="Kilns", locations=rooms, recommendedLevel=1)
+    (folder / "areas/A001_BU.json").write_text(json.dumps(area))
+    base = dict(format="neq-module-declaration", version=1, module=name)
+    decl = dict(base)
+    if requests == ["Kiln-Pin"] and stock == "here":
+        # Quest planning must still see the release's single source for a repair.
+        from types import SimpleNamespace
+        from core.generators import quest_writer
+        plot = dict(plotPoints=[dict(id="P01", title="Vent", description="Vent the kiln.")])
+        (folder / "module_plot.json").write_text(json.dumps(plot))
+        builder = SimpleNamespace(config=SimpleNamespace(module_name=name), _location_declarations=side,
+                                  declared_facts=lambda _: dict(base))
+        preview = quest_writer._typed_copy(builder, folder, tmp_path / "preview")
+        assert preview.lies == {"kiln_pin": ["A01"]}
+    written = maker.publish_location_declarations(folder, name, decl, side, [], write_declaration=True)
+    path = folder / "module_declaration.json"
+    if not written:
+        path.write_text(json.dumps(decl))
+    assert len(decl["puzzles"]) == len(requests)
+    assert decl.get("puzzleRewardItems", {}) == {"PZ%d" % i: "kiln_pin" for i in kept}
+    assert "rewardItemCandidate" not in path.read_text()
+    assert list(maker.puzzle_losses(folder, side, [])) == [
+        dict(code="lostPuzzleItem", puzzleId="PZ%d" % i, locationId="A01")
+        for i in range(len(requests)) if i not in kept]
+    again = dict(base)
+    maker.publish_location_declarations(folder, name, again, side, [])
+    assert again == decl
+
+
+@pytest.mark.parametrize("stage", ["capture", "roster", "publication", "eligibility", "linked", "dropped"])
+@pytest.mark.parametrize("other,slotted", [
+    ("Kiln-Pin", "KILN_PIN"), ("kiln_pin", "KILN_PIN"),
+    ("Kiln-Pin", "kiln_pin"), (None, "KILN_PIN"),
+])
+def test_puzzle_identifier_after_slot_fallback(tmp_path, monkeypatch, stage, other, slotted):
+    import json
+    from core.generators import module_generator as maker
+    from core.validation import module_hazards
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules" / "Glassworks"
+    (folder / "areas").mkdir(parents=True)
+    room = dict(locationId="A01", description="A kiln.", dmInstructions="A cold flue.",
+                lootTable=["Kiln pin"], monsters=[dict(name="Spindle", quantity=dict(min=1, max=1))],
+                doors=[dict(locked=True, keyname="Kiln pin")])
+    item = dict(itemKey="kiln_pin", name="Kiln pin", description="Glass.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    placed = dict(locationId="A01", itemKey="kiln_pin", quantity=1, lootTableIndex=0)
+    valve = dict(id="PZ0", label="Valve", locationId="A01", xpTier="minor", rewardItemKey=other)
+    slot = dict(kind="monster", index=9 if stage == "capture" else 0, resolution="terminal")
+    flue = dict(valve, id="PZ1", label="Flue", rewardItemKey=slotted, rewardSlot=slot,
+                xpTier=None if stage == "dropped" else "minor")
+    batch = dict(puzzles=[valve, flue], itemDefinitions=[item], lootPlacements=[placed])
+    side = {"A001": maker.capture_location_declarations("A001", [room], batch)}
+    assert ("reward" in side["A001"][1]) == (stage != "capture")
+    area = dict(areaId="A001", areaName="Kilns", locations=[room], recommendedLevel=1)
+    if stage in ("roster", "publication"):
+        room["monsters"] = []
+    if stage == "roster":
+        side = maker.retain_location_declarations(side, [area])
+        assert "reward" not in side["A001"][1]
+    if stage == "linked":
+        (folder / "monsters").mkdir()
+        (folder / "monsters/spindle.json").write_text('{"challengeRating": "1"}')
+    (folder / "areas/A001_BU.json").write_text(json.dumps(area))
+    (folder / "module_plot.json").write_text('{"plotPoints":[{"id":"PP001"}]}')
+    reached = []
+    validate = module_hazards.validate_puzzle_rewards
+
+    def observe(path, module, rows, subjects):
+        reached.extend(p["id"] for p in rows if "rewardOccupant" in p)
+        return validate(path, module, rows, subjects)
+
+    monkeypatch.setattr(module_hazards, "validate_puzzle_rewards", observe)
+    decl = dict(format="neq-module-declaration", version=1, module=folder.name)
+    assert maker.publish_location_declarations(folder, folder.name, decl, side, [], write_declaration=True)
+    assert reached == (["PZ1"] if stage in ("eligibility", "linked", "dropped") else [])
+    assert len(decl["puzzles"]) == (1 if stage == "dropped" else 2)
+    assert any("rewardOccupant" in p for p in decl["puzzles"]) == (stage == "linked")
+    # An exact claim still wins. A misspelled slot claim can only veto a
+    # tentative link, and only if its puzzle survived independently.
+    expected = {}
+    if other == "kiln_pin" or (other and stage in ("linked", "dropped")):
+        expected = {"PZ0": "kiln_pin"}
+    elif slotted == "kiln_pin" and stage not in ("linked", "dropped"):
+        expected = {"PZ1": "kiln_pin"}
+    assert decl.get("puzzleRewardItems", {}) == expected
+    assert "rewardItemClaim" not in (folder / "module_declaration.json").read_text()
+    assert bool(list(maker.item_discovery(folder))) == (not expected)
+    assert {r["puzzleId"] for r in maker.puzzle_losses(folder, side, []) if r["code"] == "lostPuzzleItem"} == {
+        p["id"] for p in (valve, flue) if p["rewardItemKey"] and p["id"] not in expected
+        and (p is valve or stage != "dropped")}
+    again = dict(decl)
+    maker.publish_location_declarations(folder, folder.name, again, side, [])
+    assert again == decl
 
 
 @pytest.mark.parametrize("case", ["kept", "invalid", "wrong key", "no reward", "lost", "lost link", "failure"])
