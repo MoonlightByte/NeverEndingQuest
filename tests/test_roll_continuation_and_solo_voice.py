@@ -9907,6 +9907,141 @@ def test_a_trap_advisory_never_costs_the_smithies(same_ids, forge_writer, monkey
         assert _forge_read(final, "areas/K001.json")["recommendedLevel"] == 2
 
 
+@pytest.mark.parametrize("requests,stock,kept", [
+    (["kiln_pin"], "here", [0]),
+    (["Kiln-Pin"], "here", [0]),
+    (["KILN_PIN"], "here", [0]),
+    (["kiln-pin"], "duplicate", []),
+    (["kiln-pin"], "none", []),
+    (["kiln-pin"], "other room", []),
+    (["kiln-pin"], "two units", []),
+    (["kiln-pin", "KILN_PIN"], "here", []),
+    (["kiln_pin", "kiln_pin"], "here", []),
+    (["kiln-pin", "kiln_pin"], "here", [1]),
+    (["kiln_pin", "kiln-pin"], "here", [0]),
+    (["K\u0130LN-PIN"], "here", []),
+    (["item-kiln-pin"], "here", []),
+    (["kiln pin"], "here", []),
+    (["kiln-pin"], "other batch", []),
+])
+def test_puzzle_identifier_at_publication(tmp_path, monkeypatch, requests, stock, kept):
+    import json
+    from core.generators import module_generator as maker
+
+    monkeypatch.chdir(tmp_path)
+    name = "Glassworks"
+    folder = tmp_path / name
+    (folder / "areas").mkdir(parents=True)
+    rooms = [dict(locationId=loc, description="A kiln.", dmInstructions="A cold flue.",
+                  lootTable=["Kiln pin"]) for loc in ("A01", "A02")]
+    item = dict(itemKey="kiln_pin", name="Kiln pin", description="Glass.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    puzzles = [dict(id="PZ%d" % i, label="Valve %d" % i, locationId="A01", xpTier="minor",
+                    rewardItemKey=key) for i, key in enumerate(requests)]
+    slot = dict(locationId="A02" if stock == "other room" else "A01", itemKey="kiln_pin",
+                quantity=2 if stock == "two units" else 1, lootTableIndex=0)
+    batch = dict(puzzles=puzzles, itemDefinitions=[item] * (2 if stock == "duplicate" else 1),
+                 lootPlacements=[] if stock == "none" else [slot])
+    side = {"A001": maker.capture_location_declarations("A001", rooms, batch)}
+    if stock == "other batch":
+        side["B001"] = [side["A001"].pop()]
+    area = dict(areaId="A001", areaName="Kilns", locations=rooms, recommendedLevel=1)
+    (folder / "areas/A001_BU.json").write_text(json.dumps(area))
+    base = dict(format="neq-module-declaration", version=1, module=name)
+    decl = dict(base)
+    if requests == ["Kiln-Pin"] and stock == "here":
+        # Quest planning must still see the release's single source for a repair.
+        from types import SimpleNamespace
+        from core.generators import quest_writer
+        plot = dict(plotPoints=[dict(id="P01", title="Vent", description="Vent the kiln.")])
+        (folder / "module_plot.json").write_text(json.dumps(plot))
+        builder = SimpleNamespace(config=SimpleNamespace(module_name=name), _location_declarations=side,
+                                  declared_facts=lambda _: dict(base))
+        preview = quest_writer._typed_copy(builder, folder, tmp_path / "preview")
+        assert preview.lies == {"kiln_pin": ["A01"]}
+    written = maker.publish_location_declarations(folder, name, decl, side, [], write_declaration=True)
+    path = folder / "module_declaration.json"
+    if not written:
+        path.write_text(json.dumps(decl))
+    assert len(decl["puzzles"]) == len(requests)
+    assert decl.get("puzzleRewardItems", {}) == {"PZ%d" % i: "kiln_pin" for i in kept}
+    assert "rewardItemCandidate" not in path.read_text()
+    assert list(maker.puzzle_losses(folder, side, [])) == [
+        dict(code="lostPuzzleItem", puzzleId="PZ%d" % i, locationId="A01")
+        for i in range(len(requests)) if i not in kept]
+    again = dict(base)
+    maker.publish_location_declarations(folder, name, again, side, [])
+    assert again == decl
+
+
+@pytest.mark.parametrize("stage", ["capture", "roster", "publication", "eligibility", "linked", "dropped"])
+@pytest.mark.parametrize("other,slotted", [
+    ("Kiln-Pin", "KILN_PIN"), ("kiln_pin", "KILN_PIN"),
+    ("Kiln-Pin", "kiln_pin"), (None, "KILN_PIN"),
+])
+def test_puzzle_identifier_after_slot_fallback(tmp_path, monkeypatch, stage, other, slotted):
+    import json
+    from core.generators import module_generator as maker
+    from core.validation import module_hazards
+
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "modules" / "Glassworks"
+    (folder / "areas").mkdir(parents=True)
+    room = dict(locationId="A01", description="A kiln.", dmInstructions="A cold flue.",
+                lootTable=["Kiln pin"], monsters=[dict(name="Spindle", quantity=dict(min=1, max=1))],
+                doors=[dict(locked=True, keyname="Kiln pin")])
+    item = dict(itemKey="kiln_pin", name="Kiln pin", description="Glass.",
+                kind="miscellaneous", magical=False, consumable=False, equipment=None)
+    placed = dict(locationId="A01", itemKey="kiln_pin", quantity=1, lootTableIndex=0)
+    valve = dict(id="PZ0", label="Valve", locationId="A01", xpTier="minor", rewardItemKey=other)
+    slot = dict(kind="monster", index=9 if stage == "capture" else 0, resolution="terminal")
+    flue = dict(valve, id="PZ1", label="Flue", rewardItemKey=slotted, rewardSlot=slot,
+                xpTier=None if stage == "dropped" else "minor")
+    batch = dict(puzzles=[valve, flue], itemDefinitions=[item], lootPlacements=[placed])
+    side = {"A001": maker.capture_location_declarations("A001", [room], batch)}
+    assert ("reward" in side["A001"][1]) == (stage != "capture")
+    area = dict(areaId="A001", areaName="Kilns", locations=[room], recommendedLevel=1)
+    if stage in ("roster", "publication"):
+        room["monsters"] = []
+    if stage == "roster":
+        side = maker.retain_location_declarations(side, [area])
+        assert "reward" not in side["A001"][1]
+    if stage == "linked":
+        (folder / "monsters").mkdir()
+        (folder / "monsters/spindle.json").write_text('{"challengeRating": "1"}')
+    (folder / "areas/A001_BU.json").write_text(json.dumps(area))
+    (folder / "module_plot.json").write_text('{"plotPoints":[{"id":"PP001"}]}')
+    reached = []
+    validate = module_hazards.validate_puzzle_rewards
+
+    def observe(path, module, rows, subjects):
+        reached.extend(p["id"] for p in rows if "rewardOccupant" in p)
+        return validate(path, module, rows, subjects)
+
+    monkeypatch.setattr(module_hazards, "validate_puzzle_rewards", observe)
+    decl = dict(format="neq-module-declaration", version=1, module=folder.name)
+    assert maker.publish_location_declarations(folder, folder.name, decl, side, [], write_declaration=True)
+    assert reached == (["PZ1"] if stage in ("eligibility", "linked", "dropped") else [])
+    assert len(decl["puzzles"]) == (1 if stage == "dropped" else 2)
+    assert any("rewardOccupant" in p for p in decl["puzzles"]) == (stage == "linked")
+    # An exact claim still wins. A misspelled slot claim can only veto a
+    # tentative link, and only if its puzzle survived independently.
+    expected = {}
+    if other == "kiln_pin" or (other and stage in ("linked", "dropped")):
+        expected = {"PZ0": "kiln_pin"}
+    elif slotted == "kiln_pin" and stage not in ("linked", "dropped"):
+        expected = {"PZ1": "kiln_pin"}
+    assert decl.get("puzzleRewardItems", {}) == expected
+    assert "rewardItemClaim" not in (folder / "module_declaration.json").read_text()
+    assert bool(list(maker.item_discovery(folder))) == (not expected)
+    assert {r["puzzleId"] for r in maker.puzzle_losses(folder, side, []) if r["code"] == "lostPuzzleItem"} == {
+        p["id"] for p in (valve, flue) if p["rewardItemKey"] and p["id"] not in expected
+        and (p is valve or stage != "dropped")}
+    again = dict(decl)
+    maker.publish_location_declarations(folder, folder.name, again, side, [])
+    assert again == decl
+
+
 @pytest.mark.parametrize("case", ["kept", "invalid", "wrong key", "no reward", "lost", "lost link", "failure"])
 def test_the_maker_reports_only_observed_puzzle_losses(tmp_path, monkeypatch, case):
     import json
