@@ -1301,3 +1301,143 @@ def test_the_words_held_after_a_refusal_come_before_whatever_ends_the_reply(smit
                 {"narration": "Third.", "actions": []})
     assert smithy.shown[:2] == ["First.", "Second."]
     assert smithy.shown[2:] == {"error": smithy.shown[2:3], "exit": [], "needs_post_combat_narration": ["Third."]}[status]
+
+
+@pytest.fixture
+def planner_packet(monkeypatch):
+    """Capture the final planner packet after the regular spell index is built."""
+    from core.ai import combat_agent as agent
+
+    monkeypatch.chdir(ROOT)
+    index = agent.load_srd_reference_index()
+    first = index.entries[BINDING[0]["spell"]]["name"]
+    pool = {"current": 1, "max": 1}
+    hero = {"name": "Tess", "feats": [{"name": NAME, "grantedSpells": copy.deepcopy(BINDING),
+                                      "usage": dict(pool)}],
+            "spellcasting": {"preparedSpells": [first], "spellSlots": {"level1": dict(pool)}}}
+    friend = dict(copy.deepcopy(hero), name="Glen")
+    actors = [{"name": "Tess", "type": "player", "combatantId": "p"},
+              {"name": "Glen", "type": "npc", "combatantId": "a"}]
+    enc = {"creatures": actors, "combatState": {"revision": 2, "round": 1}}
+    sheets = {"Tess": hero, "Glen": friend}
+    captured = []
+
+    def capture(task, fn, *, messages, **kwargs):
+        assert task == "T096"
+        captured.append(messages)
+        ids = json.loads(messages[1]["content"])["requiredActorIds"]
+        answer = json.dumps({"stateVersion": 2, "intents": [{"actorId": a} for a in ids]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    monkeypatch.setattr(agent, "capture_and_fanout", capture)
+
+    def send(ids=("p",), correction=None, controller="human"):
+        enc["combatState"]["controllers"] = {"p": {"controller": controller}}
+        original = copy.deepcopy(sheets)
+        refs = agent.build_contextual_spell_payload(sheets, ["Glen", "Tess"])
+        agent.request_intent_batch(enc, sheets, {"actorIds": list(ids)}, "I wait.", refs, correction)
+        assert original == sheets
+        return captured.pop()
+
+    return hero, send, index
+
+
+@pytest.mark.parametrize("free,slot,expected", [
+    (1, 0, "no slot remains but the free use is available. When the player asks to cast it, "
+           "spend one featureUse with the feat's exact name and no spellSlot."),
+    (0, 1, "the free use is spent but a level 1 slot is available. When the player asks to cast it, "
+           "spend one level 1 spellSlot and no featureUse."),
+    (1, 1, "a free use and a level 1 slot are available. When the player asks to cast it, "
+           "use the free cast first. Spend one featureUse with the feat's exact name and no spellSlot."),
+    (0, 0, "no slot or free use remains. If the player requests it, ask for another choice."),
+])
+def test_grant_payment_is_one_last_planner_message(planner_packet, free, slot, expected):
+    hero, send, _ = planner_packet
+    hero["feats"][0]["usage"]["current"] = free
+    hero["spellcasting"]["spellSlots"]["level1"]["current"] = slot
+    messages = send(("a", "p"), correction={"actorId": "p"})
+    assert [m["role"] for m in messages] == ["system", "user", "system"]
+    assert messages[-1]["content"] == (
+        "Engine note: For the player's prepared spell in spellActionIndex[1], granted by feats[0], " + expected)
+    assert len(send(("a",))) == 2
+    assert len(send(controller="actor_agent")) == 2
+
+
+def test_multiple_grants_use_the_packet_indices_and_fitting_slots(planner_packet):
+    hero, send, index = planner_packet
+    key = next(k for k, entry in index.entries.items() if entry["level"] == 2)
+    hero["spellcasting"]["preparedSpells"].insert(0, index.entries[key]["name"])
+    hero["feats"].append({"name": "Harbor gift", "grantedSpells": [{"spell": key, "resource": "Harbor gift"}],
+                          "usage": {"current": 0, "max": 1}})
+    messages = send()
+    assert len(messages) == 3
+    first, second = messages[-1]["content"].split("\n")
+    assert first == ("Engine note: For the player's prepared spell in spellActionIndex[1], granted by feats[1], "
+                     "no slot or free use remains. If the player requests it, ask for another choice.")
+    assert second.startswith("Engine note: For the player's prepared spell in spellActionIndex[2], "
+                             "granted by feats[0], a free use and a level 1 slot are available.")
+    hero["spellcasting"]["spellSlots"]["level3"] = {"current": 1, "max": 2}
+    lines = send()[-1]["content"].split("\n")
+    assert "a level 3 slot is available" in lines[0] and "spend one level 3 spellSlot" in lines[0]
+    assert lines[1] == second
+
+
+def test_two_spells_sharing_one_grant_point_to_one_counter(planner_packet):
+    hero, send, index = planner_packet
+    key = next(k for k, entry in index.entries.items() if entry["level"] == 1 and k != BINDING[0]["spell"])
+    hero["spellcasting"]["preparedSpells"].append(index.entries[key]["name"])
+    feat = hero["feats"][0]
+    feat["grantedSpells"].append({"spell": key, "resource": feat["name"]})
+    messages = send()
+    assert len(messages) == 3
+    lines = messages[2]["content"].split("\n")
+    assert len(lines) == 2
+    assert lines[0].replace("spellActionIndex[1]", "spellActionIndex[2]") == lines[1]
+    assert all("granted by feats[0], a free use" in line for line in lines)
+    feat["usage"]["current"] = 0
+    assert send()[2]["content"].count("granted by feats[0], the free use is spent") == 2
+
+
+@pytest.mark.parametrize("case", ["unprepared", "known only", "unbound", "wrong pool", "missing count", "boolean",
+                                  "no slots record", "invalid slots", "duplicate", "shadowed", "unavailable",
+                                  "unmetered class feature", "unmetered feat"])
+def test_grant_note_fails_to_the_original_packet(planner_packet, monkeypatch, case):
+    from core.ai import combat_agent as agent
+
+    hero, send, _ = planner_packet
+    feat = hero["feats"][0]
+    casting = hero["spellcasting"]
+    if case == "unprepared":
+        casting["spells"] = {"level1": casting.pop("preparedSpells")}
+    elif case == "known only":
+        casting["spells"] = {"level1": casting["preparedSpells"]}
+        casting["preparedSpells"] = []
+    elif case == "shadowed":
+        hero["classFeatures"] = [{"name": NAME, "usage": {"current": 0, "max": 1}}]
+    elif case == "unmetered class feature":
+        hero["classFeatures"] = [{"name": NAME}]
+    elif case == "unmetered feat":
+        hero["feats"].insert(0, {"name": NAME})
+    elif case == "unbound":
+        del feat["grantedSpells"]
+    elif case == "wrong pool":
+        feat["grantedSpells"][0]["resource"] = "Elsewhere"
+    elif case == "missing count":
+        del feat["usage"]["current"]
+    elif case == "boolean":
+        feat["usage"]["current"] = True
+    elif case == "no slots record":
+        del casting["spellSlots"]
+    elif case == "invalid slots":
+        casting["spellSlots"] = []
+    elif case == "duplicate":
+        hero["feats"].append(copy.deepcopy(feat))
+    elif case == "unavailable":
+        def unavailable(*args):
+            raise OSError("unavailable")
+
+        monkeypatch.setattr(agent, "_grant_payment_note", unavailable)
+    messages = send()
+    assert len(messages) == 2
+    monkeypatch.setattr(agent, "_grant_payment_note", lambda *args: None)
+    assert messages == send()

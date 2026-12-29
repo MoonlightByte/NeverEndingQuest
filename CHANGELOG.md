@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.72] - 2026-12-28
+
+### Fixed
+
+- When a companion helps you retry a skill check, the game now tells the storyteller and the effects updater who gets the extra die and who casts the spell.
+
+## [1.2.71] - 2026-12-28
+
+### Changed
+
+- The game remembers when a declared door opens from either side and keeps existing travel routes available.
+- The storyteller and reviewer now get the same reminder when a failed skill check can be tried again with help.
+
+## [1.2.70] - 2026-12-28
+
+### Changed
+
+- Added and refreshed animated portraits for characters and creatures in The Thornwood Watch and Keep of Doom.
+- Added engine support for a check explicitly bound to a declared door and method. Success opens both sides. The game does not yet emit this binding.
+
+## [1.2.69] - 2026-12-27
+
+### Fixed
+
+- The reply checker now gets a reminder when the game already saved at the player's request on the previous turn.
+- The fight planner now sees when a prepared spell still has a free feat use after the hero runs out of spell slots (#2577).
+
+### Changed
+
+- The adventure maker's build report also flags a puzzle item that can be lost and a needed item that has no way to be found, without changing the adventure (#2577).
+
+## [1.2.68] - 2026-12-27
+
+### Changed
+- In generated adventures, the journal keeps quest directions visible while withholding details of unreached deeds and undiscovered items (#2577).
+- The adventure maker's build report now lists the quest faults it finds without changing the adventure (#2577).
+
+## [1.2.67] - 2026-12-27
+
+### Fixed
+- The storyteller and reviewer now get a reminder when a check has already cost you health, reducing the risk of taking the same damage twice (#2577).
+- Quest directions now agree during reply review, and loading an earlier save clears later quest endings from the journal (#2577).
+- The adventure maker's location index keeps its roads, and the story-first maker no longer guesses where a quest giver stands from story text (#2577).
+### Changed
+- The adventure maker's build report now lists the quest faults it finds without changing the adventure (#2577).
+
 ## [1.2.66] - 2026-12-27
 
 ### Changed

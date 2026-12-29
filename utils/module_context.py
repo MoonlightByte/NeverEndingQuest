@@ -341,6 +341,11 @@ VALIDATION REQUIREMENTS - MUST FOLLOW:
                     if not location_id:
                         continue
                     context.add_location(location_id, location.get("name", ""), area_id)
+                    connections = context.locations[location_id]["connections"]
+                    for field in ("connectivity", "areaConnectivityId"):
+                        for target in location.get(field) or []:
+                            if isinstance(target, str) and target and target not in connections:
+                                connections.append(target)
                     loc_to_area[location_id] = area_id
 
         plot_path = os.path.join(module_dir, "module_plot.json")

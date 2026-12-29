@@ -5929,9 +5929,11 @@ def validate_ai_response(
     remaining_check="",
     bounded_fence=False,
     lead_note=None,
+    door_turn=None,
     words_unread=False,
     stop_note=None,
     left_note=None,
+    retry_note=None,
 ):
     from core.combat.invocation import (
         InvocationSupersededError,
@@ -5979,7 +5981,9 @@ def validate_ai_response(
     # #448's one reader; unsanitized, as this prompt always read it
     location_data = current_location_data(party_tracker_data, consumer="DM response validation")
     from utils.completed_scenes import project
-    location_data = project(module_name, location_data)
+    from core.managers import check_doors
+    door_turn = door_turn or check_doors.for_turn(party_tracker_data)
+    location_data = project(module_name, location_data, door_turn=door_turn)
 
     # Create the location details message
     if location_data:
@@ -6353,7 +6357,8 @@ def validate_ai_response(
                 _scene_data = _scene_catalog.bridged_location(_scene_data, scene_module, wait=_loot_wait)
                 if _scene_data.get("lootItems"):
                     _scene_loot = loot_view(_scene_data, scene_module, party_tracker_data, wait=_loot_wait)
-            _scene_location = _validation_location_view(project(scene_module, _scene_data), _scene_loot)
+            _scene_location = _validation_location_view(
+                project(scene_module, _scene_data, door_turn=door_turn), _scene_loot)
             # P4-f: presence is the engine's view; the authored lists are
             # not sent when the view answers.
             try:
@@ -6586,8 +6591,9 @@ def validate_ai_response(
             ),
         }]
     review_feedback_context = validation_messages_to_send[-1]["content"] if review_feedback else None
-    from core.managers.check_damage import with_live_receipt
-    validation_messages_to_send = with_live_receipt(validation_messages_to_send, "T065", carrier=check_context)
+    from core.managers.check_damage import live_receipt_and_reminder
+    validation_messages_to_send, damage_reminder = live_receipt_and_reminder(
+        validation_messages_to_send, "T065", carrier=check_context)
     validation_messages_to_send = party_helpers.model_context(
         party_helpers.private_history(validation_messages_to_send)
     )
@@ -6643,6 +6649,21 @@ def validate_ai_response(
             len(validation_messages_to_send) - (3 if _val_provider == "lmstudio" else 2),
             {"role": "system", "content": note},
         )
+    if damage_reminder:
+        validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": damage_reminder}]
+    # The travel second opinion keeps the original packet, including any
+    # damage reminder. Only T065 gets the completed-save fact before the pair.
+    from core.ai.rolling_turn_ids import previous_turn_saved
+
+    appeal_messages = validation_messages_to_send
+    if previous_turn_saved(conversation_history):
+        validation_messages_to_send = list(appeal_messages)
+        pair_index = len(appeal_messages) - (3 if _val_provider == "lmstudio" else 2) - int(bool(damage_reminder))
+        validation_messages_to_send.insert(pair_index, {
+            "role": "system",
+            "content": "Engine note: the game was saved after the player's previous line; that request is done.",
+        })
+    validation_messages_to_send = check_doors.with_methods(validation_messages_to_send, party_tracker_data, turn=door_turn)
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
         try:
@@ -6683,6 +6704,8 @@ def validate_ai_response(
         validation_config = config.DM_VALIDATION_LEGACY
 
     validation_config = _t065_response_format(_val_provider, validation_config)
+    if retry_note:
+        validation_messages_to_send = [*validation_messages_to_send, {"role": "system", "content": retry_note}]
     attempt = 0
     while True:
         attempt += 1
@@ -6838,11 +6861,13 @@ def validate_ai_response(
                     and travel_second_opinion_scope is not None
                     and travel_second_opinion_scope.claim_travel_second_opinion()
                 ):
-                    # The current verdict has not entered feedback. Reuse the
-                    # judged packet, including any Local/Custom template repair.
+                    # sent_messages is set only on a Local/Custom template
+                    # repair. Apply that same repair to the T133 packet.
                     second_messages = getattr(validation_result, "sent_messages", None)
                     if not isinstance(second_messages, list):
-                        second_messages = validation_messages_to_send
+                        second_messages = appeal_messages
+                    elif appeal_messages is not validation_messages_to_send:
+                        second_messages = api_client.normalize_local_template_messages(appeal_messages)
                     try:
                         require_current_invocation(invocation_claim)
                         second_result = capture_and_fanout(
@@ -8572,6 +8597,14 @@ def process_ai_response(
             event_approval = event_xp.Approval(response, event_origin)
     if event_approval is not None:
         event_xp.rate(actions, event_origin)
+    # Match once on the entire reply, before slicing or filtering can hide
+    # another update. Keep the row itself until the actions are copied.
+    retry_change = None
+    if (review_context or {}).get("helped_retry") is True:
+        from core.ai.helped_retry import matching_update
+
+        retry_change = _optional_turn_note("Helped retry update", lambda: matching_update(
+            review_context.get("retry_miss"), party_tracker_data, actions))
     # Settlements that open a travel reply are committed just before the move;
     # everything below handles the reply as the travel that is left.
     event_candidate = response
@@ -9033,6 +9066,7 @@ def process_ai_response(
                     return run_outside_response_fence(
                         action_handler.prepare_carried_changes, changes, party_tracker_data,
                         actions=departure_settlements + actions,
+                        **({"retry_change": retry_change} if retry_change is not None else {}),
                         post_combat=str(fought.get("encounterId") or "post-combat") if fought is not None else None,
                     ), None
                 except (LiveProviderSuperseded, InvocationSupersededError, ResponseFenceBusy, ReadOnlySaveStop):
@@ -9554,6 +9588,10 @@ def process_ai_response(
         # the encounter commits it once its fight is built, just before play,
         # and a fight that could not be set up spends nothing.
         encounter_payments = action_handler.stage_encounter_payments(actions)
+        if encounter_payments and retry_change is not None:
+            for index in encounter_payments["staged"]:
+                if actions[index] is retry_change:
+                    encounter_payments["retry_index"] = index
         # #2021 J1b-2: the build_id of a module build started in the
         # background this turn.
         build_started = None
@@ -9651,6 +9689,7 @@ def process_ai_response(
                         else None
                     ),
                     opening_hold=action_handler.declared_use_hold(encounter_payments, action_index, party_tracker_data),
+                    **({"helped_retry": True} if action is retry_change and retry_change is not None else {}),
                 )
             except (LiveProviderSuperseded, InvocationSupersededError):
                 return {
@@ -10272,6 +10311,8 @@ def resolve_retryable_ai_result(
                 "player_line": review_context.get("player_line"),
                 "event_xp_approval": reviewed.get("event_xp_approval"),
                 "answered_check": reviewed.get("answered_check"),
+                **({"helped_retry": True, "retry_miss": reviewed.get("retry_miss")}
+                   if reviewed.get("helped_retry") is True else {}),
             }
             if not review_authority_current(next_context):
                 final_result = {"status": "stale_discarded", "retryable": False}
@@ -10553,6 +10594,8 @@ def _get_ai_response_impl(
     event_origin=None,
     resume_request: bool = False,
     lead_note=None,
+    door_turn=None,
+    retry_note=None,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -10771,8 +10814,8 @@ def _get_ai_response_impl(
     if not detached_context:
         messages_to_send = party_helpers.model_context(messages_to_send, tell_departures=True)
 
-    from core.managers.check_damage import with_live_receipt
-    messages_to_send = with_live_receipt(messages_to_send, "T067")
+    from core.managers.check_damage import live_receipt_and_reminder
+    messages_to_send, damage_reminder = live_receipt_and_reminder(messages_to_send, "T067")
     if not detached_context:
         from core.managers.check_hazards import with_live_dm_location
         messages_to_send = with_live_dm_location(messages_to_send)
@@ -10867,12 +10910,17 @@ def _get_ai_response_impl(
     if not resume_request:
         messages_to_send = _without_return_notes(messages_to_send)
     if lead_note:
-        # #2577: the last message of this one request; never history.
+        # #2577: request only; never history.
         messages_to_send = [*messages_to_send, {"role": "user", "content": lead_note}]
+    if damage_reminder:
+        messages_to_send = [*messages_to_send, {"role": "system", "content": damage_reminder}]
+    from core.managers import check_doors
+    messages_to_send = check_doors.with_live_methods(messages_to_send, turn=door_turn)
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
-        messages=messages_to_send,
+        messages=messages_to_send if not retry_note else [
+            *messages_to_send, {"role": "system", "content": retry_note}],
         model=selected_config["model"],
         temperature=TEMPERATURE,
         **detached_t067_kwargs,
@@ -11364,6 +11412,8 @@ def _get_live_ai_response(
     event_origin=None,
     resume_request: bool = False,
     lead_note=None,
+    door_turn=None,
+    retry_note=None,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -11376,6 +11426,8 @@ def _get_live_ai_response(
         resume_request=resume_request,
         **({"event_origin": event_origin} if event_origin is not None else {}),
         **({"lead_note": lead_note} if lead_note else {}),
+        door_turn=door_turn,
+        **({"retry_note": retry_note} if retry_note else {}),
     )
 
 def ensure_main_system_prompt(conversation_history, main_system_prompt_text):
@@ -13477,6 +13529,7 @@ def _main_game_loop(startup_authority, turn_authority):
     # this marker to startup_status:ready + game_started.
     startup_ready_pending = combat_was_resumed
     companion_advancement = _CompanionAdvancementBoundary()
+    previous_miss = None
     if not startup_ready_pending:
         emit_startup_marker("startup_loop_ready", source="main_loop", result="ready")
     while True:
@@ -14180,6 +14233,10 @@ def _main_game_loop(startup_authority, turn_authority):
         damage_rows = damage_for_turn(check_turn)
         check_failed = failed_for_turn(check_turn)
         kept_result = bool(damage_rows or roll_settle.get("settled"))
+        if previous_miss or roll_settle.get("settlement"):
+            previous_miss, live_turn_scope.retry_miss = _optional_turn_note(
+                "Settled skill", lambda: _advance_retry(previous_miss, party_tracker_data, roll_settle, bool(check_note))
+            ) or (None, None)
         if damage_rows:
             live_turn_scope.check_damage_packet = {
                 "checkNote": check_note.lstrip("\n"), "rows": damage_rows,
@@ -14852,6 +14909,8 @@ def _dm_review_context(
         "player_line": player_line,
         "event_xp_approval": reviewed.get("event_xp_approval"),
         "answered_check": reviewed.get("answered_check"),
+        **({"helped_retry": True, "retry_miss": reviewed.get("retry_miss")}
+           if reviewed.get("helped_retry") is True else {}),
         **_snapshot_review_history(accepted_history, main_rulebook),
         "player_input": player_input,
         "npc_voice_batch": npc_voice_batch,
@@ -15686,6 +15745,25 @@ def _clarify_destination_candidate(party_tracker_data, module_snapshot):
     return json.dumps({"narration": question, "actions": []})
 
 
+def _advance_retry(previous, party, roll, has_results):
+    from core.ai import helped_retry
+
+    return helped_retry.advance(previous, party, roll, has_results)
+
+
+def _turn_retry_note(scope, party):
+    miss = getattr(scope, "retry_miss", None)
+    if not miss:
+        return None
+
+    def read():
+        from core.ai import helped_retry
+
+        return helped_retry.note(miss, party)
+
+    return _optional_turn_note("Helped retry", read)
+
+
 def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     """#2577: the leads and the ways on that this player turn's requests carry, or
     None. A turn that answers a roll has its own story to tell, so it carries no
@@ -15828,7 +15906,11 @@ def _spent_check_refusal(actions, party, told, last_attempt):
             place = str((party.get("worldConditions") or {}).get("currentLocationId") or "")
             spent = _optional_turn_note("Checks done", lambda: completed_scenes.spent_checks(module, place)) or {}
         if check in spent:
+            from core.managers import check_doors
             from utils.quest_parts import SPENT_CHECK
+
+            if check_doors.match(parameters, (module, place)):
+                continue
 
             told.add(check)
             return SPENT_CHECK % (check + (spent[check],))
@@ -15947,10 +16029,16 @@ def _review_dm_candidate_body(
         turn_roster = action_handler.TurnRoster.get(action_handler.turn_key(invocation_claim))
     scope = (detached_context or {}).get("scope") or live_turn_scope
     detached_status = (detached_context or {}).get("status")
+    from core.managers import check_doors
+    door_turn = check_doors.for_turn(
+        party, live_turn_scope if player_turn and isinstance(live_turn_scope, LiveTurnScope) else None)
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
     storyteller_morning, reviewer_morning = (
         player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
     reviewer_languages = getattr(live_turn_scope, "languages_note", None) if player_turn else None
+    retry_note = (_turn_retry_note(live_turn_scope, party)
+                  if player_turn and not campaign_end and not resume_request and not detached_context else None)
+    retry_miss = getattr(live_turn_scope, "retry_miss", None) if retry_note else None
     storyteller_leads = " ".join(filter(None, (storyteller_leads, storyteller_morning))) or None
     # Before the first draft, and once in a turn: a redraft never meets a demand for another quest.
     quest_asked = None
@@ -16071,6 +16159,7 @@ def _review_dm_candidate_body(
         remaining_check = remaining_check_line()
     ai_response_content = initial_candidate
     needs_generation = initial_candidate is None
+    sent_retry_note = False
     rejected_candidate = initial_candidate if correction_reason else None
     retry_correction = correction_reason
     retry_stage = "publication" if correction_reason else "structure"
@@ -16219,7 +16308,7 @@ def _review_dm_candidate_body(
                     eligibility_repair = False
                     eligibility_sent = True
                 ai_response_content = _get_live_ai_response(
-                    request_history, validation_retry_count=retry_count,
+                    request_history, validation_retry_count=retry_count, door_turn=door_turn,
                     npc_voice_batch=npc_voice_batch,
                     detached_context=detached_context,
                     resume_request=resume_request,
@@ -16227,7 +16316,10 @@ def _review_dm_candidate_body(
                         request_origin.eligible or request_origin.puzzles or request_origin.show_empty_eligibility
                     ) else {}),
                     **({"lead_note": storyteller_leads} if storyteller_leads else {}),
+                    **({"retry_note": retry_note} if retry_note else {}),
                 )
+                # Evidence belongs to this draft, never the scope or a later follow-up.
+                sent_retry_note = bool(retry_note)
                 first_semantic_repair = (
                     rejected_drafts == 1 and retry_stage == "validator"
                     and rejected_candidate is not None
@@ -17187,7 +17279,7 @@ def _review_dm_candidate_body(
                                              planner_projection.get("destination_location_name"))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
                 shown, player_input, validation_prompt,
-                accepted_history, party,
+                accepted_history, party, door_turn=door_turn,
                 npc_voice_batch=npc_voice_batch, transition_facts=review_facts,
                 invocation_claim=invocation_claim, normalization={**reviewed_normalization, "candidate": shown},
                 review_feedback=review_feedback, detached_context=detached_context,
@@ -17201,6 +17293,7 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": draft_notes} if draft_notes else {}),
+                **({"retry_note": retry_note} if retry_note else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
                 **({"stop_note": stop_note} if stop_note else {}),
                 **({"left_note": left_note} if left_note else {}),
@@ -17327,6 +17420,9 @@ def _review_dm_candidate_body(
                 "words_unread": words_unread,
                 "review_feedback": copy.deepcopy(review_feedback),
             }
+            if sent_retry_note:
+                result["helped_retry"] = True
+                result["retry_miss"] = retry_miss
             if answered_check:
                 result["answered_check"] = answered_check
             if any(event_xp.is_settlement(action, event_origin) for action in validated_actions):

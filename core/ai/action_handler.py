@@ -53,6 +53,7 @@ See LICENSE file for full terms.
 
 import copy
 from core.ai import history_markers as hm
+from core.ai.rolling_turn_ids import player_turn_id
 import json
 import hashlib
 import subprocess
@@ -227,6 +228,8 @@ class ApprovedTransitionPlan:
     # place where the way there leads first. The player may have asked for this stop, or the
     # storyteller guessed at the way: the reviewer is told, and judges it.
     leads_first: str = ""
+    # Engine trips omit the snapshot path. Keep the engine's own one-leg verdict.
+    engine_direct: bool = False
 
 
 @dataclass(frozen=True)
@@ -315,6 +318,7 @@ def _approved_transition_plan(
     topology_identity=None,
     authority="snapshot",
     travel_minutes=None,
+    engine_stops=None,
 ):
     return ApprovedTransitionPlan(
         origin_location_id=str(origin_location_id),
@@ -333,6 +337,7 @@ def _approved_transition_plan(
         ),
         authority=str(authority),
         travel_minutes=travel_minutes if type(travel_minutes) is int else None,
+        engine_direct=type(engine_stops) is int and engine_stops == 1,
     )
 
 
@@ -552,6 +557,7 @@ def _new_current_transition_checkpoint(
             parameters = action.get("parameters", {})
             action_record["receipt"] = {
                 "kind": "saveGame",
+                "player_save_turn": player_turn_id(),
                 "description": parameters.get("description", ""),
                 "save_mode": parameters.get("saveMode", "essential"),
                 "save_folder": "save_%s_%s"
@@ -1029,7 +1035,7 @@ def _chain_reserved_ids(sheet_chain):
     return genesis.held_ids(sheets, containers)
 
 
-def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None):
+def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat=None, retry_change=None):
     """Work out the sheet changes a settlement carries, in their order, and
     write nothing: event_xp.commit writes them with the payment. A change the
     rules refuse, or one with no usable answer, raises, and nothing of the
@@ -1049,6 +1055,7 @@ def prepare_carried_changes(changes, party_tracker_data, *, actions, post_combat
                 base_sheet=sheet_chain.get(_sheet_chain_key(_resolve_character(name)[2])),
                 reserved_ids=_chain_reserved_ids(sheet_chain),
                 action_context={"actions": copy.deepcopy(actions), "current_index": actions.index(change)},
+                **({"helped_retry": True} if change is retry_change else {}),
                 post_combat=post_combat,
             )
             for field in ("experience_points", "exp_required_for_next_level", "levelUpsPending"):
@@ -2194,7 +2201,8 @@ def apply_current_transition_action(operation_id, action_index):
     if family == "saveGame":
         from updates.save_game_manager import SaveGameManager
 
-        success, message = SaveGameManager().create_save_game(
+        manager = SaveGameManager(player_save_turn=receipt.get("player_save_turn"))
+        success, message = manager.create_save_game(
             receipt["description"],
             receipt["save_mode"],
             save_folder=receipt["save_folder"],
@@ -2646,6 +2654,15 @@ def commit_current_transition_arrival(operation_id):
         checkpoint = load_current_transition_checkpoint(operation_id)
         if checkpoint is None:
             return None
+        # Only a committed single leg, never a proposed route or a module switch.
+        origin, end = checkpoint.get("origin_location_id"), checkpoint.get("destination_location_id")
+        direct = (checkpoint.get("direct_door_leg") is True if checkpoint.get("authority") == "engine"
+                  else checkpoint.get("path") == [origin, end])
+        if (direct and checkpoint.get("movement_kind") == "within_module" and checkpoint.get("module_handoff") is None
+                and checkpoint.get("phase") not in (None, "planned") and checkpoint.get("module_name")
+                and origin and end):
+            from core.managers import check_doors
+            check_doors.remember_openings(checkpoint.get("module_name"), crossing=(origin, end))
         deferred = checkpoint.get("deferred_actions")
         records = deferred.get("actions") if isinstance(deferred, dict) else None
         record = next(
@@ -3056,6 +3073,8 @@ def pre_validate_transition(
         snapshot = module_snapshot
         if snapshot is None or snapshot["module_name"] != current_module:
             snapshot = build_active_module_snapshot(current_module)
+        from core.managers.check_doors import passage_snapshot
+        snapshot = passage_snapshot(current_module, snapshot)
         route = find_path_in_snapshot(
             snapshot, current_location_id, new_location_id
         )
@@ -3282,6 +3301,7 @@ def pre_validate_transition(
                 or snapshot.get("snapshot_hash"),
                 authority="engine",
                 travel_minutes=engine.get("minutes"),
+                engine_stops=engine.get("stops"),
             )
             travel_minutes = plan.travel_minutes
             return finish(
@@ -3532,6 +3552,8 @@ def verify_approved_transition_plan(
         # reread; it is not evidence that the candidate route changed.
         import errno
         raise OSError(errno.EAGAIN, "Travel records are temporarily busy")
+    from core.managers.check_doors import passage_snapshot
+    snapshot = passage_snapshot(current_module, snapshot)
     route = find_path_in_snapshot(
         snapshot, current_location_id, destination_location_id
     )
@@ -6608,6 +6630,7 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
     Rules Error or a failure), which ends the turn before the fight starts.
     """
     offers_opening = _offers_opening_action(payments)
+    retry_index = payments.get("retry_index")
     for index in payments["staged"]:
         opening_hold = ({"feature": _hero_acts_alone(payments, index, party_tracker_data)}
                         if offers_opening and not _cast_by_this_reply(payments, index) else None)
@@ -6615,6 +6638,7 @@ def _pay_encounter(payments, party_tracker_data, location_data, conversation_his
             payments["actions"][index], party_tracker_data, location_data, conversation_history,
             invocation_claim=invocation_claim,
             action_context={"actions": copy.deepcopy(payments["actions"]), "current_index": index},
+            **({"helped_retry": True} if type(retry_index) is int and retry_index == index else {}),
             turn_roster=turn_roster,
             opening_hold=opening_hold,
         )
@@ -6990,6 +7014,7 @@ def process_action(
     post_combat_encounter=None,
     encounter_payments=None,
     opening_hold=None,
+    helped_retry=False,
 ):
     """Process an action based on its type
 
@@ -7760,6 +7785,10 @@ def process_action(
                 authority=approved_transition_plan.authority,
                 travel_minutes=getattr(approved_transition_plan, "travel_minutes", None),
             )
+            if getattr(approved_transition_plan, "engine_direct", False):
+                from core.managers import check_doors
+                if (current_location_id, new_location_name_or_id) in check_doors.roads(approved_transition_plan.module_name):
+                    transition_checkpoint["direct_door_leg"] = True
             if getattr(approved_transition_plan, "goal_location_id", ""):
                 # #1863 (D-1863-1): the onward goal, for the narration chain's
                 # closing; absent when the move has no goal.
@@ -8033,6 +8062,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
                     casting_resource=parameters.get("castingResource"),
                     post_combat=post_combat_encounter,
                     opening_hold=opening_hold,
+                    **({"helped_retry": True} if helped_retry is True else {}),
                 )
                 debug(f"STATE_CHANGE: effects-aware character update returned {success}", category="character_updates")
                 if success:
@@ -8118,7 +8148,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             accepted_id = getattr(invocation_claim, "logical_invocation_id", None)
             check_id = (_engine_request_id(invocation_claim, action_context, "check")
                         if accepted_id and type(index) is int else None)
-            if "hazardId" in parameters:
+            if any(key in parameters for key in ("hazardId", "doorId", "methodId")):
                 origin = (party_tracker_data.get("worldConditions") or {}).get("currentLocationId")
                 expected_place = (party_tracker_data.get("module"), origin)
                 outcome = stage_roll_check(parameters, check_id=check_id, claim=invocation_claim,
@@ -9676,7 +9706,7 @@ Please use a valid location that exists in the current area ({current_area_id}) 
             save_mode = parameters.get("saveMode", "essential")  # "essential" or "full"
             
             # Create save game
-            manager = SaveGameManager()
+            manager = SaveGameManager(player_save_turn=player_turn_id())
             success, message = manager.create_save_game(description, save_mode)
             
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):

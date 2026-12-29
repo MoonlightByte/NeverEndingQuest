@@ -196,19 +196,23 @@ def declare(module, authored, notes, parts=None):
     by_id = {quest.id: quest for quest in quests.values()}
     state = {}
 
-    def visit(quest):
-        state[quest.id] = "path"
-        for r in list(quest.requires):
-            if state.get(r) == "path":
+    for qid in sorted(by_id):
+        if qid in state:
+            continue
+        state[qid] = "path"
+        stack = [(by_id[qid], iter(by_id[qid].requires[:]))]
+        while stack:
+            quest, pending = stack[-1]
+            r = next(pending, None)
+            if r is None:
+                state[quest.id] = "done"
+                stack.pop()
+            elif state.get(r) == "path":
                 quest.requires.remove(r)
                 quest.notes.append("requirement %s closes a cycle; left out" % r.rsplit("/", 1)[1])
             elif r not in state:
-                visit(by_id[r])
-        state[quest.id] = "done"
-
-    for qid in sorted(by_id):
-        if qid not in state:
-            visit(by_id[qid])
+                state[r] = "path"
+                stack.append((by_id[r], iter(by_id[r].requires[:])))
     return quests
 
 

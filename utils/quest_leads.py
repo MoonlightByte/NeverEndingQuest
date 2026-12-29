@@ -156,10 +156,20 @@ _WORD = {"unstarted": quests.NOT_STARTED, "started": quests.IN_PROGRESS,
          "completed": quests.COMPLETED, "failed": "failed"}
 
 
-def leads(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[List[str]]:
+def leads(module: str, plot: Dict[str, Any], *, root: str = ".", by_quest=None, displayed=None) -> Optional[List[str]]:
     """The note's lines without its heading. `plot` is quest_record.module_plot's
-    answer for `module`. An empty list means there is nothing to add."""
-    return _read(module, plot, root, _lines)
+    answer for `module`. An empty list means there is nothing to add. The phone
+    has individual entries instead of a Leads box. Return each displayed
+    direction with the ids of the deeds it replaces."""
+    from functools import partial
+
+    result = _read(module, plot, root, partial(_lines, displayed=displayed))
+    if result is None:
+        return None
+    lines, inferred = result
+    if by_quest is not None:
+        by_quest.update(inferred)
+    return lines
 
 
 def notes(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Tuple[str, str]]:
@@ -327,7 +337,7 @@ def _done(module, plot, party, *records):
     """({an ended main step: its title in quotes}, the next step in words or None)."""
     if party["worldConditions"].get("activeCombatEncounter"):
         return None
-    found = _rows(module, plot, party, *records)
+    found = _rows(module, plot, party, *records, player=plot)
     if found is None:
         return None
     main, _, atlas, level, rows = found
@@ -520,7 +530,7 @@ def _plain_folder(root, module):
     return folder
 
 
-def _rows(module, plot, party, live, folder, authored, root):
+def _rows(module, plot, party, live, folder, authored, root, *, player=None):
     """(the main row or none, the side rows, the atlas, the hero's level, the quests)."""
     if live["format"] != "nql-live-state" or party["module"].replace(" ", "_") != module:
         return None
@@ -531,9 +541,16 @@ def _rows(module, plot, party, live, folder, authored, root):
     if not mains:
         return None
     atlas = _Atlas(module, party, live, folder)
+    # Validation may strip an unusable publicLead. Even then the release
+    # display wins over a guess about what that author meant to disclose.
+    active = {key for key, _, entry in quests.entries(player)
+              if isinstance(key, str) and entry.get("status") == quests.IN_PROGRESS}
+    if active:
+        active.difference_update(key for key, _, entry in quests.entries(authored)
+                                 if isinstance(key, str) and FIELD in entry)
     ways, spent = _waypoints(rows, authored, atlas)
     try:
-        made, behind = _made(rows, authored, atlas, spent, root)
+        made, behind = _made(rows, authored, atlas, spent, root, active=active)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError):
         made, behind = {}, set()  # fail forward: the author's leads stay
     level = _hero_level(party, root) if any("recommendedLevel" in w for w in [*ways.values(), *made.values()]) else None
@@ -556,18 +573,22 @@ def _rows(module, plot, party, live, folder, authored, root):
     return main[:1] if clear else [], side[:MAX_SIDE], atlas, level, rows
 
 
-def _lines(module, plot, party, live, folder, authored, root):
-    found = _rows(module, plot, party, live, folder, authored, root)
+def _lines(module, plot, party, live, folder, authored, root, *, displayed=None):
+    found = _rows(module, plot, party, live, folder, authored, root, player=plot if displayed is None else displayed)
     if found is None:
         return None
     main, side, atlas, level, rows = found
     out = [_lead("Main quest", row, atlas, level) for row in main]
     out += [_lead("Side quest", row, atlas, level) for row in side]
+    # The cap also limits what may be withheld. A direction omitted here
+    # cannot replace the instructions in that quest's own journal entry.
+    inferred = {entry["id"]: (line, way["withheld"]) for (_, entry, way), line in zip(main + side, out)
+                if way and "withheld" in way}
     listed = _untaken(main, side, atlas, level, authored, root)
     out += [_NOT_BEEN % listed] if listed else []
     if not out and all(e["status"] == quests.NOT_STARTED for _, _, e in rows):
-        return [NONE_KNOWN]  # only a new game: between two quests the note is left out
-    return out
+        return [NONE_KNOWN], {}  # only a new game: between two quests the note is left out
+    return out, inferred
 
 
 def _notes(module, plot, party, live, folder, authored, root):
@@ -620,7 +641,7 @@ def _untaken(main, side, atlas, level, authored, root) -> Optional[str]:
         for start in sorted(atlas.known):
             fresh = [end for end in atlas.snapshot["edges"].get(start, ())
                      if end in nodes and not atlas.been(end) and end not in told | hard and end in atlas.with_area
-                     and atlas.area_level(end) < way["recommendedLevel"] and not _secret(nodes, marks, walked, start, end)]
+                     and atlas.area_level(end) < way["recommendedLevel"] and not _secret(nodes, marks, walked, start, end, atlas.snapshot)]
             road = _quickest(roads, here, start, ticks, one=True) if fresh and start != here else []
             if start not in atlas.with_area or start != here and not road:
                 continue
@@ -661,7 +682,7 @@ def _ways(module, _, party, live, folder, authored, root):
             for way in entry[FIELD]["waypoints"] if _too_hard(way, level)}
 
     def secret(key):
-        return _secret(nodes, marks, walked, here, key)
+        return _secret(nodes, marks, walked, here, key, atlas.snapshot)
 
     if marks is None and any(map(secret, near)):
         return None  # the door rule cannot tell which ways are honest: a short list would deny them
@@ -782,19 +803,17 @@ def _secret_door(node):
 
 
 def _told(way, atlas, level, warning) -> Optional[Tuple[str, str]]:
-    """One lead as the storyteller and as the reviewer read it. The reviewer's road
-    has every stop, so it ends at the place; the storyteller's has the first two."""
+    """Give the reviewer the same first two stops as the storyteller."""
     place, stops, here = atlas.waypoint(way)
     if not place:
         return None
     hard = _too_hard(way, level)
     at = (_HEARD if "heard" in way else "%s at %s") % (way["label"], place)
     if here:
-        roads = [" The party is there now."] * 2
+        road = " The party is there now."
     else:
-        known = stops and None not in stops
-        roads = [" The road from here: %s." % ", then ".join(part) if known else "" for part in (stops[:2], stops)]
-    return "%s%s.%s" % (at, warning if hard else "", roads[0]), "%s.%s%s" % (at, roads[1], _HARD_TOLD if hard else "")
+        road = " The road from here: %s." % ", then ".join(stops[:2]) if stops and None not in stops else ""
+    return "%s%s.%s" % (at, warning if hard else "", road), "%s.%s%s" % (at, road, _HARD_TOLD if hard else "")
 
 
 def _too_hard(way, level):
@@ -892,7 +911,7 @@ def _waypoints(rows, authored, atlas) -> Tuple[Dict[str, dict], Set[str]]:
     return out, spent
 
 
-def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]]:
+def _made(rows, authored, atlas, spent, root, *, active=()) -> Tuple[Dict[str, dict], Set[str]]:
     """({main step: a waypoint in the author's form}, the begun steps that the party has left
     behind): the engine's own signpost, for a main step without a publicLead or with a used-up one.
     Only typed data is read. The label is the step's title. The place is the first of its typed
@@ -933,7 +952,7 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     seen = quest_parts.Seen(atlas.module, (), root=root)
     marks, walked = _hidden_ways(atlas.module, root), _walked(atlas.module, atlas.live)
     roads = {start: {end for end in atlas.snapshot["edges"].get(start, ())
-                     if end in nodes and not _secret(nodes, marks, walked, start, end)} for start in nodes}
+                     if end in nodes and not _secret(nodes, marks, walked, start, end, atlas.snapshot)} for start in nodes}
 
     def reached(without=None):
         """The places that the party can get to, also without passing through this one."""
@@ -1013,19 +1032,29 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
         open_to = reached(without=end)
         return next((room for room in rooms if room in open_to and not silent(room)), None)
 
-    def named(key, end):
-        """What the party does there: the first of the open parts at this place that waits for no other one, or
-        the quest's title. A quest not begun has its title only, as in the journal: its deeds are not told yet."""
-        own = parts.get(key, {}) if (view.get(key) or {}).get("status") == "started" else {}
-        ready = [row for part, row in own.items() if part in still and end in quest_parts.rooms(row)
-                 and not quest_parts.needs(own, part, still)]
-        return (ready and _label(ready[0]["label"])) or texts[key]["title"].strip()
-
     def waypoint(key, end, since=None):
         told = heard_at(key, end, since) if since is not None else None
-        label, end = (texts[key]["title"].strip(), told) if told else (named(key, end), end)
+        end = told or end
         road = _quickest(roads, here, end, lambda a, b: edge_ticks(nodes, declared, a, b), one=True) if atlas.open else []
-        way = dict(label=label.rstrip("."), destinationLocationId=end, road=road, **({"heard": True} if told else {}))
+        title = texts[key]["title"].strip()
+        way = dict(label=title.rstrip("."), destinationLocationId=end, road=road, **({"heard": True} if told else {}))
+        own = parts.get(key, {}) if (view.get(key) or {}).get("status") == "started" else {}
+        if key in active and own:
+            try:
+                place, stops, at = atlas.waypoint(way)
+                # Naming the current room cannot replace the player's instructions.
+                if place and not at and stops and None not in stops:
+                    hidden = quest_parts.unseen(own, view, atlas, seen)
+                    if hidden is not None:
+                        way["withheld"] = hidden
+            except Exception:
+                pass  # optional display only: keep this entry's ordinary task and checklist
+        if not told:
+            for part, row in own.items():
+                if part in still and end in quest_parts.rooms(row) and not quest_parts.needs(own, part, still):
+                    if part not in way.get("withheld", ()):
+                        way["label"] = (_label(row["label"]) or title).rstrip(".")
+                    break
         # A warning only where the ground gets harder: the party is here already.
         level = atlas.area_level(end)
         return dict(way, recommendedLevel=level) if level > atlas.area_level(here) else way
@@ -1048,7 +1077,9 @@ def _made(rows, authored, atlas, spent, root) -> Tuple[Dict[str, dict], Set[str]
     return {key: waypoint(key, end, begins.get(key)) for key, end in {**out, **errands}.items()}, behind
 
 
-def _secret(nodes, marks, walked, start, end) -> bool:
+def _secret(nodes, marks, walked, start, end, snapshot=None) -> bool:
+    if snapshot and [start, end] in snapshot.get("openDoorEdges", ()):
+        return False
     if frozenset((start, end)) in walked:
         return False
     # Without the author's list a secret door at either end may stand on this way.
@@ -1137,7 +1168,9 @@ class _Atlas:
             return  # a save from before the engine's map
         if not _party_stands(party, live, "loc:%s/%s" % (module, here)):
             return  # the engine and the tracker disagree about the party's place
-        self.snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
+        from core.managers.check_doors import passage_snapshot
+        snapshot = build_active_module_snapshot(module, roster=False, module_dir=folder)
+        self.snapshot = passage_snapshot(module, snapshot, folder.parent.parent)
         self.nodes = nodes = self.snapshot["nodes"]
         invalid = set(self.snapshot["invalid_location_ids"])
         if (self.snapshot["read_errors"] or here not in nodes or here in invalid
@@ -1244,7 +1277,7 @@ def _roads(module, snapshot, known, live) -> Dict[str, Set[str]]:
         for end in snapshot["edges"].get(start, ()):
             if end not in known or end == start:
                 continue
-            if frozenset((start, end)) in walked or (
+            if [start, end] in snapshot.get("openDoorEdges", ()) or frozenset((start, end)) in walked or (
                     end in stated and not _barred(nodes[start]) and not _barred(nodes[end])):
                 out.setdefault(start, set()).add(end)
     return out

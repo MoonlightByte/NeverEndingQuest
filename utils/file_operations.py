@@ -206,7 +206,8 @@ class AtomicFileWriter:
     
     def write_json(self, filepath: str, data: Dict[str, Any], 
                    create_backup: bool = True, acquire_lock: bool = True,
-                   *, commit_guard=None, on_read_only: str = ON_READ_ONLY_STOP) -> bool:
+                   *, commit_guard=None, on_read_only: str = ON_READ_ONLY_STOP,
+                   retry_replace: bool = True) -> bool:
         """
         Atomically write JSON data to file with optional backup and locking.
 
@@ -215,6 +216,7 @@ class AtomicFileWriter:
             data: Dictionary to write as JSON
             create_backup: Whether to create a backup before writing
             acquire_lock: Whether to use file locking
+            retry_replace: False for optional mirrors that must yield on contention.
             on_read_only: For a read-only target, "stop" (the default) raises
                 ReadOnlySaveStop and the session stops; "raise" and "fail"
                 return False instead of waiting, for a caller that handles
@@ -292,7 +294,7 @@ class AtomicFileWriter:
                     break
                 except (PermissionError, OSError) as replace_error:
                     winerror = getattr(replace_error, "winerror", None)
-                    if winerror not in (5, 32):
+                    if not retry_replace or winerror not in (5, 32):
                         raise
                     if winerror == 5 and replace_target_is_read_only(filepath):
                         if stop_on_read_only:

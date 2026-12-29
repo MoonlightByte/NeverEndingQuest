@@ -325,11 +325,18 @@ def arrival_line(module, room):
         return None
 
 
-def project(module, location):
+def project(module, location, *, door_turn=None):
     """Leave historical messages and the played room intact, including on Load."""
     if not isinstance(location, dict) or not _text(location.get("locationId")):
         return location
-    return _without_spent_checks(module, _with_scene(module, location))
+    from core.managers import check_doors
+
+    room = _without_spent_checks(module, _with_scene(module, location))
+    if door_turn is None:
+        return check_doors.project(module, room)
+    if not door_turn.place or not isinstance(module, str) or door_turn.place[0].replace(" ", "_") != module.replace(" ", "_"):
+        return room
+    return check_doors.project(module, room, view=door_turn.view)
 
 
 def _without_spent_checks(module, location):

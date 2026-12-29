@@ -1467,6 +1467,11 @@ def prepare_departure_summary(
     if leaving_index is None:
         raise DepartureSummaryError("canonical departure location is absent")
     location_before = copy.deepcopy(area_before["locations"][leaving_index])
+    from core.managers import check_doors
+
+    projected = check_doors.project(current_module, location_before)
+    bound_doors = projected is not location_before
+    location_before = projected
     if summary_fallback:
         # T015 is not called: keep the location as it was, marked visited.
         updated_location = copy.deepcopy(location_before)
@@ -1499,6 +1504,9 @@ def prepare_departure_summary(
             location_before.get(presence_field, [])
         )
     preserve_author_location_fields(updated_location, location_before)
+    # A summary cannot renumber a declared face or settle a lock.
+    if bound_doors:
+        updated_location["doors"] = copy.deepcopy(location_before["doors"])
     area_after = copy.deepcopy(area_before)
     area_after["locations"][leaving_index] = updated_location
     journal_after = build_journal_update(

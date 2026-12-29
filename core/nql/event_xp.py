@@ -1373,7 +1373,18 @@ def is_search(action):
     if not isinstance(action, dict) or action.get("action") != "rollCheck":
         return False
     params = action.get("parameters")
-    return isinstance(params, dict) and "hazardId" not in params and checks.stat_id(params.get("stat")) in SEARCHES
+    if not isinstance(params, dict) or "hazardId" in params or checks.stat_id(params.get("stat")) not in SEARCHES:
+        return False
+    if "doorId" in params:
+        from core.managers import check_doors, checks_runtime
+
+        try:
+            place = checks_runtime.current_place()
+        except Exception:
+            return True
+        if check_doors.match(params, place):
+            return False
+    return True
 
 
 def _taken_along(changes, settlements):

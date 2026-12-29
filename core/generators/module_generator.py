@@ -858,6 +858,8 @@ def capture_location_declarations(area_id, locations, declarations, replaced=())
                 if valid_item_key(item_key):
                     packet["rewardItemKey"] = item_key
                 else:
+                    # Remember only that a link was requested. Never carry the bad key.
+                    packet["invalidRewardItemKey"] = True
                     _puzzle_item_advisory(area_id, row["id"], "invalid item key")
             advisory = None
             if kind == "hazards":
@@ -1455,6 +1457,216 @@ def _stage_typed_loot(path, module, sidecar, normalization, declaration, request
     return True
 
 
+def _distinct_appearances(folder, identity_decisions, normalization):
+    """Bind validated T104 namesakes to individual master slots after ID changes."""
+    final = None
+    for decision in identity_decisions:
+        if decision["classification"] != "distinct_people_same_label":
+            continue
+        if final is None:
+            final = _creator_roster(folder)
+        for row in decision["occurrences"]:
+            area, place = row["areaId"], row["locationId"]
+            for remap in normalization or ():
+                area, place = remap.get(area, area), remap.get(place, place)
+            rooms = final.get(area, ())
+            index = row["locationIndex"]
+            if not 0 <= index < len(rooms) or rooms[index]["locationId"] != place:
+                continue
+            names = [(npc.get("name") or "").strip() for npc in rooms[index].get("npcs") or ()]
+            if names.count(row["name"]) == 1:
+                yield place, row["name"]
+
+
+def unlinked_appearances(folder, module, identity_decisions=(), normalization=()):
+    """Report only the occurrences neither joined nor known to be distinct."""
+    from utils import roster_conversion
+
+    game = roster_conversion.Game(folder, [module], paths={module: folder}, tracker={})
+    distinct = set(_distinct_appearances(folder, identity_decisions, normalization))
+    for name, places, loose in roster_conversion.undeclared_repeats(game, module):
+        unknown = [place for place in loose if (place, name) not in distinct]
+        if unknown:
+            yield dict(code="unlinkedNpcName", name=name, locations=places, unlinked=unknown)
+
+
+def puzzle_losses(folder, location_declarations, normalization):
+    """Only compare retained T026 records to the final declaration. Room text
+    cannot establish that a second puzzle or a separate bypass was intended."""
+    from utils.roster_conversion import DECLARATION
+
+    path = folder / DECLARATION
+    if not location_declarations or normalization is None or not path.is_file():
+        return
+    final = json.loads(path.read_bytes())
+    puzzles = {(row["id"], row["locationId"]): row for row in final.get("puzzles", [])}
+    links = final.get("puzzleRewardItems", {})
+    for packets in location_declarations.values():
+        for packet in packets:
+            if packet["kind"] != "puzzles":
+                continue
+            row = packet["row"]
+            key, place = row["id"], row["locationId"]
+            for remap in normalization:
+                place = remap.get(place, place)
+            published = puzzles.get((key, place))
+            if published is None:
+                yield dict(code="lostPuzzle", puzzleId=key, locationId=place)
+                continue
+            if packet.get("reward") and not published.get("rewardOccupant"):
+                yield dict(code="lostPuzzleOccupant", puzzleId=key, locationId=place)
+            if packet.get("invalidRewardItemKey") or (
+                    "rewardItemKey" in packet and packet["rewardItemKey"] != links.get(key)):
+                yield dict(code="lostPuzzleItem", puzzleId=key, locationId=place)
+
+
+def _declared_search_stock(adv, catalog, units):
+    """Only credit a complete, unambiguous list of ordinary single finds."""
+    rows = adv.declaration.get("searchFinds")
+    if (not isinstance(rows, list) or not rows or adv.declaration.get("format") != "neq-module-declaration"
+            or type(adv.declaration.get("version")) is not int or adv.declaration["version"] != 1):
+        return set()
+    # The search reader rejects the whole list if a row is invalid.
+    # Validate against its schema when installed alongside this detector.
+    from core.validation.module_hazards import _validators
+
+    try:
+        validator, _ = _validators("searchFinds")
+    except KeyError:
+        # Earlier releases have no search extension. Recognize only the
+        # minimal preview form, never infer access from checked rows.
+        if any(not isinstance(row, dict)
+               or set(row) - {"locationId", "catalogId", "taken", "concealment"}
+               or row.get("concealment") != {} for row in rows):
+            return set()
+    else:
+        if not validator.is_valid(dict(format=adv.declaration.get("format"),
+                                       version=adv.declaration.get("version"), searchFinds=rows)):
+            return set()
+    local, places, keys = set(), set(), set()
+    for row in rows:
+        if (not isinstance(row.get("locationId"), str) or not isinstance(row.get("catalogId"), str)
+                or type(row.get("taken", False)) is not bool):
+            return set()
+        if row["concealment"]:
+            continue
+        place = row.get("locationId")
+        key = catalog.get(row.get("catalogId"))
+        if not key or place in places or key in keys or (place, key) not in units:
+            return set()
+        local.add((place, key))
+        places.add(place)
+        keys.add(key)
+    return local
+
+
+def item_discovery(folder):
+    """Report use without typed local discovery evidence. Not proof of a dead end.
+
+    A lock can have other solutions. No access conditions are inferred from
+    prose. A handover is an outgoing item, not a gift to the party.
+    """
+    from collections import defaultdict
+    from core.generators.quest_writer import Adventure
+    from core.nql import item_catalog
+    from core.validation import module_items
+    from core.validation.module_hazards import validate_entries
+    from utils import quest_parts
+
+    path = folder / module_items.PACK_FILE
+    if not path.is_file():
+        return
+    adv = Adventure(folder)
+    valid, _ = module_items.accepted_items(adv.pack, path)
+    if not valid:
+        return
+    counts = Counter(adv.items.values())
+    labels = {name: key for key, name in adv.items.items() if key in valid and counts[name] == 1}
+    # Story-first serializes a key as a tagged literal. Compare the complete
+    # field in either writer's format, excluding collisions between formats.
+    lock_names = defaultdict(set)
+    for key, name in adv.items.items():
+        lock_names[name].add(key)
+        lock_names["Key: " + name].add(key)
+    uses, stock, local, units = defaultdict(set), set(), set(), set()
+    entries = item_catalog._module_entries(adv.pack, str(path), None)[2]
+    catalog = {row["id"]: row["itemKey"] for row in entries if row["itemKey"] in valid}
+    for door in adv.declaration.get("doorPairs") or []:
+        for cid in door.get("keyCatalogIds") or []:
+            if cid in catalog:
+                uses[catalog[cid]].add("doorKey")
+    for place, room in adv.rooms.items():
+        rows = room.get("lootItems") or []
+        keys = module_items.item_keys(rows)
+        for row in rows:
+            if not module_items.loot_row_issue(row, valid, keys):
+                stock.add((place, row["itemKey"]))
+                if row["quantity"] == 1:
+                    units.add((place, row["itemKey"]))
+        locks = [door for door in room.get("doors") or [] if door.get("locked") is True]
+        locks.extend((room.get("typedFacts") or {}).get("locks") or [])
+        for lock in locks:
+            match = lock_names.get(lock.get("keyname"))
+            if match and len(match) == 1:
+                uses[next(iter(match))].add("lockName")
+        # T134 writes a named feature where it puts a new thing.
+        for feature in room.get("features") or []:
+            if isinstance(feature, dict) and feature.get("name") in labels:
+                local.add((place, labels[feature["name"]]))
+
+    for parts in quest_parts.declared(adv.plot).values():
+        for part in parts.values():
+            ways = quest_parts.ways(part)
+            for check in ways.get("checks", ()):
+                for key in quest_parts.things(check):
+                    uses[key].add("check")
+            for gift in ways.get("handedOver", ()):
+                uses[gift["itemKey"]].add("handedOver")
+            # The goal of obtaining a thing does not itself place it in view.
+            # Preserve a co-located check as a possible alternative.
+            for key in ways.get("found", ()):
+                uses[key].add("found")
+                local.update((check["locationId"], key) for check in ways.get("checks", ())
+                             if key not in quest_parts.things(check))
+
+    if adv.declaration.get("module", folder.name) == folder.name:
+        local.update(_declared_search_stock(adv, catalog, units))
+
+    rewards = adv.declaration.get("puzzleRewardItems") or {}
+    if rewards:
+        puzzles, _ = validate_entries(adv.declaration.get("puzzles") or [], "puzzles", adv.rooms)
+        for row in puzzles:
+            if "rewardOccupant" not in row:
+                local.add((row["locationId"], rewards.get(row["id"])))
+    for place, key in sorted(stock - local):
+        if uses.get(key):
+            yield dict(code="missingItemDiscovery", locationId=place, itemKey=key,
+                       uses=sorted(uses[key]), access="unverified")
+
+
+def trap_hazards(folder, areas):
+    """Report possible gaps after repairs, id changes and declaration fallback.
+
+    The room has no hazard id. Count possible rows only. Neither a shared
+    DC nor a count authorizes damage or identifies a particular trap.
+    """
+    from core.validation.module_hazards import read_hazards
+
+    # Master and starting copy each need coverage. Never count a trap twice
+    # merely because the same room appears in both files.
+    required = Counter()
+    for area in areas:
+        for room in area.get("locations", ()):
+            if room.get("traps"):
+                required |= Counter((room["locationId"], trap["triggerDC"]) for trap in room["traps"])
+    if not required:
+        return
+    hazards, _ = read_hazards(folder)
+    available = Counter((row["locationId"], row["check"]["dc"]) for row in hazards)
+    for (place, dc), count in sorted((required - available).items()):
+        yield dict(code="missingTrapHazard", locationId=place, triggerDC=dc, missing=count)
+
+
 def _creator_roster(path):
     """Index authored masters only, after checking the IDs cannot collapse."""
     roster = {}
@@ -1471,6 +1683,26 @@ def _creator_roster(path):
                 raise ValueError("invalid or duplicate location ID")
             places.add(location_id)
     return roster
+
+
+def unreachable_appearances(path, declaration, rooms, reached):
+    """A suppressed local copy can still arrive under the home id that quest_parts.met credits.
+    moveOccupant accepts any declared destination, not just the next stop of an escort."""
+    from types import SimpleNamespace
+    from utils import roster_conversion as roster
+
+    if not declaration.get("beings"):
+        return set()
+    module = Path(path).name
+    game = SimpleNamespace(modules=[module], paths={module: path}, declarations={module: declaration},
+                           masters={module: {place: (None, room) for place, room in rooms.items()}})
+    _, elsewhere, _ = roster.declared_beings(game, module, [])
+    homes = roster.declared_homes(declaration["beings"], module)
+    available = {seed.id for seed in roster.seeds(game, []) if seed.kind == "person" and seed.loc in reached}
+    return {(place, slot) for place, room in rooms.items()
+            for field, index, slot in roster.occupant_slots(room)
+            if field == "npcs" and (place, room[field][index]["name"].strip()) in elsewhere
+            and homes.get((place, slot)) not in available}
 
 
 def _creator_levels(path):
