@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.74] - 2026-12-29
+
+### Changed
+
+- Adventures can now specify items that a search reveals for later pickup.
+- New adventures from the default adventure maker now mark safely hidden items, so searching the room finds them.
+
 ## [1.2.73] - 2026-12-28
 
 ### Changed

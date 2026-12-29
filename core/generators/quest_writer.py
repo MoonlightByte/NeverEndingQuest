@@ -475,6 +475,7 @@ class _Tidy:
 
     def quest(self, quest):
         names, keys = {}, {}
+        bindings = getattr(self.adv, "_find_bindings", None)
         for n, deed in enumerate(quest["deeds"], 1):
             deed["after"] = list(dict.fromkeys(names[ident] for ident in deed["after"] if ident in names))
             names.setdefault(deed["id"], "d%d" % n)
@@ -485,11 +486,16 @@ class _Tidy:
             if deed.get("newThing"):
                 wished = deed["newThing"]["itemKey"]
                 keys[wished] = self.new_thing(deed, deed["newThing"])
+                if bindings is not None:
+                    # Even when new_thing folded it into a bare pickup.
+                    bindings.bind(wished, keys[wished])
             if deed.get("beingThere") and len(ways(deed)) > 1:
                 deed["beingThere"] = False  # the visit alone would do the deed
         if "ending" in quest:
             quest["ending"] = names.get(quest["ending"], quest["ending"])
         for deed in quest["deeds"]:
+            if bindings is not None:
+                bindings.keys.update(keys.get(key, key) for key in deed.get("handedOver") or [])
             deed["handedOver"] = [keys.get(key, key) for key in deed.get("handedOver") or []]
             deed["needs"] = [keys.get(key, key) for key in needs(deed)]
         goals = {deed["locationId"] for deed in quest["deeds"]}
@@ -1071,10 +1077,11 @@ def _ties(builder, candidate, folder, adv):
         return {}
 
 
-def _sender(builder, progress):
+def _sender(builder, progress, bindings=None):
     """``ask`` for ask_for_deeds: the calls of one round, side by side."""
     from core.generators.module_declaration import side_by_side
-    from utils.build_inputs import build_provider
+    from core.generators.module_generator import exclude_deed_claims
+    from utils.build_inputs import build_provider, build_story_first
     from utils.capture.live_provider_call import _LADDER_SENDS, BuildProviderScope
 
     rounds = []
@@ -1098,6 +1105,8 @@ def _sender(builder, progress):
             scope.add_bound(len(jobs) * _LADDER_SENDS)  # an optional round never takes a send from the build's own calls
         answers = side_by_side(TASK, "quest_deeds", [(schema, prompt + form) for _, schema, prompt in jobs],
                                parent=scope if in_game else None, on_beat=beat)
+        if not build_story_first():
+            exclude_deed_claims(getattr(builder, "_location_declarations", {}), answers, bindings)
         rows = [read_answer(schema, answer) for (_, schema, _), answer in zip(jobs, answers)]
         # joined() always deep-copies its inputs before editing.
         rounds.append([quest for group in rows for quest in group])
@@ -1111,7 +1120,8 @@ def plan_quests(builder, candidate, progress=None):
     import shutil
     from tempfile import mkdtemp
 
-    from utils.build_inputs import build_provider
+    from core.generators.module_generator import FindBindings
+    from utils.build_inputs import build_provider, build_story_first
 
     candidate = Path(candidate)
     try:
@@ -1120,7 +1130,14 @@ def plan_quests(builder, candidate, progress=None):
             adv = _typed_copy(builder, candidate, folder / candidate.name)
         finally:
             shutil.rmtree(folder, ignore_errors=True)  # a file that something still holds open goes with the build's folder
-        answer = ask_for_deeds(adv, _sender(builder, progress), once=build_provider() == "lmstudio")
+        bindings = None
+        if not build_story_first():
+            bindings = adv._find_bindings = FindBindings()
+        try:
+            answer = ask_for_deeds(adv, _sender(builder, progress, bindings), once=build_provider() == "lmstudio")
+        finally:
+            if bindings is not None:
+                bindings.apply(getattr(builder, "_location_declarations", {}))
         if answer is None:
             warning(f"QUESTS: no answer; the quests of {builder.config.module_name} stay as they were written",
                     category="module_creation")

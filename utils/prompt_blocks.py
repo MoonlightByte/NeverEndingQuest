@@ -21,7 +21,8 @@ SPAN_OPEN = "<<IN-PLAY-BUILD:>>"
 SPAN_CLOSE = "<</IN-PLAY-BUILD:>>"
 _SPAN = re.compile(re.escape(SPAN_OPEN) + "(.*?)" + re.escape(SPAN_CLOSE))
 _PUZZLE_PREFIXES = ("On a grounded local solve, send resolvePuzzle ", "Require resolvePuzzle with only puzzleId ")
-_PUZZLE_PROMPTS = {
+_SEARCH_LINE = "  searchHere: {}\n"
+_RULE_PROMPTS = {
     "@XP={": "prompts/system_prompt_compressed.txt",
     "### EVENT XP\n": "prompts/system_prompt.txt",
     "@XP_VALIDATION={": "prompts/validation/validation_prompt_compressed.txt",
@@ -39,7 +40,7 @@ def with_puzzle_rule(messages):
         if message.get("role") != "system":
             continue
         prompt = message["content"]
-        for heading, path in _PUZZLE_PROMPTS.items():
+        for heading, path in _RULE_PROMPTS.items():
             if heading not in prompt:
                 continue
             try:
@@ -53,6 +54,30 @@ def with_puzzle_rule(messages):
                 continue
             content = prompt.replace(anchor, anchor + lines[position] + "\n", 1)
             return [*messages[:index], dict(message, content=content), *messages[index + 1:]]
+    return messages
+
+
+def with_search_action(messages):
+    """Restore both signatures from the active template on the request copy only."""
+    for index, message in enumerate(messages):
+        if message.get("role") != "system":
+            continue
+        prompt = message.get("content", "")
+        for heading, path in _RULE_PROMPTS.items():
+            if heading not in prompt:
+                continue
+            try:
+                with open(path, encoding="utf-8") as file:
+                    lines = file.readlines()
+            except (OSError, UnicodeError):
+                return messages
+            # The following section survives both hosted and local build filtering.
+            anchors = ["".join(lines[i + 1:i + 4]) for i, line in enumerate(lines) if line == _SEARCH_LINE]
+            if _SEARCH_LINE in prompt or len(anchors) != 2 or any(prompt.count(a) != 1 for a in anchors):
+                return messages
+            for anchor in anchors:
+                prompt = prompt.replace(anchor, _SEARCH_LINE + anchor, 1)
+            return [*messages[:index], dict(message, content=prompt), *messages[index + 1:]]
     return messages
 
 
@@ -110,6 +135,7 @@ def load_prompt(path):
         if 0 <= at < 50:
             raise PromptBlockError("a build marker in the first 50 characters")
     # Keep the durable conversation prompt at baseline. The owning request
-    # re-inserts the puzzle line only when it has a frozen local declaration.
-    text = "".join(line for line in text.splitlines(keepends=True) if not _puzzle_line(line))
+    # re-inserts only the rules backed by its frozen local context.
+    text = "".join(line for line in text.splitlines(keepends=True)
+                   if line != _SEARCH_LINE and not _puzzle_line(line))
     return apply_blocks(text, in_play_builds_allowed())
