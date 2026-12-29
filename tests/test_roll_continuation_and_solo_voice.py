@@ -10379,6 +10379,7 @@ def test_maker_placement_only_opts_in_from_the_default_entry_point(monkeypatch, 
     "live check", "no checks field", "null checks", "unreadable sidecar", "reader refused", "write failed",
     "discarded puzzle", "duplicated puzzle", "other room unknown", "unrelated puzzle", "late puzzle",
     "hazard", "late hazard", "trap", "locked door", "trapped door", "ordinary door", "readables", "leads", "locks",
+    "declared door", "door and typed lock", "late locked door", "late trapped door",
     "needs", "handedOver", "found", "newThing", "bad deed", "other new thing", "final deed", "final check",
     "needs only", "wrong pickup", "missing pickup site", "final wrong pickup", "final handover", "competing claim",
     "conflict", "unknown neighbor", "unreadable neighbor", "other namespace", "first read failed",
@@ -10404,6 +10405,15 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     stock.update(description="Cold hearth.", dmInstructions="Taking the hook rings the bell.",
                  features=[dict(name="Shelf", description="A recess behind it.")],
                  lootTable=["Copper hook"], dcChecks=["An unrelated check"] if case == "check" else [])
+    if case in ("locked door", "trapped door", "declared door", "door and typed lock"):
+        door = dict(name="Gate", description="Iron.", type="regular", locked=True, lockDC=15, breakDC=17,
+                    keyname="Copper hook", trapped=case == "trapped door", trap="Dart" if case == "trapped door" else "")
+        stock["doors"] = [door]
+        if case == "door and typed lock":
+            stock["typedFacts"] = dict(version=1, locks=[dict(name="Gate", lockDC=15)])
+        if case == "declared door":
+            start["doors"] = [dict(door)]
+            start["connectivity"], stock["connectivity"] = ["A02"], ["A01"]
     record = dict(shown="hidden", holderRef=0, beforeRemoval="nothing")
     if case in ("open", "given", "other", "checked", "reward"):
         record.update(shown=case, holderRef=None, beforeRemoval=None)
@@ -10533,6 +10543,11 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
                 return read(path)
 
             monkeypatch.setattr(Path, "read_bytes", refused)
+    if case == "declared door":
+        faces = [dict(locationId=a, to=b, doorIndex=0, methods=[dict(id="pick", stat="check:dexterity")])
+                 for a, b in (("A01", "A02"), ("A02", "A01"))]
+        decl["doorPairs"] = [dict(id="gate", faces=faces)]
+        (folder / "module_declaration.json").write_text(json.dumps(decl))
     if case in ("late hazard", "late puzzle"):
         if case == "late hazard":
             decl["hazards"] = [hazard]
@@ -10566,8 +10581,8 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     for path in (folder / "areas").glob("R001*.json"):
         area = json.loads(path.read_bytes())
         stock = area["locations"][1]
-        if case in ("locked door", "trapped door", "ordinary door"):
-            stock["doors"] = [dict(locked=case == "locked door", trapped=case == "trapped door")]
+        if case in ("late locked door", "late trapped door", "ordinary door"):
+            stock["doors"] = [dict(locked=case == "late locked door", trapped=case == "late trapped door")]
         if case == "trap":
             stock["traps"] = [dict(triggerDC=14)]
         if case in ("readables", "leads", "locks"):
@@ -10590,6 +10605,7 @@ def test_maker_placement_at_final_publication(tmp_path, monkeypatch, case):
     path = folder / "module_declaration.json"
     after = json.loads(path.read_bytes())
     if case in ("ordinary", "remapped", "other namespace", "ordinary door", "unrelated puzzle", "other new thing",
+                "locked door", "trapped door", "declared door", "late locked door", "late trapped door",
                 "needs", "found", "needs only", "final deed", "across unrelated"):
         cid = "itemdef:module/" + maker.item_pack(module)["namespace"] + "/copper_hook"
         row = dict(locationId="A02", catalogId=cid, concealment={}, taken=False)

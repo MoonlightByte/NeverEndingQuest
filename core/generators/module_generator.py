@@ -1099,8 +1099,6 @@ def exclude_deed_claims(sidecar, answers, bindings=None):
 def _room_has_check(room):
     facts = room.get("typedFacts", {})
     return (room.get("dcChecks") != [] or room.get("traps", []) != []
-            or any(d.get("locked") is not False or d.get("trapped") is not False
-                   for d in room.get("doors", []))
             or bool(facts.get("locks"))
             or any(row.get("check") is not None for k in ("readables", "leads") for row in facts.get(k, [])))
 
@@ -1908,7 +1906,6 @@ def publish_search_finds(folder, module, sidecar, normalization):
     rooms = _creator_roster(folder)
     rows = list(_search_candidates(folder, sidecar, normalization, rooms, pack, needed, available))
     blocked = {record["locationId"] for kind in ("puzzles", "hazards") for record in doc.get(kind, [])}
-    blocked.update(face["locationId"] for door in doc.get("doorPairs", []) for face in door["faces"])
     blocked.update(check["locationId"] for group in parts.values()
                    for part in group.values() for check in quest_parts.ways(part).get("checks", []))
     counts = Counter(row["locationId"] for row in rows)
