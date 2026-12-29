@@ -23,7 +23,7 @@
         "properties": {
           "locationId": {"type": "string", "minLength": 1},
           "catalogId": {"type": "string", "minLength": 1},
-          "taken": {"type": "boolean"},
+          "taken": {"const": false},
           "concealment": {
             "type": "object", "additionalProperties": false,
             "oneOf": [{"maxProperties": 0}, {"required": ["stat", "dc"]}],

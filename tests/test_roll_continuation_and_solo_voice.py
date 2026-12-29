@@ -10265,7 +10265,7 @@ def test_a_needed_thing_without_local_discovery_only_warns_the_author(tmp_path, 
     if case == "failure":
         expected["itemDiscoveryAdvisories"] = [dict(code="detectorFailed", detector="item_discovery")]
     elif case in ("lock", "elsewhere", "other reward", "check", "gift", "both", "pickup", "pickup only",
-                  "wrong place", "duplicate", "checked", "wrong key", "two units", "catalog", "check needs pickup", "literal",
+                  "wrong place", "duplicate", "checked", "wrong key", "auto", "two units", "catalog", "check needs pickup", "literal",
                   "other module", "malformed"):
         uses = {"check": ["check"], "gift": ["handedOver"], "both": ["check", "lockName"],
                 "pickup": ["found", "lockName"], "elsewhere": ["found", "lockName"],
@@ -14634,7 +14634,7 @@ def quay(tmp_path, monkeypatch):
                                                             lootItems=[dict(itemKey="rope_end", quantity=1)])]))
     cid = item_catalog.module_catalog_id(folder.name, "tide_log")
     assert cid
-    row = dict(locationId="Q1", catalogId=cid, concealment={}, taken=True)
+    row = dict(locationId="Q1", catalogId=cid, concealment={}, taken=False)
     declaration = folder / "module_declaration.json"
 
     def publish(*rows):
@@ -14695,42 +14695,87 @@ def test_search_here_only_listed_place(quay):
     assert q.s.turn(q.party) is None
     for pair in (None, 0):
         assert q.s.packet(packet, q.s.turn(q.party), pair=pair) is packet
-    assert q.start() is False and not q.s.pending() and not q.read(q.sheet)["equipment"]
+    assert q.start() is False and "searchDelivery" not in checks_state.load_checks_state() and not q.read(q.sheet)["equipment"]
 
 
-def test_search_here_real_acquisition_save_load_and_retry(quay):
-    import json
+@pytest.mark.parametrize("fault", ["once", "always", "raises", "load"])
+def test_search_here_failed_publication_write_is_never_a_retelling(quay, monkeypatch, fault):
+    from utils.capture.live_provider_call import bump_game_epoch
+
     q = quay
-    before = q.sheet.read_bytes()
+    monkeypatch.setattr(q.s, "_unwritten", {})
     result = q.start()
-    assert result.name == "Tide log"
-    check = Path(checks_state.CHECKS_STATE_PATH)
-    # Save and restore the two durable participants between booking and telling.
-    saved = {p: p.read_bytes() for p in (q.sheet, check)}
+    write = checks_state.safe_write_json
+    calls = []
+
+    def lose(path, data, *args, **kwargs):
+        calls.append(data["searchReveals"])
+        if fault == "raises":
+            raise OSError("read only")
+        if len(calls) == 1 or fault == "always":
+            return False
+        return write(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(checks_state, "safe_write_json", lose)
     q.s.acknowledge(result)
-    q.sheet.write_bytes(before)
-    for p, raw in saved.items():
-        p.write_bytes(raw)
-    assert q.s.recover(q.party, q.s.pending()) == result
-    assert saved[q.sheet] == q.sheet.read_bytes()
-    pack = q.read(q.sheet)
-    assert len(pack["acquisitions"]) == len(pack["equipment"]) == 1
-    assert pack["equipment"][0]["catalog_id"] == q.cid
-    assert q.s.packet([], result)[1]["content"] == (
-        "Dungeon Master Note: SEARCH RESULTS: the party finds Tide log and takes it. It is now in the party's packs.\n"
-        "Tell this find as a scene: where it lay and who lifts it. Do not give what is written in it. Return no actions.")
-    pair = [dict(role="user", content="I search."), dict(role="assistant", content="{}")]
-    reviewer = q.s.packet(pair, result, pair=0)
-    assert reviewer[2:] == pair and reviewer[0]["content"] == q.draft
-    assert reviewer[1]["role"] == "system" and reviewer[1]["content"].endswith(result.messages(False)[1]["content"][21:])
-    assert json.loads(q.s.narration_only(q.draft))["actions"] == []
-    q.s.acknowledge(result)
-    assert not q.s.pending() and q.s.turn(q.party) is None
-    assert saved[q.sheet] == q.sheet.read_bytes()
-    # Rewind both parts to before the search. The same action still buys one.
-    check.unlink()
-    q.sheet.write_bytes(before)
-    assert q.start().name == result.name and len(q.read(q.sheet)["equipment"]) == 1
+    assert q.s.acknowledgments_due() and q.s.turn(q.party) == q.s.Taking(result.name)
+    assert q.start() is False
+    if fault == "load":
+        bump_game_epoch("restore")
+    q.s.retry_acknowledgments()
+    state = checks_state.load_checks_state()
+    assert not {"searchDelivery", "searchRetells"}.intersection(state)
+    assert len(calls) == (1 if fault == "load" else 2)
+    assert state.get("searchReveals", []) == ([result.offer.identity] if fault == "once" else [])
+    assert q.s.acknowledgments_due() == (fault in ("always", "raises"))
+    if fault == "load":
+        assert isinstance(q.s.turn(q.party), q.s.Search)
+    else:
+        assert q.s.turn(q.party) == q.s.Taking(result.name) and q.start() is False
+
+
+@pytest.mark.parametrize("bad", [
+    "{", "[]", "null", "{}", {"pending": "damaged"}, {"pending": [None]}, {"results": {}},
+    {"delivered": 0}, {"schemaVersion": True}, {"searchDelivery": {}}, {"searchRetells": []},
+    {"searchReveals": [None]}, {"searchReveals": {}}, {"searchReveals": [{"locationId": "Q1"}]},
+    {"searchReveals": [{"locationId": "Q1", "module": "A", "catalogId": 1}]},
+])
+def test_search_here_bad_evidence_is_not_an_empty_ledger(quay, bad):
+    import json
+
+    q = quay
+    path = Path(checks_state.CHECKS_STATE_PATH)
+    path.write_text(bad if isinstance(bad, str) else json.dumps(dict(checks_state._empty(), **bad)))
+    before = path.read_bytes()
+    packet = [dict(role="user", content="I look.")]
+    assert q.s.turn(q.party) is None and q.start() is False
+    for pair in (None, 0):
+        assert q.s.packet(packet, q.s.turn(q.party), pair=pair) is packet
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("change", ["move", "module", "combat"])
+def test_search_here_interruption_leaves_no_work_for_a_later_place(quay, change):
+    from copy import deepcopy
+    from core.nql import item_catalog
+
+    q = quay
+    q.publish(q.row, dict(q.row, locationId="Q2",
+                          catalogId=item_catalog.module_catalog_id("North_Quay", "rope_end")))
+    result = q.start()
+    other = deepcopy(q.party)
+    if change == "move":
+        other["worldConditions"]["currentLocationId"] = "Q2"
+    elif change == "module":
+        other["module"] = "Another"
+    else:
+        other["worldConditions"]["activeCombatEncounter"] = "combat"
+    q.write(Path("party_tracker.json"), other)
+    assert not q.s.current(result, other) and not q.s.current(result, q.party)
+    assert q.start() is False
+    assert isinstance(q.s.turn(other), q.s.Search) == (change == "move")
+    assert not q.read(q.sheet)["equipment"] and not q.s.acknowledgments_due()
+    assert not {"searchDelivery", "searchRetells", "searchReveals"}.intersection(checks_state.load_checks_state())
 
 
 @pytest.mark.parametrize("stage", ["unreadable", "eligible", "telling", "revealed", "taken"])
@@ -14750,10 +14795,12 @@ def test_search_here_save_does_not_require_a_find(quay, monkeypatch, stage):
         monkeypatch.setattr(check_doors, "_read", unavailable)
         assert q.s.turn(q.party) is None
     elif stage != "eligible":
-        q.publish(dict(q.row, taken=stage == "taken"))
         found = q.start()
         if stage != "telling":
             q.s.acknowledge(found)
+        if stage == "taken":
+            from core.managers.item_acquisition import execute_acquisition
+            assert execute_acquisition("Alix", None, 1, catalog_id=q.cid, party_tracker=q.party)["success"]
     state = checks_state.load_checks_state()
     before = q.sheet.read_bytes()
     manager = SaveGameManager()
@@ -14774,30 +14821,6 @@ def test_search_here_already_obtained_or_given_away(quay, held):
         sheet["equipment"].clear()
     q.write(q.sheet, sheet)
     assert q.s.turn(q.party) is None and q.read(q.sheet) == sheet
-
-
-def test_search_here_failed_pack_write_never_announces_a_find(quay, monkeypatch):
-    from core.managers import item_acquisition
-    q = quay
-    before = q.sheet.read_bytes()
-    monkeypatch.setattr(item_acquisition, "safe_write_json", lambda *a, **kw: False)
-    assert q.start() is False and q.sheet.read_bytes() == before and q.s.pending() is None
-
-
-def test_search_here_solo_action_and_inventory_projection(quay):
-    import json
-    from core.validation.compact_evidence import item_line
-    from core.ai.character_sheet_compressor import format_flatlist
-
-    q = quay
-    result = q.start()
-    sheet = q.read(q.sheet)
-    assert item_line(q.s.inventory(sheet)["equipment"][0]) == "ITEM=Tide log x1"
-    assert "EQUIP=[Tide log];" in format_flatlist(sheet)
-    assert "Private sailing orders" not in json.dumps(q.s.inventory(sheet)["equipment"])
-    assert "Private sailing orders" in sheet["equipment"][0]["description"]
-    q.s.acknowledge(result)
-    assert q.s.inventory(sheet) == sheet
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -14822,12 +14845,12 @@ def test_search_here_reveal_only_then_player_take(quay, explicit):
             dict(role=role, content=prefix + "SEARCH RESULTS: the party finds Tide log. "
                  "It lies where it was found until someone takes it.\nTell this find as a scene: where it lies. "
                  "Do not give what is written in it. Nobody picks it up in this reply. Return no actions.")]
-    assert q.s.recover(q.party, q.s.pending()) == result
+    assert "searchDelivery" not in checks_state.load_checks_state()
     q.s.acknowledge(result)
     assert q.s.turn(q.party) == q.s.Taking(result.name) and q.sheet.read_bytes() == before
     assert q.start() is False and q.sheet.read_bytes() == before
     q.s.acknowledge(result)
-    assert not q.s.pending()
+    assert "searchDelivery" not in checks_state.load_checks_state()
     assert len(checks_state.load_checks_state()["searchReveals"]) == 1
     process_action(take, q.party, {}, [])
     pack = q.read(q.sheet)
@@ -14860,17 +14883,38 @@ def test_search_here_reveal_survives_save_load_before_pickup(quay, stage):
     ok, why = manager.restore_save_game(folder)
     assert ok, why
     assert q.read(q.sheet)["equipment"] == []
+    assert not q.s.current(result, q.party)
     if stage == "before telling":
-        assert q.s.recover(q.party, q.s.pending()) == result
-        q.s.acknowledge(result)
-    assert not q.s.pending()
+        assert isinstance(q.s.turn(q.party), q.s.Search)
+        q.s.acknowledge(q.start())
+    assert "searchDelivery" not in checks_state.load_checks_state()
     assert q.s.turn(q.party) == q.s.Taking(result.name) and not q.read(q.sheet)["equipment"]
     process_action(take, q.party, {}, [])
     assert len(q.read(q.sheet)["acquisitions"]) == 1
     assert q.s.turn(q.party) is None
 
 
-@pytest.mark.parametrize("bad", [0, 1, "false", "true", None])
+@pytest.mark.parametrize("field", ["searchDelivery", "searchRetells"])
+def test_search_here_load_discards_trial_work_only_in_live_copy(quay, field):
+    from updates.save_game_manager import SaveGameManager
+
+    q = quay
+    entry = q.s.turn(q.party).identity
+    state = dict(checks_state._empty(), searchReveals=[entry])
+    checks_state.write_checks_state(dict(state, **{field: {"old": entry}}))
+    manager = SaveGameManager()
+    ok, why = manager.create_save_game()
+    assert ok, why
+    folder = manager.list_save_games()[0]["save_folder"]
+    saved = Path(manager.get_save_directory()) / folder / checks_state.CHECKS_STATE_PATH
+    before = saved.read_bytes()
+    ok, why = manager.restore_save_game(folder)
+    assert ok, why
+    assert checks_state.load_checks_state() == state
+    assert saved.read_bytes() == before and q.s.turn(q.party) == q.s.Taking("Tide log")
+
+
+@pytest.mark.parametrize("bad", [True, 0, 1, "false", "true", None])
 def test_search_here_invalid_custody_is_not_a_grant(quay, bad):
     q = quay
     q.publish(dict(q.row, taken=bad))
@@ -14899,7 +14943,7 @@ def test_search_here_without_a_search_offer_is_inert(quay, cause):
         # Without context even an unsolicited action reaches review as on release.
         assert ok and json.loads(normalized["candidate"]) == (raw if context is None else dict(raw, actions=rest))
         assert q.s.begin(q.party, context, q.draft, "I search.") is False
-    assert not q.s.pending() and not checks_state.pending_checks()
+    assert "searchDelivery" not in checks_state.load_checks_state() and not checks_state.pending_checks()
 
 
 @pytest.mark.parametrize("action", ["gift", "grab", "mixed"])
@@ -14918,7 +14962,7 @@ def test_search_here_does_not_intercept_acquire_item(quay, action):
     assert ok and json.loads(out["candidate"]) == dict(narration=text, actions=[take])
     process_action(take, q.party, {}, [])
     assert len(q.read(q.sheet)["acquisitions"]) == 1
-    assert q.s.turn(q.party) is None and not q.s.pending()
+    assert q.s.turn(q.party) is None and "searchDelivery" not in checks_state.load_checks_state()
 
 
 @pytest.mark.parametrize("case", ["pend2", "miss", "duplicate"])
@@ -14940,7 +14984,7 @@ def test_search_here_leaves_checked_stock_to_the_adventure(quay, case):
         assert outcome.score.success == (case == "duplicate")
     ok, out = main._normalize_dm_candidate(q.draft, q.party, search=q.s.turn(q.party))
     assert ok and json.loads(out["candidate"])["actions"] == [q.s.ACTION]
-    assert q.start() is False and not q.s.pending() and not q.read(q.sheet)["equipment"]
+    assert q.start() is False and "searchDelivery" not in checks_state.load_checks_state() and not q.read(q.sheet)["equipment"]
     assert len(checks_state.pending_checks()) == int(case == "pend2")
     assert "searchScores" not in checks_state.load_checks_state()
 
@@ -14969,31 +15013,23 @@ def test_search_here_stock_evidence_same_on_repair(quay):
         assert evidence() == ordinary
 
 
-@pytest.mark.parametrize("taken", [True, False])
-def test_search_here_failed_telling_can_be_searched_again(quay, taken):
+def test_search_here_failed_telling_can_be_searched_again(quay):
     q = quay
-    q.publish(dict(q.row, taken=taken))
-    first = q.start()
     saved = q.sheet.read_bytes()
+    first = q.start()
     q.s.acknowledge(first, shown=False)
-    assert not q.s.pending() and not checks_state.load_checks_state().get("searchReveals")
+    assert not checks_state.load_checks_state().get("searchReveals")
     again = q.start()
-    assert again.name == first.name and q.sheet.read_bytes() == saved
-    if taken:
-        assert first.record["request"] == again.record["request"]
+    assert again.name == first.name
     q.s.acknowledge(again)
-    sheet = q.read(q.sheet)
-    assert len(sheet.get("acquisitions", [])) == len(sheet["equipment"]) == int(taken)
-    assert not q.s.pending()
-    assert q.s.turn(q.party) == (None if taken else q.s.Taking(first.name))
-    assert not checks_state.load_checks_state().get("searchRetells")
+    assert q.sheet.read_bytes() == saved and q.s.turn(q.party) == q.s.Taking(first.name)
 
 
 @pytest.mark.parametrize("builds", [True, False])
 @pytest.mark.parametrize("stage,expected", [
     ("absent", None), ("elsewhere", None), ("unreadable", None), ("checked", None),
     ("eligible", "Search"), ("telling", "Result"), ("revealed", "Taking"),
-    ("picked up", None), ("already packed", None),
+    ("picked up", None), ("unsupported auto", None),
 ])
 def test_search_here_signatures_follow_the_request_context(quay, monkeypatch, stage, expected, builds):
     from core.managers.item_acquisition import execute_acquisition
@@ -15008,8 +15044,9 @@ def test_search_here_signatures_follow_the_request_context(quay, monkeypatch, st
         q.declaration.write_text("{")
     elif stage == "checked":
         q.publish(dict(q.row, concealment=dict(stat="skill:investigation", dc=15)))
-    elif stage in ("telling", "revealed", "picked up", "already packed"):
-        q.publish(dict(q.row, taken=stage == "already packed"))
+    elif stage == "unsupported auto":
+        q.publish(dict(q.row, taken=True))
+    elif stage in ("telling", "revealed", "picked up"):
         result = q.start()
         if stage != "telling":
             q.s.acknowledge(result)
@@ -15037,7 +15074,7 @@ def test_search_here_signatures_follow_the_request_context(quay, monkeypatch, st
                 assert packet is messages
 
 
-@pytest.mark.parametrize("stage", ["none", "ask", "left", "taken", "pickup"])
+@pytest.mark.parametrize("stage", ["none", "ask", "left", "pickup"])
 @pytest.mark.parametrize("saved", [False, True])
 @pytest.mark.parametrize("locked", [False, True])
 @pytest.mark.parametrize("helped", [False, True])
@@ -15080,7 +15117,7 @@ def test_search_save_door_retry_order(quay, monkeypatch, stage, saved, locked, h
         search = quay.s.turn(quay.party)
         assert search == quay.s.Taking(found.name)
     elif stage != "none":
-        search = quay.s.Result(dict(candidate=quay.draft, row=dict(taken=stage == "taken")), "Tide log")
+        search = quay.start()
 
     def send(active):
         monkeypatch.setattr(rolling_turn_ids, "previous_turn_saved", lambda history: active and saved)
@@ -15110,7 +15147,7 @@ def test_search_save_door_retry_order(quay, monkeypatch, stage, saved, locked, h
             "Engine note: The party has already found Tide log here and it lies within reach. "
             "That discovery is settled. If the player takes it now, record the pickup in the ordinary way "
             "with no search and no check. Anything this place says happens when it is taken still happens."))]
-    result = stage in ("left", "taken")
+    result = stage == "left"
     assert actual_story == story + (search.messages(False) if result else ask) + end
     before = search.messages(True) if result else []
     if saved:
@@ -15127,9 +15164,11 @@ def test_search_here_pickup_requires_the_same_outstanding_find(quay, case):
     row = dict(q.row, taken=False)
     q.publish(row)
     result = q.start()
-    assert result and q.s.turn(q.party) is None
-    if case != "delivery":
-        q.s.acknowledge(result)
+    assert result and isinstance(q.s.turn(q.party), q.s.Search)
+    if case == "delivery":
+        assert "searchDelivery" not in checks_state.load_checks_state()
+        return
+    q.s.acknowledge(result)
     if case in ("away", "return"):
         q.party["worldConditions"]["currentLocationId"] = "Q2"
         q.write(Path("party_tracker.json"), q.party)
@@ -15206,4 +15245,65 @@ def test_search_here_pickup_note_cannot_reopen_search(quay, monkeypatch):
         path_manager=None, location_graph=None, search=q.s.turn(q.party), campaign_end=False, player_turn=True,
         turn_roster={}, module_snapshot=dict(module_name=q.party["module"], nodes={}, edges={}, read_errors=[]))
     assert result["status"] == "accepted" and json.loads(result["candidate"]) == draft
-    assert sent == ["T067", "T065"] * 2 and not q.s.pending()
+    assert sent == ["T067", "T065"] * 2 and "searchDelivery" not in checks_state.load_checks_state()
+
+
+@pytest.mark.parametrize("step", ["search", "result", "pickup"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_search_here_late_correction_keeps_only_current_context(quay, monkeypatch, step, interrupted):
+    import main
+
+    q = quay
+    line = "I search."
+    history = [dict(role="user", content=line)]
+    if step == "pickup":
+        q.s.acknowledge(q.start())
+    context = q.s.turn(q.party)
+    if step == "result":
+        context = q.start()
+        history.append(dict(role="assistant", content=q.draft))
+    monkeypatch.setattr(main, "validate_json_structure", lambda *a, **kw: (False, None, "shape"))
+    rejected = main.process_ai_response(
+        q.draft, q.party, q.room, history, player_input=line, turn_roster={},
+        review_context=dict(search=context, player_turn=True, player_line=line))
+    assert rejected["status"] == "invalid_transition_actions" and rejected["search"] is context
+    if interrupted:
+        q.party["worldConditions"]["activeCombatEncounter"] = "fight"
+        q.write(Path("party_tracker.json"), q.party)
+
+    def correct(candidate, **kw):
+        assert kw["search"] is context and kw["accepted_history"] == history[:1]
+        return dict(status="accepted", candidate=candidate, search=kw["search"],
+                    review_feedback=[], approved_transition_plan=None)
+
+    review = Mock(side_effect=correct)
+    apply = Mock(return_value=dict(status="continue"))
+    monkeypatch.setattr(main, "_review_dm_candidate", review)
+    monkeypatch.setattr(main, "process_ai_response", apply)
+    monkeypatch.setattr(main, "load_validation_prompt", lambda: "V")
+    monkeypatch.setattr(main, "location_graph", None, raising=False)
+    result, *_ = main.resolve_retryable_ai_result(rejected, q.party, q.room, history, player_input=line)
+    if interrupted:
+        assert result["status"] == "stale_discarded"
+        review.assert_not_called()
+        apply.assert_not_called()
+    else:
+        assert result["status"] == "continue"
+        assert review.call_count == apply.call_count == 1
+        assert apply.call_args.kwargs["review_context"]["search"] is context
+
+
+def test_search_here_discard_failure_does_not_refuse_load(quay, monkeypatch):
+    from updates.save_game_manager import SaveGameManager
+
+    q = quay
+    manager = SaveGameManager()
+    checks_state.write_checks_state(dict(checks_state._empty(), searchDelivery={"old": True}))
+    assert manager.create_save_game()[0]
+    folder = manager.list_save_games()[0]["save_folder"]
+    monkeypatch.setattr(checks_state, "discard_search_work", Mock(side_effect=OSError("unavailable")))
+    ok, why = manager.restore_save_game(folder)
+    assert ok, why
+    checks_state.discard_search_work.assert_called_once()
+    assert q.s.turn(q.party) is None and not q.s.acknowledgments_due()
+    assert q.start() is False and not q.read(q.sheet)["equipment"]

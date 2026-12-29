@@ -109,8 +109,6 @@ def effect_text(effect):
 
 def item_line(row):
     parts = ["ITEM=%s x%s" % (one_line(row.get("item_name") or row.get("name")), val(row.get("quantity", 1)))]
-    if getattr(row, "discovery", False):
-        return parts[0]
     kind = val(row.get("item_type"))
     if row.get("item_subtype"):
         kind += "/" + val(row["item_subtype"])

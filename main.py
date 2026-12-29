@@ -6516,9 +6516,6 @@ def validate_ai_response(
             else:
                 if isinstance(character_sheet, dict):
                     character_record["status"] = "available"
-                    if search is not None:
-                        from core.managers import search_here
-                        character_sheet = search_here.inventory(character_sheet)
                     character_record["sheet"] = character_sheet
                 else:
                     character_record["reason"] = "non_object_character_root"
@@ -8568,11 +8565,19 @@ def process_ai_response(
         if status == "invalid_transition_actions" and review_context:
             result["player_turn"] = review_context.get("player_turn", False)
             result["player_line"] = review_context.get("player_line")
+            if "search" in review_context:
+                result["search"] = review_context["search"]
         if status == "invalid_transition_actions" and (review_context or {}).get("answered_check"):
             result["answered_check"] = review_context["answered_check"]
         if processor_authority_context is not None:
             result["authority_context"] = processor_authority_context
         return result
+
+    search = (review_context or {}).get("search")
+    if search is not None:
+        from core.managers import search_here
+        if isinstance(search, search_here.Result) and not search_here.current(search, party_tracker_data):
+            return {"status": "stale_discarded", "retryable": False}
 
     json_content = extract_json_from_codeblock(response)
     # #2065: on a hosted world a build request never reaches publication, by
@@ -9509,6 +9514,8 @@ def process_ai_response(
             display_dm_narration(sanitized_narration)
             narration_shown = bool(str(sanitized_narration or "").strip())
             if narration_shown:
+                if search is not None:
+                    search_here.acknowledge(search)
                 from core.managers.check_damage import acknowledge_publication
                 acknowledge_publication()
 
@@ -9649,9 +9656,8 @@ def process_ai_response(
                 continue
             if has_settlement and any(action is row for row in taken):
                 continue  # written with the first settlement
-            if action.get("action") == "searchHere" and (review_context or {}).get("search") is not None:
-                from core.managers import search_here
-                found = search_here.begin(party_tracker_data, review_context["search"], response, player_input)
+            if action.get("action") == "searchHere" and search is not None:
+                found = search_here.begin(party_tracker_data, search, response, player_input)
                 if found is False:
                     return _handle_ordinary_action_failure(
                         {"status": "error", "success": False}, response, action, conversation_history)
@@ -10112,9 +10118,6 @@ def process_ai_response(
                 hm.MARKER_FIELD: hm.MODULE_BUILD,
             })
         save_conversation_history(conversation_history)
-        if (review_context or {}).get("search"):
-            from core.managers import search_here
-            search_here.acknowledge(review_context["search"], shown=narration_shown)
 
         # DELAYED ARCHIVING: Process any pending archive after the AI response is saved
         if pending_archive_info:
@@ -10314,8 +10317,15 @@ def resolve_retryable_ai_result(
                 prepared = {"module_snapshot": None, "installed_module_references": ""}
             location_data = get_location_data_from_party_tracker(party_tracker_data)
 
+            search = review_context.get("search")
+            if search is not None:
+                from core.managers import search_here
+                if not search_here.current(search, party_tracker_data):
+                    final_result = {"status": "stale_discarded", "retryable": False}
+                    break
             reviewed = _review_dm_candidate(
                 review_context["candidate"],
+                **({"search": search} if search is not None else {}),
                 **_snapshot_review_history(conversation_history, main_rulebook),
                 player_input=review_context["player_input"], party=party_tracker_data,
                 validation_prompt=load_validation_prompt(),
@@ -10351,6 +10361,7 @@ def resolve_retryable_ai_result(
                 **_snapshot_review_history(conversation_history, main_rulebook),
                 "player_input": review_context["player_input"],
                 "npc_voice_batch": review_context["npc_voice_batch"],
+                **({"search": search} if search is not None else {}),
                 "party_snapshot": copy.deepcopy(party_tracker_data),
                 "campaign_end": review_context["campaign_end"],
                 "player_turn": reviewed.get("player_turn", False),
@@ -10409,9 +10420,19 @@ def resolve_retryable_ai_result(
                 party_tracker_data = copy.deepcopy(authority_context["party_snapshot"])
                 location_data = get_location_data_from_party_tracker(party_tracker_data)
                 turn_input = authority_context["player_input"]
+            search = final_result.get("search")
+            retry_history = conversation_history
+            if search is not None:
+                from core.managers import search_here
+                if not search_here.current(search, party_tracker_data):
+                    final_result = {"status": "stale_discarded", "retryable": False}
+                    break
+                if isinstance(search, search_here.Result):
+                    retry_history = _before_search_result(search, conversation_history)
             reviewed = _review_dm_candidate(
                 final_result["candidate"],
-                **_snapshot_review_history(conversation_history, main_rulebook),
+                **_snapshot_review_history(retry_history, main_rulebook),
+                **({"search": search} if search is not None else {}),
                 player_input=turn_input, party=party_tracker_data,
                 answered_check=final_result.get("answered_check"),
                 player_turn=final_result.get("player_turn", False),
@@ -12376,13 +12397,9 @@ def _settle_before_player_turn(history, boundary):
     if _input_live_history is not None:
         history = _input_live_history
     from core.managers import search_here
-    pending = search_here.pending()
-    if pending:
+    if search_here.acknowledgments_due():
         with _between_turns_authority():
-            party = load_json_file("party_tracker.json")
-            found = search_here.recover(party, pending)
-            if found:
-                _tell_search(found, history, party, None)
+            search_here.retry_acknowledgments()
     service_build_due(history, turn_start=True)
     # D-2306-2: a join or leave the busy memory file skipped retries
     # before this turn builds any companion packet.
@@ -16048,28 +16065,35 @@ def _as_asked_for(draft, written):
     return json.dumps(data)
 
 
+def _before_search_result(found, history):
+    # The request adds this accepted draft once, directly before the result.
+    if history and history[-1] == {"role": "assistant", "content": found.candidate}:
+        return history[:-1]
+    return history
+
+
 def _tell_search(found, history, party, claim):
-    """One ordinary reviewed reply with the refreshed pack. Never replay the action."""
+    """One reviewed follow-up in the current turn. Load cannot replay it."""
+    from core.managers import search_here
     from utils.capture.live_provider_call import get_live_provider_scope
 
-    # The accepted draft is appended after compression, alongside the result.
-    base = history[:-1] if history and history[-1] == {"role": "assistant", "content": found.record["candidate"]} else history
+    if not search_here.current(found, party):
+        return {"status": "stale_discarded", "retryable": False}
+    base = _before_search_result(found, history)
     prepared, book = _prepare_rebuilt_history_for_t067(copy.deepcopy(base))
     reviewed = _review_dm_candidate(
-        None, **_snapshot_review_history(prepared, book), player_input=found.record["player"],
+        None, **_snapshot_review_history(prepared, book), player_input=found.player,
         party=party, validation_prompt=load_validation_prompt(), npc_voice_batch=None,
         invocation_claim=claim, live_turn_scope=get_live_provider_scope(),
         path_manager=ModulePathManager(party["module"].replace(" ", "_")),
         location_graph=location_graph, campaign_end=False, search=found,
     )
     if reviewed["status"] != "accepted":
-        from core.managers import search_here
-        search_here.acknowledge(found, shown=False)
         return reviewed
     return process_ai_response(
         reviewed["candidate"], party, get_location_data_from_party_tracker(party), history,
-        invocation_claim=claim, player_input=found.record["player"], main_rulebook=book,
-        review_context=_dm_review_context(reviewed, history, found.record["player"],
+        invocation_claim=claim, player_input=found.player, main_rulebook=book,
+        review_context=_dm_review_context(reviewed, history, found.player,
                                           party_snapshot=party, campaign_end=False, main_rulebook=book),
     )
 

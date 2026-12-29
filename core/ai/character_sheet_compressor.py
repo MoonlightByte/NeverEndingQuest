@@ -227,8 +227,7 @@ def format_flatlist(character: Dict[str, Any]) -> str:
 
     # Equipment
     from core.nql import item_use
-    from core.managers import search_here
-    equip = get_list(search_here.inventory(character), 'equipment')
+    equip = get_list(character, 'equipment')
     equip_names: List[str] = []
     for it in equip:
         if not item_use.held(it):

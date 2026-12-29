@@ -1708,6 +1708,11 @@ class SaveGameManager:
                                     if outcome.disposition == "selected_applied":
                                         boundary_clean = False
                                         finish_interrupted_checks(lifecycle_locked=True)
+                                        try:
+                                            from core.managers.checks_state import discard_search_work
+                                            discard_search_work()
+                                        except Exception:
+                                            pass  # Optional trial state cannot veto a completed Load.
                                     restore_outcome = outcome
                                 finally:
                                     atomic_writer.release_lock(cache_path)

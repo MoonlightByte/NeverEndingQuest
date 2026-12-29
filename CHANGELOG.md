@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Adventures can now specify whether a search reveals an item for later pickup or puts it in the party's packs.
+- Adventures can now specify items that a search reveals for later pickup.
 
 ## [1.2.73] - 2026-12-28
 

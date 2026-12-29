@@ -1312,13 +1312,9 @@ def update_character_data(conversation_history, party_tracker_data, *, bounded=F
                     # Format equipment list with quantities
                     equipment_list = []
                     from core.nql.item_use import held
-                    from core.managers import search_here
-                    for item in search_here.inventory(member_data)['equipment']:
+                    for item in member_data['equipment']:
                         if not held(item):
                             # spent-item1: a row spent to 0 is no longer carried.
-                            continue
-                        if isinstance(item, search_here.Discovery):
-                            equipment_list.append(item['item_name'])
                             continue
                         item_description = f"{item['item_name']} ({item['item_type']})"
                         if item['quantity'] > 1:

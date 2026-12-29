@@ -68,24 +68,58 @@ def write_checks_state(state: Dict[str, Any]) -> bool:
     return True
 
 
+def search_state():
+    """Read optional evidence before the ordinary reader supplies legacy defaults."""
+    try:
+        state = _load_json_strict(CHECKS_STATE_PATH)
+    except FileNotFoundError:
+        return _empty()
+    if (not isinstance(state, dict) or type(state.get("schemaVersion")) is not int
+            or state["schemaVersion"] != 1 or not isinstance(state.get("pending"), list)
+            or not isinstance(state.get("results"), list)
+            or not all(isinstance(line, str) for line in state["results"])
+            or "searchDelivery" in state or "searchRetells" in state):
+        return None
+    reveals = state.get("searchReveals", [])
+    if not isinstance(reveals, list):
+        return None
+    if state.get("delivered") is not None and not isinstance(state["delivered"], dict):
+        return None
+    seen = set()
+    for row in reveals:
+        if (not isinstance(row, dict) or set(row) != {"module", "locationId", "catalogId"}
+                or not all(isinstance(v, str) and v.strip() for v in row.values())):
+            return None
+        key = (row["module"], row["locationId"], row["catalogId"])
+        if key in seen:
+            return None
+        seen.add(key)
+    return state
+
+
 @_locked
-def change_search(expected, replacement, *, revealed=None, retell=None):
-    """Only finish the matching delivery. A failed telling never counts as a reveal."""
-    state = load_checks_state()
-    if state.get("searchDelivery") != expected:
+def record_reveal(identity):
+    state = search_state()
+    if state is None:
         return False
-    if replacement is None:
-        state.pop("searchDelivery", None)
-        if revealed is not None:
-            seen = state.setdefault("searchReveals", [])
-            if revealed not in seen:
-                seen.append(revealed)
-        if retell is not None:
-            state.setdefault("searchRetells", {})[expected["request"]] = retell
-    else:
-        state.get("searchRetells", {}).pop(replacement["request"], None)
-        state["searchDelivery"] = replacement
+    seen = state.setdefault("searchReveals", [])
+    if identity in seen:
+        return True
+    seen.append(identity)
     return write_checks_state(state)
+
+
+@_locked
+def discard_search_work():
+    """On Load discard old trial work in the restored copy only. Keep published reveals."""
+    try:
+        state = _load_json_strict(CHECKS_STATE_PATH)
+    except FileNotFoundError:
+        return
+    if isinstance(state, dict) and ("searchDelivery" in state or "searchRetells" in state):
+        state.pop("searchDelivery", None)
+        state.pop("searchRetells", None)
+        write_checks_state(state)
 
 
 @_locked
