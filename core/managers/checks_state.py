@@ -69,6 +69,26 @@ def write_checks_state(state: Dict[str, Any]) -> bool:
 
 
 @_locked
+def change_search(expected, replacement, *, revealed=None, retell=None):
+    """Only finish the matching delivery. A failed telling never counts as a reveal."""
+    state = load_checks_state()
+    if state.get("searchDelivery") != expected:
+        return False
+    if replacement is None:
+        state.pop("searchDelivery", None)
+        if revealed is not None:
+            seen = state.setdefault("searchReveals", [])
+            if revealed not in seen:
+                seen.append(revealed)
+        if retell is not None:
+            state.setdefault("searchRetells", {})[expected["request"]] = retell
+    else:
+        state.get("searchRetells", {}).pop(replacement["request"], None)
+        state["searchDelivery"] = replacement
+    return write_checks_state(state)
+
+
+@_locked
 def add_pending(entry: Dict[str, Any], place: Any = None) -> bool:
     """Queue ``entry``; False when the same check waits (character, stat and dc, and no other mode named).
 

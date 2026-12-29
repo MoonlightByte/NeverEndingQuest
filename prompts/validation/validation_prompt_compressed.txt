@@ -95,6 +95,7 @@ NARRATIVE ELABORATION: Location descriptions and NPC sketches are starting seeds
   restoreGame: load saved game state
   listSaves: list available saves
   deleteSave: remove saved game
+  searchHere: {}
 }
 
 @VERDICT_DEMANDS={
@@ -273,6 +274,7 @@ For a mundane search in an established scene with no authored result and no chec
   restoreGame: {"saveFolder":str}
   listSaves: {}
   deleteSave: {"saveFolder":str}
+  searchHere: {}
 }
 
 @OUTPUT_CONSTRAINTS={

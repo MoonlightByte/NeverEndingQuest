@@ -15,6 +15,35 @@
       "type": "integer",
       "const": 1
     },
+    "searchFinds": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["locationId", "catalogId", "concealment"],
+        "properties": {
+          "locationId": {"type": "string", "minLength": 1},
+          "catalogId": {"type": "string", "minLength": 1},
+          "taken": {"type": "boolean"},
+          "concealment": {
+            "type": "object", "additionalProperties": false,
+            "oneOf": [{"maxProperties": 0}, {"required": ["stat", "dc"]}],
+            "properties": {
+              "stat": {"type": "string"}, "dc": {"type": "integer", "minimum": 1},
+              "checkId": {"type": "string", "minLength": 1}
+            }
+          },
+          "beforeDiscovery": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+              "description": {"type": "string"}, "dmInstructions": {"type": "string"},
+              "plotHooks": {"type": "array", "items": {"type": "string"}},
+              "dcChecks": {"type": "array", "items": {"type": "string"}},
+              "features": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
     "doorPairs": {
       "type": "array",
       "items": {

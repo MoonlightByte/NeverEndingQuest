@@ -24,6 +24,14 @@
     {"id":"relic-ritual","locationId":"E07","label":"Relic ritual","rewardOccupant":{"id":"sir_garran_vael","resolution":"terminal"}}
   ],
   "puzzleRewardItems": {"chapel-altar":"knights_heart_amulet"},
+  "searchFinds": [
+    {"locationId":"B01","catalogId":"itemdef:module/keep_of_doom/half_burned_trail_map","concealment":{},"taken":false},
+    {"locationId":"B04","catalogId":"itemdef:module/keep_of_doom/ward_ritual_book","concealment":{},"taken":false},
+    {"locationId":"C07","catalogId":"itemdef:module/keep_of_doom/ornate_dungeon_key","concealment":{},"taken":false},
+    {"locationId":"C08","catalogId":"itemdef:module/keep_of_doom/elens_torn_cloak_piece","concealment":{},"taken":false},
+    {"locationId":"E01","catalogId":"itemdef:module/keep_of_doom/prisoner_ledger","concealment":{},"taken":false},
+    {"locationId":"E04","catalogId":"itemdef:module/keep_of_doom/special_prisoner_roster","concealment":{},"taken":false}
+  ],
   "hazards": [
     {
       "id": "unstable-stair-climb",

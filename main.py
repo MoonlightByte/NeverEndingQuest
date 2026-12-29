@@ -5806,7 +5806,7 @@ def _down_companion_marks(party_tracker_data):
         return None
 
 
-def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None, event_origin=None):
+def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_history=None, event_origin=None, search=None):
     """One structural boundary before semantic review (#193 D-NPC-PARTY-3).
 
     Preserve repair provenance for T065 diagnostics without normalizing an
@@ -5822,6 +5822,10 @@ def _normalize_dm_candidate(primary_response, party_tracker_data, *, player_hist
     def project_move(actions, *, repaired):
         nonlocal movement, settled_first, tidied
         before = list(actions)
+        if search is not None:
+            from core.managers import search_here
+            if not isinstance(search, search_here.Search) or actions != [search_here.ACTION]:
+                actions[:] = [row for row in actions if not isinstance(row, dict) or row.get("action") != "searchHere"]
         # Someone who is no threat and leaves in peace just leaves, and whoever
         # runs just runs, before anything below asks what is a settlement.
         # What the record already holds is not entered again.
@@ -5935,6 +5939,7 @@ def validate_ai_response(
     remaining_check="",
     bounded_fence=False,
     lead_note=None,
+    search=None,
     door_turn=None,
     words_unread=False,
     stop_note=None,
@@ -6511,6 +6516,9 @@ def validate_ai_response(
             else:
                 if isinstance(character_sheet, dict):
                     character_record["status"] = "available"
+                    if search is not None:
+                        from core.managers import search_here
+                        character_sheet = search_here.inventory(character_sheet)
                     character_record["sheet"] = character_sheet
                 else:
                     character_record["reason"] = "non_object_character_root"
@@ -6663,13 +6671,22 @@ def validate_ai_response(
     from core.ai.rolling_turn_ids import previous_turn_saved
 
     appeal_messages = validation_messages_to_send
-    if previous_turn_saved(conversation_history):
-        validation_messages_to_send = list(appeal_messages)
-        pair_index = len(appeal_messages) - (3 if _val_provider == "lmstudio" else 2) - int(bool(damage_reminder))
-        validation_messages_to_send.insert(pair_index, {
-            "role": "system",
-            "content": "Engine note: the game was saved after the player's previous line; that request is done.",
-        })
+    saved = previous_turn_saved(conversation_history)
+    if saved or search is not None:
+        pair = len(appeal_messages) - (3 if _val_provider == "lmstudio" else 2) - int(bool(damage_reminder))
+        # Keep the save fact directly against the judged pair. Without it,
+        # the search instruction retains its ordinary end position.
+        if saved:
+            validation_messages_to_send = appeal_messages[:pair]
+        if search is not None:
+            from core.managers import search_here
+            validation_messages_to_send = search_here.packet(validation_messages_to_send, search, pair=pair)
+        if saved:
+            validation_messages_to_send.append({
+                "role": "system",
+                "content": "Engine note: the game was saved after the player's previous line; that request is done.",
+            })
+            validation_messages_to_send.extend(appeal_messages[pair:])
     validation_messages_to_send = check_doors.with_methods(validation_messages_to_send, party_tracker_data, turn=door_turn)
     validation_messages_for_diagnostics = validation_messages_to_send
     if npc_voice_batch is not None:
@@ -9632,6 +9649,19 @@ def process_ai_response(
                 continue
             if has_settlement and any(action is row for row in taken):
                 continue  # written with the first settlement
+            if action.get("action") == "searchHere" and (review_context or {}).get("search") is not None:
+                from core.managers import search_here
+                found = search_here.begin(party_tracker_data, review_context["search"], response, player_input)
+                if found is False:
+                    return _handle_ordinary_action_failure(
+                        {"status": "error", "success": False}, response, action, conversation_history)
+                if found:
+                    conversation_history.append({"role": "assistant", "content": response})
+                    save_conversation_history(conversation_history)
+                    xp_notice.finish_reply()
+                    return run_outside_response_fence(
+                        _tell_search, found, conversation_history, party_tracker_data, invocation_claim)
+                continue
             if action_index in settlement_indexes:
                 prepared, stopped = prepare_taken() if action_index == 0 else ((), None)
                 if stopped is not None:
@@ -10082,7 +10112,10 @@ def process_ai_response(
                 hm.MARKER_FIELD: hm.MODULE_BUILD,
             })
         save_conversation_history(conversation_history)
-        
+        if (review_context or {}).get("search"):
+            from core.managers import search_here
+            search_here.acknowledge(review_context["search"], shown=narration_shown)
+
         # DELAYED ARCHIVING: Process any pending archive after the AI response is saved
         if pending_archive_info:
             print(f"DEBUG: [Module Transition] Processing delayed archive for module: {pending_archive_info['from_module']}")
@@ -10609,6 +10642,7 @@ def _get_ai_response_impl(
     event_origin=None,
     resume_request: bool = False,
     lead_note=None,
+    search=None,
     door_turn=None,
     retry_note=None,
     order_repair=False,
@@ -10930,6 +10964,9 @@ def _get_ai_response_impl(
         messages_to_send = [*messages_to_send, {"role": "user", "content": lead_note}]
     if damage_reminder:
         messages_to_send = [*messages_to_send, {"role": "system", "content": damage_reminder}]
+    if search is not None:
+        from core.managers import search_here
+        messages_to_send = search_here.packet(messages_to_send, search)
     from core.managers import check_doors
     messages_to_send = check_doors.with_live_methods(messages_to_send, turn=door_turn)
     if retry_note:
@@ -11431,6 +11468,7 @@ def _get_live_ai_response(
     event_origin=None,
     resume_request: bool = False,
     lead_note=None,
+    search=None,
     door_turn=None,
     retry_note=None,
     order_repair=False,
@@ -11446,6 +11484,7 @@ def _get_live_ai_response(
         resume_request=resume_request,
         **({"event_origin": event_origin} if event_origin is not None else {}),
         **({"lead_note": lead_note} if lead_note else {}),
+        **({"search": search} if search is not None else {}),
         door_turn=door_turn,
         **({"retry_note": retry_note} if retry_note else {}),
         **({"order_repair": True} if order_repair else {}),
@@ -12336,6 +12375,14 @@ def _settle_before_player_turn(history, boundary):
     # running announcement is applied before this input is written.
     if _input_live_history is not None:
         history = _input_live_history
+    from core.managers import search_here
+    pending = search_here.pending()
+    if pending:
+        with _between_turns_authority():
+            party = load_json_file("party_tracker.json")
+            found = search_here.recover(party, pending)
+            if found:
+                _tell_search(found, history, party, None)
     service_build_due(history, turn_start=True)
     # D-2306-2: a join or leave the busy memory file skipped retries
     # before this turn builds any companion packet.
@@ -14040,6 +14087,7 @@ def _main_game_loop(startup_authority, turn_authority):
         if (isinstance(latest_party, dict) and (party_helpers.tagged(latest_party.get("partyNPCs"))
                 or party_helpers.tagged(party_tracker_data.get("partyNPCs")))):
             party_tracker_data = latest_party
+        from core.managers import search_here
         # D-XP-9: a side quest finished before a stop or during a fight is paid now;
         # one the engine closes below is paid right after it.
         from core.nql import quest_xp
@@ -14452,6 +14500,9 @@ def _main_game_loop(startup_authority, turn_authority):
                     atlas_stamps=prepared_context.get("atlas_stamps"),
                     campaign_end=bool(module_creation_prompt),
                     bounded_fence=True, player_turn=True,
+                    search=(
+                        None if kept_result or module_creation_prompt or should_inject_creation_prompt
+                        else search_here.turn(party_tracker_data)),
                 )
                 require_current_invocation(t067_claim)
                 if live_turn_scope.is_superseded():
@@ -14925,6 +14976,7 @@ def _dm_review_context(
         "candidate": reviewed["candidate"],
         "review_feedback": copy.deepcopy(reviewed["review_feedback"]),
         "player_turn": reviewed.get("player_turn", False),
+        **({"search": reviewed["search"]} if "search" in reviewed else {}),
         "movement": reviewed.get("movement"),
         "words_unread": reviewed.get("words_unread", False),
         "player_line": player_line,
@@ -15996,6 +16048,32 @@ def _as_asked_for(draft, written):
     return json.dumps(data)
 
 
+def _tell_search(found, history, party, claim):
+    """One ordinary reviewed reply with the refreshed pack. Never replay the action."""
+    from utils.capture.live_provider_call import get_live_provider_scope
+
+    # The accepted draft is appended after compression, alongside the result.
+    base = history[:-1] if history and history[-1] == {"role": "assistant", "content": found.record["candidate"]} else history
+    prepared, book = _prepare_rebuilt_history_for_t067(copy.deepcopy(base))
+    reviewed = _review_dm_candidate(
+        None, **_snapshot_review_history(prepared, book), player_input=found.record["player"],
+        party=party, validation_prompt=load_validation_prompt(), npc_voice_batch=None,
+        invocation_claim=claim, live_turn_scope=get_live_provider_scope(),
+        path_manager=ModulePathManager(party["module"].replace(" ", "_")),
+        location_graph=location_graph, campaign_end=False, search=found,
+    )
+    if reviewed["status"] != "accepted":
+        from core.managers import search_here
+        search_here.acknowledge(found, shown=False)
+        return reviewed
+    return process_ai_response(
+        reviewed["candidate"], party, get_location_data_from_party_tracker(party), history,
+        invocation_claim=claim, player_input=found.record["player"], main_rulebook=book,
+        review_context=_dm_review_context(reviewed, history, found.record["player"],
+                                          party_snapshot=party, campaign_end=False, main_rulebook=book),
+    )
+
+
 def _review_dm_candidate(initial_candidate, **kwargs):
     """The shared review (_review_dm_candidate_body). #2065: on a hosted world
     an accepted result whose drafts had a build request removed carries
@@ -16024,7 +16102,7 @@ def _review_dm_candidate_body(
     atlas_stamps=None,
     review_feedback=None, correction_reason=None, campaign_end,
     turn_roster=None, hosted_drops=None, main_rulebook=None, resume_request: bool = False, answered_check=None,
-    bounded_fence: bool = False, player_turn=False,
+    bounded_fence: bool = False, player_turn=False, search=None,
 ):
     """One detached correction owner (#193 D-NPC-PARTY-2..4).
 
@@ -16338,6 +16416,7 @@ def _review_dm_candidate_body(
                         request_origin.eligible or request_origin.puzzles or request_origin.show_empty_eligibility
                     ) else {}),
                     **({"lead_note": storyteller_leads} if storyteller_leads else {}),
+                    **({"search": search} if search is not None else {}),
                     **({"retry_note": retry_note} if retry_note else {}),
                     **({"order_repair": True} if order_repair else {}),
                 )
@@ -16368,6 +16447,10 @@ def _review_dm_candidate_body(
                 if roster_proposal is None:
                     planner_projection = None
             require_current()
+            if search is not None and normalization is None:
+                from core.managers import search_here
+                if isinstance(search, search_here.Result):
+                    ai_response_content = search_here.narration_only(extract_json_from_codeblock(ai_response_content))
             removed = 0
             if normalization is None and hosted_drops is not None:
                 from utils.provider_gateway import in_play_builds_allowed
@@ -16394,7 +16477,7 @@ def _review_dm_candidate_body(
                 ai_response_content, ids_written = _people_by_record(ai_response_content, party)
                 named_people = action_handler.named_occupants(ai_response_content)
                 normalized, normalization = _normalize_dm_candidate(
-                    ai_response_content, party,
+                    ai_response_content, party, search=search,
                     player_history=accepted_history if player_turn else None,
                     event_origin=event_origin,
                 )
@@ -17316,6 +17399,7 @@ def _review_dm_candidate_body(
                 bounded_fence=bounded_fence,
                 **({"event_origin": event_origin} if event_origin else {}),
                 **({"lead_note": draft_notes} if draft_notes else {}),
+                **({"search": search} if search is not None else {}),
                 **({"retry_note": retry_note} if retry_note else {}),
                 **({"order_repair": True} if order_repair else {}),
                 **({"words_unread": True} if words_unread and not read_before else {}),
@@ -17445,6 +17529,7 @@ def _review_dm_candidate_body(
                 "status": "accepted", "candidate": ai_response_content,
                 "approved_transition_plan": approved_transition_plan,
                 "player_turn": player_turn,
+                **({"search": search} if search is not None else {}),
                 "movement": normalization.get("movement"),
                 "words_unread": words_unread,
                 "review_feedback": copy.deepcopy(review_feedback),
