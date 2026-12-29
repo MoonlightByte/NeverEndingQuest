@@ -11,7 +11,10 @@
 .atlas-paint.interior-map[data-ground='cavern'] {
   --stone-ground: url('../../assets/atlas/cavern.webp');
 }
-.interior-map > img.atlas-custom[data-ready='true'] {
+.interior-backdrop {
+  position: absolute;
+}
+.interior-map img.atlas-custom[data-ready='true'] {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -25,6 +28,13 @@
   inset: 54px 0 0;
   container-type: size;
   overflow: hidden;
+}
+.interior-map:has(.atlas-fog)::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 54px;
+  background: #061923;
 }
 .interior-camera {
   position: absolute;

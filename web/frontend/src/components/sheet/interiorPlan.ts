@@ -128,7 +128,8 @@ export function interiorPlan(data: MapDataPayload): InteriorPlan | null {
       doors.push({ ...xy, vertical: p.y !== q.y, from: room.id, to: seen.has(id) ? id : undefined })
     }
   }
-  return { art: template?.art, rooms: chambers, doors, step, complete: seen.size === rooms.length }
+  const complete = seen.size === rooms.length && !data.undiscoveredCount
+  return { art: template?.art, rooms: chambers, doors, step, complete }
 }
 
 export function interiorView(data: MapDataPayload, id?: string) {

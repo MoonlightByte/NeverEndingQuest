@@ -234,6 +234,82 @@ body .atlas-surface .atlas-tools button:hover,
     radial-gradient(ellipse at center, #00121a10 34%, #03151e59 74%, #041927b8 105%),
     linear-gradient(#05121a60, transparent 21%, transparent 80%, #02142071);
 }
+.atlas-fog {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  container-type: size;
+}
+/* Firefox can retain a near-zero height for percentage-sized SVG images
+   when the map opens. Follow the laid-out fog viewport as it resizes. */
+.atlas-fog image {
+  width: 100cqw;
+  height: 100cqh;
+}
+[data-map-theme='night'] .atlas-fog-mist {
+  opacity: 0.56;
+}
+.atlas-fog-bank {
+  display: none;
+}
+/* The chart has no landscape. Put a tint on the paper beneath the
+   existing ink, labels and compass, leaving the mapper in charge of exits. */
+[data-chart='true'] .atlas-window {
+  background: var(--map-bg);
+}
+.atlas-window > .atlas-fog:has(+ .neq-map-stage) {
+  opacity: 0.33;
+}
+[data-map-theme='night'] .atlas-window > .atlas-fog:has(+ .neq-map-stage) {
+  opacity: 0.85;
+}
+.atlas-fog + .neq-map-stage {
+  background: transparent;
+}
+.atlas-fog + .neq-map-stage > svg[data-mapper] > rect:first-of-type {
+  fill: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Offset the banks by half a cycle. Each is invisible when it resets,
+     so the wind keeps moving without a jump or reversal. */
+  .atlas-fog-bank {
+    display: block;
+    transform-origin: center;
+    animation: atlas-fog-drift 42s linear -8s infinite;
+  }
+  .atlas-fog-near {
+    animation-delay: -29s;
+    scale: -1.12;
+  }
+  [inert] .atlas-fog-bank {
+    animation-play-state: paused;
+  }
+  .atlas-fog [data-new='true'] {
+    animation: lift-mist 650ms ease-out;
+  }
+}
+@keyframes atlas-fog-drift {
+  from {
+    transform: translate(-14%, 5%) scale(1.32);
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.58;
+  }
+  to {
+    transform: translate(14%, -5%) scale(1.32);
+    opacity: 0;
+  }
+}
+@keyframes lift-mist {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 /* Preserve the quiet center and edge details of the bundled map art in both orientations. */
 [data-framed='true'] .atlas-ground {
   background-size: 100% 100%;
@@ -266,6 +342,7 @@ body .atlas-surface .atlas-tools button:hover,
 }
 .atlas-trails path {
   fill: none;
+  vector-effect: non-scaling-stroke;
   stroke-linecap: round;
 }
 .atlas-under {

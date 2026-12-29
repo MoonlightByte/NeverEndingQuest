@@ -3,7 +3,17 @@ import { createPortal } from 'react-dom'
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { MapDataPayload, MapRoom } from '../../types/map'
 import { useSettings, type MapTheme } from '../../stores'
-import { mapGeometry, trailheads, landmark, screenSites, terrain, trails } from './atlasGeometry'
+import {
+  clearingRadius,
+  fullyExplored,
+  landmark,
+  mapGeometry,
+  screenSites,
+  terrain,
+  trailheads,
+  trails,
+} from './atlasGeometry'
+import { ExplorationFog } from './ExplorationFog'
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
 import { shippedSite, shippedTerrain } from './shippedArt'
 import './MapTab.css'
@@ -137,21 +147,25 @@ function PaintedWorld({
   focused: string | null
 }) {
   const el = useRef<HTMLDivElement>(null)
-  const [{ w, h }, size] = useState({ w: 0, h: 0 })
+  const [{ w, h, overlay }, size] = useState({ w: 0, h: 0, overlay: false })
   useLayoutEffect(() => {
     const node = el.current
     if (!node) return
-    const update = () => size({ w: node.clientWidth, h: node.clientHeight })
+    // Landscape phones put the controls in the header. That space on
+    // the map is then available for labels above a known path.
+    const controls = node.parentElement?.querySelector<HTMLElement>('.atlas-controls')
+    const update = () => size({ w: node.clientWidth, h: node.clientHeight, overlay: !!controls?.offsetWidth })
     update()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(update)
     observer.observe(node)
+    if (controls) observer.observe(controls)
     return () => observer.disconnect()
   }, [])
   const frontier = useMemo(() => mapGeometry(data, svg), [data, svg])
   const { sites } = frontier
   const pins = screenSites(sites, view, w, h)
-  const roads = trails(pins)
+  const roads = trails(sites)
   const compact = h < 330 || w < 340
   const across = h < 400 || w < 340 || sites.length > 3
   const visible = pins.filter(({ x, y }) => x >= 0 && x <= w && y >= 0 && y <= h)
@@ -172,7 +186,7 @@ function PaintedWorld({
   const tools = across
     ? { x: w - 79, y: lowerTools ? h - 35 : 29, w: 158, h: 62 }
     : { x: w - 30, y: h - 84, w: 60, h: 168 }
-  bounds.push(tools)
+  if (overlay) bounds.push(tools)
   // Protect the current and selected names first. Dense encounters keep
   // full, operable names in Notes even where a caption won't fit.
   const priority = (id: string) => (id === focused ? 2 : id === data.currentLocationId ? 1 : 0)
@@ -192,22 +206,37 @@ function PaintedWorld({
       (current && wraps && w <= 340 ? 17 : 0)
     const centered = Math.max(
       3,
-      Math.min(w - preferredWidth - (across || y < h - 220 ? 4 : 64), x - preferredWidth / 2),
+      Math.min(w - preferredWidth - (!overlay || across || y < h - 220 ? 4 : 64), x - preferredWidth / 2),
     )
-    const gap = current ? 18 : radius * 0.86
+    const gap = current ? 22 : radius * 0.86
     const vertical = current && y < h * 0.6 ? [y - gap - height, y + gap] : [y + gap, y - gap - height]
     const choices = vertical.map((top) => ({ top, left: centered, width: preferredWidth }))
     if (current && (branches.length || wraps) && w > 530) {
-      choices.unshift({ left: x + 24, top: y - height / 2, width: preferredWidth })
+      // Leave the route down the screen visible, even if the last word
+      // needs to wrap near the edge of a landscape phone.
+      const width = Math.min(preferredWidth, w - x - 28)
+      if (width >= preferredWidth * 0.8) choices.unshift({ left: x + 24, top: y - height / 2, width })
       choices.push({ left: x - preferredWidth - 24, top: y - height / 2, width: preferredWidth })
     }
-    // A wide, wrapped location name can hide a neighbouring landmark.
-    // Try a narrower caption aligned to either side of the beacon.
-    if (current && wraps) {
-      const width = Math.min(preferredWidth, Math.max(106, Math.min(200, w * 0.36)))
-      for (const top of vertical) {
-        choices.push({ top, left: Math.min(w - width - 4, x - 18), width })
-        choices.push({ top, left: Math.max(4, x + 18 - width), width })
+    // With several frontier markers close together, try a narrower caption
+    // beside the beacon before looking just beyond the question marks.
+    if (current) {
+      const narrow = Math.min(preferredWidth, Math.max(106, Math.min(200, w * 0.36)))
+      const middle = Math.max(3, Math.min(h - height - 4, y - height / 2))
+      const right = w - (!overlay || across || middle + height < h - 168 ? 4 : 64)
+      for (const offset of [0, 26, 54, 84]) {
+        for (const top of [y - gap - height - offset, y + gap + offset]) {
+          if (offset) choices.push({ top, left: centered, width: preferredWidth })
+          choices.push({ top, left: Math.min(w - narrow - 4, x - 18), width: narrow })
+          choices.push({ top, left: Math.max(4, x + 18 - narrow), width: narrow })
+        }
+        const east = x + gap + offset
+        const west = x - gap - offset
+        const minWidth = compact ? 84 : 100
+        const eastWidth = Math.min(preferredWidth, right - east)
+        const westWidth = Math.min(preferredWidth, west - 4)
+        if (eastWidth >= minWidth) choices.push({ top: middle, left: east, width: eastWidth })
+        if (westWidth >= minWidth) choices.push({ top: middle, left: west - westWidth, width: westWidth })
       }
     }
     const pos = choices.find(
@@ -225,24 +254,25 @@ function PaintedWorld({
     )
     if (pos === undefined && priority(room.id) === 0) continue
     const { top, left, width } = pos ?? {
-      top: Math.max(1, Math.min(h - height - 2, vertical[0])),
+      top: y > h / 2 ? y - gap - height : y + gap,
       left: centered,
       width: preferredWidth,
     }
     // Anchor the bottom edge of a label above a pin, so a wrapped name
     // can never extend down over the party beacon.
     const above = top + height <= y - gap + 0.5
-    labels.set(room.id, { top: above ? y - gap : top, left, width, above })
+    labels.set(room.id, { top: above ? top + height : top, left, width, above })
     bounds.push({ x: left + width / 2, y: top + height / 2, w: width, h: height })
   }
   const moveCompass = bounds.some((b) => b.x - b.w / 2 < 64 && b.y - b.h / 2 < 77)
   const surface = terrain(data.area)
-  // Town and underground maps keep their scenery at the edges.
-  // Keep the scene within its own edges as the player pans past the last pin.
+  // Lock terrain to its openings while exploring. Stretching or clamping the
+  // backdrop on overscroll would slide new land under a discovered pin.
+  const complete = fullyExplored(data)
   const framed = ['town', 'earth', 'dungeon', 'cavern'].includes(surface)
-  const scene = framed ? clampViewBox(view) : view
-  const paddingX = framed ? 0 : Math.max(120, -view.x, view.x + view.w - FULL_VB.w)
-  const paddingY = framed ? 0 : Math.max(90, -view.y, view.y + view.h - FULL_VB.h)
+  const scene = framed && complete ? clampViewBox(view) : view
+  const paddingX = framed ? 0 : complete ? Math.max(120, -view.x, view.x + view.w - FULL_VB.w) : 120
+  const paddingY = framed ? 0 : complete ? Math.max(90, -view.y, view.y + view.h - FULL_VB.h) : 90
   return (
     <div
       ref={el}
@@ -264,14 +294,25 @@ function PaintedWorld({
       >
         <MapArt file={data.area.art} bundled={shippedTerrain(data, surface)} />
       </div>
+      {!complete && (
+        <ExplorationFog
+          sites={sites}
+          roads={roads}
+          hidden={frontier.hidden}
+          radius={clearingRadius(data.map.grid)}
+          view={view}
+        />
+      )}
       <div className="atlas-mist" />
       <svg className="atlas-trails" width="100%" height="100%" aria-hidden="true">
-        {roads.map(({ key, line: path }) => (
-          <g key={key}>
-            <path className="atlas-under" d={path} />
-            <path className="atlas-track" d={path} />
-          </g>
-        ))}
+        <g transform={`scale(${w / view.w} ${h / view.h}) translate(${-view.x} ${-view.y})`}>
+          {roads.map(({ key, line: path }) => (
+            <g key={key}>
+              <path className="atlas-under" d={path} />
+              <path className="atlas-track" d={path} />
+            </g>
+          ))}
+        </g>
         {branches.map(({ key, x, y, startX, startY, span }) => (
           <g key={key} className="atlas-frontier">
             {Array.from({ length: Math.max(1, Math.round((span - 10) / 8)) }, (_, i) => {
@@ -355,6 +396,7 @@ export function MapSurface({
   onChart,
 }: SurfaceProps) {
   const floor = useMemo(() => (data && !chart ? interiorPlan(data) : null), [data, chart])
+  const chartMap = useMemo(() => (chart && data && svg ? mapGeometry(data, svg) : null), [chart, data, svg])
   const setTheme = useSettings((s) => s.setMapTheme)
   const [header, setHeader] = useState<HTMLElement | null>(null)
   const [options, showOptions] = useState(false)
@@ -362,7 +404,7 @@ export function MapSurface({
     if (!expanded) setHeader(document.getElementById('mq-map-actions'))
   }, [expanded])
   const current = data?.currentLocationId
-  const here = !!current && data.revealed.includes(current)
+  const here = !!svg && !!current && data.revealed.includes(current)
   const zoom = (factor: number) => {
     const width = Math.max(240, Math.min(1200, view.w * factor))
     onView(
@@ -391,7 +433,7 @@ export function MapSurface({
     </button>
   )
   const reset = (
-    <button className="neq-map-btn" title="Fit discoveries" disabled={!data} onClick={onFit}>
+    <button className="neq-map-btn" title="Fit discoveries" disabled={!svg} onClick={onFit}>
       <MapIcon icon="reset" />
       <span className="atlas-sr">⊙ fit</span>
     </button>
@@ -415,7 +457,7 @@ export function MapSurface({
         createPortal(
           <>
             {light}
-            {data && controls}
+            {svg && controls}
             {reset}
             <button aria-label="Map options" aria-expanded={options} onClick={() => showOptions(!options)}>
               <MapIcon icon="more" />
@@ -442,7 +484,7 @@ export function MapSurface({
           <button
             className="neq-map-btn"
             title="Whole area"
-            disabled={!data}
+            disabled={!svg}
             onClick={() => {
               onWhole()
               showOptions(false)
@@ -456,7 +498,12 @@ export function MapSurface({
               className="neq-map-btn"
               title={expanded ? 'Close map' : 'Expand map'}
               disabled={!data}
-              onClick={onToggle}
+              onClick={(event) => {
+                // WebKit doesn't focus a clicked button. Give the dialog a
+                // reliable place to return keyboard focus when it closes.
+                if (!expanded) event.currentTarget.focus({ preventScroll: true })
+                onToggle()
+              }}
             >
               <MapIcon icon={expanded ? 'close' : 'big'} />
               <span className="atlas-sr">{expanded ? '✕ close' : '⤢ expand'}</span>
@@ -473,15 +520,28 @@ export function MapSurface({
         </div>
       )}
       <div className="atlas-window">
+        {chartMap && data && !fullyExplored(data) && (
+          <ExplorationFog
+            key={data.areaId}
+            sites={chartMap.sites}
+            roads={trails(chartMap.sites)}
+            hidden={chartMap.hidden}
+            radius={clearingRadius(data.map.grid)}
+            view={view}
+            contain
+          />
+        )}
         <div ref={stage} className="neq-map-stage" aria-hidden={!chart} />
         {!data ? (
           <div className="neq-map-placeholder">The map is blank&hellip;</div>
+        ) : !svg ? (
+          <ExplorationFog sites={[]} radius={0} view={view} />
         ) : (
           <>
             {!chart &&
-              svg &&
               (floor ? (
                 <InteriorMap
+                  key={data.areaId}
                   plan={floor}
                   terrain={terrain(data.area)}
                   onArtError={() => onChart(true)}
@@ -489,10 +549,17 @@ export function MapSurface({
                   current={data.currentLocationId}
                   focused={focused}
                   onSelect={onSelect}
-                  backdrop={<MapArt file={data.area.art} />}
+                  backdrop={data.area.art && <MapArt file={data.area.art} />}
                 />
               ) : (
-                <PaintedWorld data={data} svg={svg} view={view} onSelect={onSelect} focused={focused} />
+                <PaintedWorld
+                  key={data.areaId}
+                  data={data}
+                  svg={svg}
+                  view={view}
+                  onSelect={onSelect}
+                  focused={focused}
+                />
               ))}
             {chart && here && (
               <span className="neq-map-here-pill">

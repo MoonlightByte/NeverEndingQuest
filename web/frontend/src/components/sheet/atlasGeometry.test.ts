@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MapDataPayload } from '../../types/map'
 import fixture from './__fixtures__/mapDataMidReveal.json'
 import {
+  clearingRadius,
+  fullyExplored,
   mapGeometry,
   landmark,
   trailheads,
@@ -24,6 +26,21 @@ function chart() {
 }
 
 describe('shared illustrated map', () => {
+  it('keeps a clearing short of the nearest unrevealed anchor even on an irregular grid', () => {
+    const [store, square] = mapSites(fixture, chart())
+    expect(store.radius).toBeGreaterThan(0)
+    expect(store.radius).toBeLessThan(Math.hypot(720 - store.x, 380 - store.y))
+    expect(square.radius).toBeLessThan(Math.hypot(720 - square.x, 380 - square.y))
+    expect(clearingRadius({ ...fixture.map.grid, cols: 18 })).toBeLessThan(store.radius)
+    expect(clearingRadius(undefined)).toBeGreaterThan(0)
+  })
+  it('requires every room and no outstanding discoveries before lifting the last fog', () => {
+    const revealed = fixture.map.rooms.map((room) => room.id)
+    expect(fullyExplored({ ...fixture, revealed })).toBe(false)
+    expect(fullyExplored({ ...fixture, undiscoveredCount: 0 })).toBe(false)
+    expect(fullyExplored({ ...fixture, revealed, undiscoveredCount: 0 })).toBe(true)
+    expect(fullyExplored({ ...fixture, revealed, undiscoveredCount: undefined })).toBe(true)
+  })
   it('requires explicit discovery even when a stale name and an anchor remain', () => {
     const svg = chart()
     const data: MapDataPayload = { ...fixture, revealed: ['A01', 'A03'] }
