@@ -997,9 +997,10 @@ def exclude_deed_claims(sidecar, answers):
              and isinstance(batch.get("placements"), list) for p in batch["placements"] if isinstance(p, dict)]
     if not any("discovery" in p for p in slots):
         return
-    claimed = set()
+    claimed, referenced = set(), set()
     try:
         counts = Counter(p["row"]["itemKey"] for p in slots)
+        sites = {p["row"]["itemKey"]: p["row"]["locationId"] for p in slots}
         for answer in answers:
             if answer is None:
                 continue
@@ -1009,12 +1010,18 @@ def exclude_deed_claims(sidecar, answers):
                         keys = deed.get(field, [])
                         if not isinstance(keys, list):
                             raise ValueError
-                        claimed.update(keys)
+                        # Needing an item elsewhere or finding it here is a goal,
+                        # not evidence of a second way to obtain it.
+                        referenced.update(keys)
+                        if field == "handedOver":
+                            claimed.update(keys)
+                        elif field == "found":
+                            claimed.update(key for key in keys if sites.get(key) != deed.get("locationId"))
                     if deed.get("newThing") is not None:
                         key = deed["newThing"]["itemKey"]
                         counts[key] += 1  # a distinct new thing can bind its own references
                         claimed.add(key)
-        if any(counts[key] != 1 for key in claimed):
+        if any(counts[key] != 1 for key in referenced | claimed):
             claimed = None
     except (KeyError, TypeError, AttributeError, ValueError):
         claimed = None
@@ -1799,8 +1806,14 @@ def publish_search_finds(folder, module, sidecar, normalization):
     if "searchFinds" in doc or doc.get("module") != module or module != folder.name:
         return
     # A final deed can also come from a pre-existing plot or a resumed build.
+    goals = {}
+    parts = quest_parts.declared(Adventure(folder).plot)
+    for group in parts.values():
+        for part in group.values():
+            for key in quest_parts.ways(part).get("found", ()):
+                goals.setdefault(key, set()).add(part.get("locationId"))
     needed = {(place, key) for place, key, uses in _stock_without_discovery(folder)
-              if not uses.intersection({"found", "handedOver", "check"})}
+              if "handedOver" not in uses and (key not in goals or goals[key] == {place})}
     pack_path = folder / module_items.PACK_FILE
     pack = json.loads(pack_path.read_bytes())
     valid, issues = module_items.accepted_items(pack, pack_path)
@@ -1814,8 +1827,8 @@ def publish_search_finds(folder, module, sidecar, normalization):
     rows = list(_search_candidates(folder, sidecar, normalization, rooms, pack, needed, available))
     blocked = {record["locationId"] for kind in ("puzzles", "hazards") for record in doc.get(kind, [])}
     blocked.update(face["locationId"] for door in doc.get("doorPairs", []) for face in door["faces"])
-    blocked.update(check["locationId"] for parts in quest_parts.declared(Adventure(folder).plot).values()
-                   for part in parts.values() for check in quest_parts.ways(part).get("checks", []))
+    blocked.update(check["locationId"] for group in parts.values()
+                   for part in group.values() for check in quest_parts.ways(part).get("checks", []))
     counts = Counter(row["locationId"] for row in rows)
     rows = [row for row in rows if counts[row["locationId"]] == 1 and row["locationId"] not in blocked]
     if not rows:
