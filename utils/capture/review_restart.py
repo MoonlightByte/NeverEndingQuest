@@ -2,6 +2,7 @@
 import copy
 import json
 import time
+import threading
 from contextvars import ContextVar
 
 current = ContextVar("review_restart", default=None)
@@ -23,13 +24,15 @@ def eligible(roll, *, kept, continuation, check_note, failed, campaign, quest_no
 
 
 class ReviewRestart:
-    """Local to one invocation. Nothing here goes on the scope or into a save."""
+    """Local to one invocation. Only the dispatcher thread marker is attached to the live scope."""
 
     def __init__(self, scope, epoch):
         self.scope = scope
         self.epoch = epoch
         self.operation = scope.operation_id
         self.first = None
+        self.history = {}
+        self.voices = {}
         self.blocked = False
         self.stock = None
         self.deadline = None
@@ -59,6 +62,11 @@ class ReviewRestart:
                 return False
         except Exception:
             return False
+        from utils.capture.multi_model_capture import _capture_enabled
+        if _capture_enabled():
+            # Shadow requests would be outside the four-call allowance.
+            return False
+        self.scope.restart_owner = threading.get_ident()
         self.stock = stock
         self.deadline = time.monotonic() + 30
         return True
@@ -66,6 +74,29 @@ class ReviewRestart:
     def check(self):
         if self.stock and (self.blocked or not self.owned() or time.monotonic() >= self.deadline):
             raise StopRestart()
+
+    def remember(self, role, source, prepared):
+        # Only the first rendering of the accepted turn. A later cache hit
+        # (or miss) must never replace what the two roles originally saw.
+        if not self.stock and not self.blocked and role not in self.history:
+            try:
+                self.history[role] = copy.deepcopy((source, prepared))
+            except Exception:
+                self.blocked = True
+
+    def reuse(self, role, source):
+        self.check()
+        if role not in self.history:
+            raise StopRestart()
+        original, prepared = self.history[role]
+        if source[:len(original)] != original:
+            raise StopRestart()
+        tail = source[len(original):]
+        # T067 appends the latest rejected draft and corrections. T065
+        # attaches its candidate and review facts *after* this prefix.
+        if tail and (role != "T067" or self.drafts != 1):
+            raise StopRestart()
+        return copy.deepcopy(prepared) + tail
 
     def packet(self, task, scope, messages, options):
         """Freeze resolved provider inputs. Only the accounting id is per send."""

@@ -2655,7 +2655,7 @@ def _start_waiting_child(packages):
     return process, reader
 
 
-def _feed_request(request_stdin, request_payload):
+def _feed_request(request_stdin, request_payload, restart=None):
     """Deliver one generation's request on its own pipe, then close it.
 
     Written by its own thread on a pipe communicate() never sees:
@@ -2668,6 +2668,10 @@ def _feed_request(request_stdin, request_payload):
     drains; a dead child breaks the pipe and releases it.
     """
     try:
+        # The pipe writer has its own thread and no inherited ContextVar.
+        if restart is not None and (restart.scope.is_superseded() or
+                                    time.monotonic() >= restart.deadline):
+            return
         request_stdin.write(request_payload)
     except (BrokenPipeError, OSError, ValueError):
         pass
@@ -3267,6 +3271,9 @@ def _call_live_provider(
         )
     from utils.capture.review_restart import current
     review = current.get()
+    owner = getattr(getattr(scope, "parent", scope), "restart_owner", None)
+    if isinstance(owner, int) and (threading.get_ident() != owner or not review or not review.stock):
+        raise LiveProviderSuperseded("provider work outside the restarting review")
     if review is not None:
         frozen_messages, frozen_kwargs = review.packet(task_id, scope, frozen_messages, frozen_kwargs)
     restart = review if review and review.stock else None
@@ -3867,7 +3874,7 @@ def _call_live_provider(
         from utils.capture import waiting_child
         waiting = None
         try:
-            waiting = waiting_child.take(request_provider)
+            waiting = None if restart else waiting_child.take(request_provider)
             process = waiting.process if waiting is not None else _start_child()
         except BaseException:
             _log_generation(
@@ -3957,7 +3964,8 @@ def _call_live_provider(
         process.stdin = None
         writer = threading.Thread(
             target=_feed_request,
-            args=(request_stdin, request_payload if waiting is None else pickle.dumps(
+            args=(request_stdin, request_payload, restart) if restart else (
+                request_stdin, request_payload if waiting is None else pickle.dumps(
                 dict(request, environment=waiting_child.withheld()), protocol=pickle.HIGHEST_PROTOCOL)),
             name="live-provider-request",
             daemon=True,
@@ -4031,7 +4039,7 @@ def _call_live_provider(
                     output = reader.output
                     break
                 state = reader.snapshot()
-                if "sent" in state["phases"] and not next_child_prepared:
+                if not restart and "sent" in state["phases"] and not next_child_prepared:
                     # The model has the request now: the time to start the
                     # next call's child without anyone waiting for it.
                     next_child_prepared = True
@@ -4180,7 +4188,7 @@ def _call_live_provider(
                 ).start()
             end_build_attempt(shown.pop("build_attempt", None))
         phase_state = reader.snapshot()
-        if output and superseded_error is None:
+        if not restart and output and superseded_error is None:
             # Its idle time starts now; or the answer came between two looks.
             waiting_child.prepare(request_provider, _start_waiting_child)
         if superseded_error is None:

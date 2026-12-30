@@ -16505,3 +16505,52 @@ def test_restart_once_transport_deadline_and_send_limit(tmp_path, monkeypatch):
     now[0] = 32
     with pytest.raises(rr.StopRestart):
         gate.check()
+
+
+def test_restart_once_worker_without_context_and_late_writer(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(live, "_start_child", Mock(side_effect=AssertionError))
+    scope.restart_owner = threading.get_ident()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for task in ("T084", "T085", "T067", "T065"):
+            future = pool.submit(live.call_live_provider, task, [], {}, policy=live.live_provider_policy(task))
+            with pytest.raises(live.LiveProviderSuperseded):
+                future.result()
+        # A writer started in budget but scheduled after expiry must send no payload.
+        writer = Mock()
+        gate = rr.ReviewRestart(scope, live.game_epoch())
+        gate.deadline = 0
+        pool.submit(live._feed_request, writer, b"late", gate).result()
+        writer.write.assert_not_called()
+        writer.close.assert_called_once()
+    live._start_child.assert_not_called()
+    assert scope.provider_generations == 0
+
+
+@pytest.mark.parametrize("task", ["T084", "T085", "T105", "T112", "T114", "T132", "T133", "T135"])
+def test_restart_once_no_helper_or_shadow_send(monkeypatch, task, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    from utils.capture import live_provider_call as live, multi_model_capture as capture, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    review = rr.ReviewRestart(scope, live.game_epoch())
+    review.packet("T067", scope, [], {})
+    monkeypatch.setattr(capture, "_capture_enabled", lambda: True)
+    assert not review.begin({"status": "review_exhausted"})
+    monkeypatch.setattr(capture, "_capture_enabled", lambda: False)
+    token = rr.current.set(review)
+    try:
+        assert review.begin({"status": "review_exhausted"})
+        primary = Mock()
+        with pytest.raises(rr.StopRestart):
+            capture.capture_and_fanout(task, primary, [], _live_selected=True)
+        primary.assert_not_called()
+        assert not review.sends
+    finally:
+        rr.current.reset(token)

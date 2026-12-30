@@ -5749,6 +5749,33 @@ def _block_bytes(messages, labelled, headers=None):
     return sizes
 
 
+def _review_voice(messages, batch, role):
+    """Reuse the one private insertion, before the last user message."""
+    from utils.capture.review_restart import current, StopRestart
+    from core.npc.voice_context import inject_voice_context
+
+    review = current.get()
+    if not review:
+        return inject_voice_context(messages, batch)
+    review.check()
+    if review.blocked:
+        return inject_voice_context(messages, batch)
+    index = next((i for i in reversed(range(len(messages)))
+                  if messages[i].get("role") == "user"), len(messages))
+    if review.stock:
+        if role not in review.voices:
+            raise StopRestart()
+        return messages[:index] + copy.deepcopy(review.voices[role]) + messages[index:]
+    try:
+        result = inject_voice_context(messages, batch)
+        if role not in review.voices:
+            review.voices[role] = copy.deepcopy(result[index:index + len(result) - len(messages)])
+        return result
+    except Exception:
+        review.blocked = True
+        raise
+
+
 def _assemble_validation_messages(
     validation_prefix,
     raw_user_input,
@@ -5778,9 +5805,7 @@ def _assemble_validation_messages(
     ]
     if npc_voice_batch is not None:
         try:
-            from core.npc.voice_context import inject_voice_context
-
-            messages = inject_voice_context(messages, npc_voice_batch)
+            messages = _review_voice(messages, npc_voice_batch, "T065")
         except Exception as voice_error:
             debug(
                 f"T105 validator guidance skipped: {type(voice_error).__name__}",
@@ -6166,7 +6191,11 @@ def validate_ai_response(
     
     # Apply compression to validation messages if enabled
     from model_config import COMPRESSION_ENABLED
-    if COMPRESSION_ENABLED:
+    from utils.capture.review_restart import current
+    review = current.get()
+    if review and review.stock:
+        validation_messages_to_send = review.reuse("T065", validation_conversation)
+    elif COMPRESSION_ENABLED:
         temp_file = None
         try:
             # Use the ParallelConversationCompressor to compress validation messages
@@ -6211,6 +6240,9 @@ def validate_ai_response(
                     )
     else:
         validation_messages_to_send = validation_conversation
+
+    if review:
+        review.remember("T065", validation_conversation, validation_messages_to_send)
 
     # Supply committed hub facts independently of sanitized/compressed history.
     # A read must not construct CampaignManager or trigger its recovery path.
@@ -10809,9 +10841,13 @@ def _get_ai_response_impl(
     
     # Check if compression is enabled and apply if needed
     temp_file = None
+    from utils.capture.review_restart import current, StopRestart
+    review = current.get()
     try:
         from model_config import COMPRESSION_ENABLED
-        if COMPRESSION_ENABLED:
+        if review and review.stock:
+            messages_to_send = review.reuse("T067", conversation_history)
+        elif COMPRESSION_ENABLED:
             # Use our parallel compressor with caching
             from utils.compression.conversation_compressor_parallel import ParallelConversationCompressor
             import json
@@ -10842,6 +10878,8 @@ def _get_ai_response_impl(
         else:
             messages_to_send = conversation_history
     except Exception as e:
+        if review and review.stock:
+            raise StopRestart() from e
         # If compression fails, use original history
         print(f"WARNING: Compression failed: {e}")
         status_manager.emit_compression_event('compression_error', {'error': str(e)})
@@ -10852,6 +10890,8 @@ def _get_ai_response_impl(
                 temp_file.unlink()
             except OSError as cleanup_error:
                 print(f"WARNING: Could not remove compression input: {cleanup_error}")
+    if review:
+        review.remember("T067", conversation_history, messages_to_send)
     messages_to_send = _with_boss_location_counts(messages_to_send)
     if resume_request:
         messages_to_send = _with_return_combat_state(messages_to_send, repair=validation_retry_count > 0)
@@ -10860,14 +10900,9 @@ def _get_ai_response_impl(
     messages_for_diagnostics = messages_to_send
     if npc_voice_batch is not None:
         try:
-            from core.npc.voice_context import (
-                inject_voice_context,
-                redact_voice_context,
-            )
+            from core.npc.voice_context import redact_voice_context
 
-            messages_to_send = inject_voice_context(
-                messages_to_send, npc_voice_batch
-            )
+            messages_to_send = _review_voice(messages_to_send, npc_voice_batch, "T067")
             messages_for_diagnostics = redact_voice_context(messages_to_send)
         except Exception as voice_error:
             debug(
@@ -16155,6 +16190,8 @@ def _review_dm_candidate(initial_candidate, *, restart_allowed=False, **kwargs):
             raise
         result = restart.stock
     finally:
+        if restart and restart.stock:
+            del scope.restart_owner
         review_restart.current.reset(token)
     if (
         hosted_drops["removed"]
@@ -17492,6 +17529,8 @@ def _review_dm_candidate_body(
             if words_unread and provider == "lmstudio":
                 left_note = None if read_before else _left_behind(ai_response_content, party)
             elif words_unread and move_read not in refused_reads:
+                if review_restart.active():
+                    raise review_restart.StopRestart()
                 along = _ask_who_comes_along(ai_response_content, party, own_people, scope, provider,
                                              planner_projection.get("destination_location_name"))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
