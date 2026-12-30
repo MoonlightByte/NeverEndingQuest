@@ -335,8 +335,10 @@ class TurnDoors:
     destinations: tuple = ()
 
 
-def _ways(keyed):
+def _ways(methods, keyed):
     """The two replayed public clues, for faces with both methods."""
+    if set(methods) != {"force", "pick"}:
+        return None
     ways = "forced or picked by someone skilled with locks"
     if keyed:
         ways += ", or opened with a matching key"
@@ -389,8 +391,9 @@ def _snapshot(place):
                    for method, data in face["methods"].items()]
         fact = dict(doorId=key, name=name, locked=True, methods=methods)
         notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
-        if face["methods"].keys() == {"force", "pick"}:
-            notes.append({"role": "system", "content": _ways(keyed)})
+        clue = _ways(face["methods"], keyed)
+        if clue is not None:
+            notes.append({"role": "system", "content": clue})
             destinations.append(face["to"])
     return TurnDoors(place, view, tuple(notes), tuple(destinations))
 

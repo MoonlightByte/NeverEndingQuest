@@ -12220,10 +12220,14 @@ def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
     if case in ("pick", "force"):
         active = False
         assert turn.destinations == () and len(story) == 2
-        assert story[0] == messages[0]
-        fact, rule = story[1]["content"].splitlines()
-        assert rule == check_doors._METHOD_RULE
-        assert [m["methodId"] for m in json.loads(fact)["methods"]] == [case]
+        assert story[0] is messages[0]
+        assert story[1] is turn.notes[0]
+        assert check_doors._ways({case}, bool(g.pair.get("keyCatalogIds"))) is None
+        method = ('{"methodId":"force","stat":"check:strength","dc":12}' if case == "force" else
+                  '{"methodId":"pick","stat":"skill:investigation","dc":15}')
+        assert story[1]["content"] == (
+            '{"doorId":"crossing","name":"A","locked":true,"methods":[' + method + ']}\n'
+            + check_doors._METHOD_RULE)
     elif not active:
         assert story is messages and turn.destinations == ()
     else:
@@ -12292,6 +12296,9 @@ def test_door_ways_replay395_nd_bytes(door_pair, request, monkeypatch, row):
     for tail in (check_doors.with_live_methods([], turn=turn), check_doors.with_methods([], party, turn=turn)):
         wire = json.dumps(tail, ensure_ascii=False, separators=(",", ":")).encode()
         assert hashlib.sha256(wire).hexdigest() == expected
+        assert hashlib.sha256(tail[-1]["content"].encode()).hexdigest() == (
+            "f4f8b0138f27fe8642450b20ecc444bd74984a519636ac67baf23620e4777fb5" if keep else
+            "dc6fbd568d8b12eb33b44f2d8eb649e71bd3d73170b961bbe2edaadef3ec43ae")
 
     # The workshop fixture has no lead. The hall has an active lead and an unrelated side lead.
     way = dict(label="Examine the door with the family crest", destinationLocationId="M01",
