@@ -12258,7 +12258,7 @@ def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
     goal = "M03" if case == "offsite" else "M01"
     way = dict(destinationLocationId=goal, label="Inspect the latch", recommendedLevel=4,
                until=dict(visited=["M04" if case == "unrelated" else "M02"]))
-    atlas = SimpleNamespace(here="M01", waypoint=lambda w: ("Mill", ["Mill"], goal == "M01"))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w, **kw: ("Mill", ["Mill"], goal == "M01"))
     monkeypatch.setattr(leads, "_rows", lambda *a: ([(None, {}, way)], [], atlas, 1, None))
     monkeypatch.setattr(leads, "_untaken", lambda *a: "Other work")
     args = (g.module, {}, party, {}, None, {}, ".")
@@ -12305,7 +12305,7 @@ def test_door_ways_replay395_nd_bytes(door_pair, request, monkeypatch, row):
     # The workshop fixture has no lead. The hall has an active lead and an unrelated side lead.
     way = dict(label="Examine the door with the family crest", destinationLocationId="M01",
                recommendedLevel=4, until=dict(visited=["M02"]))
-    atlas = SimpleNamespace(here="M01", waypoint=lambda w: ("Great Hall", [], True))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w, **kw: ("Great Hall", [], True))
     main = [(None, {}, way)] if keep else []
     side = [(None, {}, dict(way, label="Other", recommendedLevel=1))] if keep else []
     monkeypatch.setattr(leads, "_rows", lambda *a: (main, side, atlas, 2, None))
@@ -12592,6 +12592,8 @@ def test_destination_fallback_without_map(monkeypatch):
     "road", "side trimmed", "main trimmed", "side only", "here", "no road",
     "ambiguous first", "ambiguous later", "ambiguous goal", "old save", "combat",
     "changed stamp", "different module", "different origin", "missing current", "malformed",
+    "hidden first", "hidden middle", "hidden goal", "both disclosed", "reverse only",
+    "walked", "opened", "unreadable marks", "unreadable journal",
 ])
 def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch):
     import json
@@ -12611,12 +12613,31 @@ def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch
     monkeypatch.setattr(quest_parts, "notes", lambda *a: None)
     atlas = object.__new__(leads._Atlas)
     atlas.here = "a"
+    atlas.module = "Copper_Hills"
+    atlas.nodes = {k: {"location_data": {}} for k in "abcd"}
+    atlas.snapshot = {"openDoorEdges": [["a", "b"]] if case == "opened" else []}
+    atlas.live = {}
+    marks = {"hidden first": [("a", "b")], "hidden middle": [("b", "d")],
+             "hidden goal": [("d", "c")], "reverse only": [("b", "a")],
+             "walked": [("a", "b")], "opened": [("a", "b")]}
+    if case == "walked":
+        atlas.live["journal"] = {"entries": [
+            dict(id="journal:Copper_Hills/1/" + kind, kind=kind, place="loc:Copper_Hills/" + room)
+            for kind, room in (("departure", "b"), ("arrival", "a"))]}
+    if case == "unreadable journal":
+        atlas.live["journal"] = {"entries": [{}]}
+    from utils import completed_scenes
+    records = [{"from": a, "to": b, "quiet": True} for a, b in marks.get(case, [])]
+    monkeypatch.setattr(completed_scenes, "authored_field",
+                        Mock(side_effect=OSError) if case == "unreadable marks" else lambda *a: records)
     atlas.with_area = dict(a="Cooling Yard", b="Hammer Bridge", c="Upper Smithy", d="Market")
     if case.startswith("ambiguous"):
         del atlas.with_area[{"ambiguous first": "b", "ambiguous later": "d", "ambiguous goal": "c"}[case]]
     way = dict(label="Follow the ore", destinationLocationId="a" if case == "here" else "c",
                road=[] if case == "no road" else ["b", "d", "c"])
     side = dict(label="Trade", destinationLocationId="d", road=["d"])
+    if case == "both disclosed":
+        way["road"] = ["b", "c"]
     primary = [] if case == "side only" else [(None, {}, way)]
     rows = (primary, [(None, {}, side)], atlas, 2, [])
     monkeypatch.setattr(leads, "_rows", lambda *a: None if case == "old save" else rows)
@@ -12634,7 +12655,8 @@ def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch
 
     monkeypatch.setattr(leads, "_read", read)
     scope.lead_notes = main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False)
-    if case in ("road", "side trimmed"):
+    if case in ("road", "side trimmed", "hidden first", "hidden middle", "hidden goal",
+                "unreadable marks", "unreadable journal"):
         assert all("The road from here: Hammer Bridge, then Market." in text for text in scope.lead_notes)
     atlas.with_area.clear()
     if case == "different module":
@@ -12651,7 +12673,7 @@ def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch
     assert messages[1]["content"] == json.dumps(facts)
     expected = ("When asking where to go, name only the supplied places. "
                 "Say nothing about what lies beyond or between them.")
-    if case in ("road", "side trimmed"):
+    if case in ("road", "side trimmed", "both disclosed", "reverse only", "walked", "opened"):
         expected = ("Engine note: The party knows the way toward Upper Smithy starts at Hammer Bridge. "
                     "Offer that first stop by name in your question, not the current place. "
                     "Do not assume the player has chosen it. If the player also asked a companion a question, "
