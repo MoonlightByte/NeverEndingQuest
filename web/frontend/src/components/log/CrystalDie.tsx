@@ -28,20 +28,21 @@ export function Table({
     const pool = (JSON.parse(signature) as TrayDie[]).map((d) => ({ s: d.sides, v: d.face || '✧' }))
     const values = pool.map((d) => Number(d.v))
     const skip = !animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const variant = skip ? 0 : Math.random()
     const start = performance.now()
     let frame = 0
     function step(now: number) {
       if (!canvas) return
       const t = skip ? 1 : Math.min(1, Math.max(0, now - start) / 2450)
-      if (check) paintCheck(canvas, values, t)
-      else paintRoll(canvas, pool, t)
+      if (check) paintCheck(canvas, values, t, variant)
+      else paintRoll(canvas, pool, t, 0, variant)
       if (t < 1) frame = requestAnimationFrame(step)
       else if (animate) end.current?.()
     }
     step(start)
     return () => cancelAnimationFrame(frame)
   }, [signature, animate, check])
-  return <canvas ref={ref} aria-hidden="true" width={check ? 1200 : 840} height={check ? 282 : 520} />
+  return <canvas ref={ref} aria-hidden="true" width={check ? 1200 : 1260} height={check ? 282 : 780} />
 }
 
 /** Static previews use the same faces and geometry as the animated tray. */

@@ -21,9 +21,9 @@ test.beforeEach(async ({ page }) => {
   await expect(draft(page)).toBeEnabled()
 })
 
-test('Story starts at 15px and respects saved reading sizes until restored', async ({ page }) => {
+test('Story starts at 17px and respects saved reading sizes until restored', async ({ page }) => {
   const story = page.locator('.neq-message-narration .neq-message-text').first()
-  await expect(story).toHaveCSS('font-size', '15px')
+  await expect(story).toHaveCSS('font-size', '17px')
   await button(page, 'Reading settings').click()
   await page.getByLabel('Text size').selectOption('16')
   await button(page, 'Close').click()
@@ -32,10 +32,10 @@ test('Story starts at 15px and respects saved reading sizes until restored', asy
   await button(page, 'Reading settings').click()
   await button(page, 'Restore defaults').click()
   await button(page, 'Close').click()
-  await expect(story).toHaveCSS('font-size', '15px')
+  await expect(story).toHaveCSS('font-size', '17px')
 })
 
-test('old automatic 16px becomes 15px without losing reading preferences or later choices', async ({ page }) => {
+test('old automatic 16px becomes 17px without losing reading preferences or later choices', async ({ page }) => {
   const key = 'neq.phone.reading'
   const story = page.locator('.neq-message-narration .neq-message-text').first()
   for (const size of [18, 20, 22, 16]) {
@@ -43,7 +43,7 @@ test('old automatic 16px becomes 15px without losing reading preferences or late
       localStorage.setItem(key, JSON.stringify({ size, spacious: true, original: true }))
     }, { key, size })
     await page.reload()
-    await expect(story).toHaveCSS('font-size', size === 16 ? '15px' : size + 'px')
+    await expect(story).toHaveCSS('font-size', size === 16 ? '17px' : size + 'px')
   }
   await button(page, 'Reading settings').click()
   await expect(page.getByLabel('More line spacing')).toBeChecked()
@@ -58,6 +58,8 @@ test('Party folds away and restores the roster without touching the draft', asyn
   const toggle = button(page, 'Party')
   const tray = page.locator('#mq-party-tray')
   await draft(page).fill('I wait for Kira.')
+  await expect(tray).toBeHidden()
+  await toggle.click()
   await expect(tray).toBeVisible()
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -421,6 +423,8 @@ test('combat follows the server order above Story and returns to the party witho
   await expect.poll(() => !!update).toBe(true)
   await draft(page).fill('I check on Kira.')
   await button(page, 'Party').click()
+  await expect(page.getByLabel('Party members')).toBeVisible()
+  await button(page, 'Party').click()
   await expect(page.getByLabel('Party members')).toBeHidden()
   const party = [
     { name: 'Smashing Jack', type: 'player', controller: 'human', initiative: 17, currentHp: 9, maxHp: 14 },
@@ -495,4 +499,52 @@ test('combat follows the server order above Story and returns to the party witho
   await expect(page.getByLabel('Party members')).toBeVisible()
   await expect(rail).toHaveCount(0)
   await expect(draft(page)).toHaveValue('I check on Kira.')
+})
+
+test('Nearby drops over Story, shows large portraits and returns to the same draft', async ({ page }) => {
+  await draft(page).fill('I keep watch.')
+  await page.locator('.mq-near').click()
+  const sheet = page.getByRole('dialog', { name: 'Nearby' })
+  await expect(sheet).toBeVisible()
+  const face = sheet.locator('.mq-face').first()
+  await expect(face).toBeVisible()
+  expect((await face.boundingBox())!.width).toBeGreaterThanOrEqual(80)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  await button(page, 'Map').click()
+  await expect(page.locator('.sand-case')).toBeVisible()
+  await button(page, 'Back to story').click()
+  await expect(draft(page)).toHaveValue('I keep watch.')
+})
+
+test.describe('touch input', () => {
+  test.use({ hasTouch: true })
+  test('one tap sends one typed line and one scene request while the keyboard owns focus', async ({ page }) => {
+    const requests: string[] = []
+    let connected = false
+    await page.routeWebSocket('**/socket.io/**', (client) => {
+      const server = client.connectToServer()
+      client.onMessage(msg => {
+        if (msg === '5' || msg === '40') connected = true
+        if (typeof msg === 'string' && msg.startsWith('42')) {
+          const [event] = JSON.parse(msg.slice(msg.indexOf('[')))
+          if (event === 'user_input' || event === 'generate_image') requests.push(event)
+          if (event === 'generate_image') return // hold the mock response
+        }
+        server.send(msg)
+      })
+    })
+    await page.reload()
+    await expect.poll(() => connected).toBe(true)
+    await draft(page).tap()
+    await draft(page).fill('Inspect the gate for a check')
+    const image = button(page, 'Generate an image for this scene').first()
+    await image.tap()
+    await expect(page.getByText('Painting scene…')).toBeVisible()
+    await expect(button(page, 'Image generation in progress')).toBeDisabled()
+    await expect(draft(page)).toBeFocused()
+    await button(page, 'Send').tap()
+    await expect(button(page, 'Roll d20')).toBeEnabled()
+    expect(requests).toEqual(['generate_image', 'user_input'])
+  })
 })

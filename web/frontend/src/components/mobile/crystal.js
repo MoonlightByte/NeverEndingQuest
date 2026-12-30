@@ -126,7 +126,7 @@ function glass() {
   }
   return tex
 }
-function gem(ctx, s, value, x, y, r, t, slot, mini = false) {
+function gem(ctx, s, value, x, y, r, t, slot, mini = false, elapsed = t) {
   const { v, f } = dieMesh(s),
     end =
       s === 6
@@ -207,8 +207,8 @@ function gem(ctx, s, value, x, y, r, t, slot, mini = false) {
     ctx.restore()
     if (s === 20 && nv[2] > 0.23 && value !== '✧') {
       const faceLabel = ((Number(value) - 1 + i * 7) % 20) + 1
-      const amount = i === 0 ? clamp((0.88 - t) * 8, 0, 1) : 1
-      if (amount > 0) cutNumber(ctx, pts, faceLabel, amount * clamp((nv[2] - 0.1) * 0.85, 0, 0.8))
+      const amount = i === 0 ? clamp((0.88 - elapsed) * 8, 0, 1) : 1
+      if (amount > 0) cutNumber(ctx, pts, faceLabel, amount * clamp((nv[2] - 0.1) * 0.65, 0, 0.65))
     }
     if (!mini) {
       ctx.lineWidth = 0.008
@@ -253,10 +253,10 @@ function gem(ctx, s, value, x, y, r, t, slot, mini = false) {
     }
     ctx.restore()
   }
-  if (!mini && t > 0.8) {
+  if (!mini && elapsed > 0.8) {
     const size =
       { 4: 0.625, 6: 0.82, 8: 0.65, 10: 0.56, 12: 0.61, 20: 0.715 }[s] * (String(value).length > 1 ? 0.82 : 1)
-    ctx.globalAlpha = clamp((t - 0.8) / 0.14, 0, 1)
+    ctx.globalAlpha = clamp((elapsed - 0.8) / 0.14, 0, 1)
     resultNumber(
       ctx,
       f[0].id.map((k) => xy[k]),
@@ -350,7 +350,34 @@ function cutNumber(ctx, points, label, opacity) {
   ctx.fillText(label, ink.x, ink.y)
   ctx.restore()
 }
-export function paintRoll(canvas, pool, t = 1, newStart = 0) {
+// Pick a throw once per animation. Faces are already final and never feed
+// back into this motion. The edge impact reverses lateral travel, then
+// friction brakes it to the exact slot at rest.
+export function throwPath(t, start, target, rail, variant) {
+  const impact = 0.38 + variant * 0.18
+  const incoming = Math.min(t / impact, 1)
+  const recoil = Math.max((t - impact) / (1 - impact), 0)
+  const x = start + (rail - start) * incoming * (1.2 - .2 * incoming)
+    + (target - rail) * recoil * (2 - recoil)
+  let lift = 0
+  // Successive flights have the same gravity and lose energy at contact.
+  const restitution = 0.52 + 0.15 * variant
+  let flight = (1 - restitution) / (1 - restitution ** 5)
+  let elapsed = t
+  for (let bounce = 0; bounce < 5; bounce++) {
+    if (elapsed <= flight) {
+      lift = 15 * elapsed * (flight - elapsed)
+      break
+    }
+    elapsed -= flight
+    flight *= restitution
+  }
+  const spin = (rail > start ? 1 : -1) * (1 - recoil) ** 2
+    * (1 - incoming * 1.4) * (0.95 + variant * 0.52)
+  return { x, lift, spin }
+}
+
+export function paintRoll(canvas, pool, t = 1, newStart = 0, variant = 0.5) {
   let C = canvas.getContext('2d'),
     w = canvas.width,
     h = canvas.height
@@ -377,32 +404,30 @@ export function paintRoll(canvas, pool, t = 1, newStart = 0) {
       endY = hh * (row + 0.49) + (s === 4 ? 0.2 * r : 0),
       z = i < newStart ? 1 : clamp((t - (i % 4) * 0.028) / 0.91, 0, 1),
       progress = 1 - (1 - z) ** 2.35
-    let distance = (1 - progress) * (w * 0.86 + endX * 0.36),
-      lift = 0
-    for (const [l, u, y] of [
-      [0, 0.44, 0.87],
-      [0.44, 0.72, 0.36],
-      [0.72, 0.91, 0.13],
-      [0.91, 1, 0.035],
-    ])
-      if (z >= l && z <= u) {
-        let v = (z - l) / (u - l)
-        lift = 4 * v * (1 - v) * y
-      }
-    let x = endX - distance,
-      y = endY + (1 - progress) * hh * 0.41 + (i % 2 ? 1 : -1) * sin(progress * PI) * r * 0.36
+    // A handful fans out from a smaller spread. Keep the ordering of
+    // adjacent dice, including when some are already resting on the tray.
+    const style = (variant + i * .37) % 1
+    const right = inrow === 1 ? variant > .5 : slot >= inrow / 2
+    const start = inrow === 1 ? (right ? r : w - r)
+      : newStart ? endX + (right ? -1 : 1) * ww * .18 : w / 2 + (endX - w / 2) * .49
+    const rail = inrow === 1 ? (right ? w - r * 1.07 : r * 1.07)
+      : endX + (right ? 1 : -1) * (ww / 2 - r * 1.07)
+    const { x, lift, spin } = throwPath(z, start, endX, rail, style)
+    const spread = Math.min(1, z / (.38 + .18 * style))
+    const radius = inrow === 1 ? r : r * (.49 + .51 * spread)
+    const y = endY + (1 - progress) * hh * (n === 1 ? .08 : .24) + lift * radius * .12
     C.save()
-    C.translate(x, y + r * 0.86)
-    C.scale(r, r * 0.16)
+    C.translate(x, y + radius * 0.86)
+    C.scale(radius, radius * 0.16)
     C.globalAlpha = 1 - lift * 0.83
     C.fillStyle = stops(C.createRadialGradient(0, 0, 0, 0, 0, 1.4), ['#7fddff', '#007bcc77', '#012e5b00'])
     C.fillRect(-1.4, -1.4, 2.8, 2.8)
     C.restore()
-    gem(C, s, v, x, y - lift * r * 0.44, r * (1 + 0.09 * lift), progress, i)
+    gem(C, s, v, x, y - lift * radius * .22, radius * (1 + .04 * lift), 1 - spin, i, false, z)
   })
 }
 
-export function paintCheck(canvas, faces, elapsed) {
+export function paintCheck(canvas, faces, elapsed, variant = 0.5) {
   const ctx = canvas.getContext('2d'),
     w = canvas.width,
     h = canvas.height,
@@ -413,25 +438,10 @@ export function paintCheck(canvas, faces, elapsed) {
     let u = clamp((elapsed - i * 0.04) / 0.96, 0, 1)
     const R = twice ? 99 : 111,
       endX = twice ? (i ? 365 : 134) : 216,
-      fromX = twice ? (i ? 1110 : 860) : 1060
-    const p = 1 - (1 - u) ** 2.05
-    let lift = 0
-    for (let [a, b, amp] of [
-      [0, 0.36, 1],
-      [0.36, 0.608, 0.47],
-      [0.608, 0.77, 0.19],
-      [0.77, 0.875, 0.07],
-      [0.875, 1, 0.019],
-    ]) {
-      if (u >= a && u <= b) {
-        let s = (u - a) / (b - a)
-        lift = 4 * s * (1 - s) * amp
-      }
-    }
-    let x = endX + (fromX - endX) * (1 - p),
-      y = h * 0.545 + (i ? 1 : -1) * sin(PI * p) * (7 + drift[i] * 7)
-    const rock = u < 0.68 ? 0 : sin((u - 0.68) * PI * 10) * (1 - u) * 0.135
-    const prog = p + rock * 0.6
+      fromX = twice ? (i ? 1080 : 810) : 1060
+    const local = (variant + i * .33) % 1
+    const { x, lift, spin } = throwPath(u, fromX, endX, i ? 310 : 118, local)
+    const y = h * .535 + (i ? 1 : -1) * sin(PI * u) * (5 + drift[i] * 6)
     ctx.save()
     ctx.translate(x, y + R * 0.86)
     ctx.scale(1, 0.159)
@@ -451,8 +461,8 @@ export function paintCheck(canvas, faces, elapsed) {
     ctx.fillStyle = stops(ctx.createRadialGradient(0, 0, 0, 0, 0, R * 0.9), ['#00020ccc', '#09112b00'])
     ctx.fillRect(-R, -R, 2 * R, 2 * R)
     ctx.restore()
-    const cy = y - lift * R * 0.375
-    gem(ctx, 20, val, x, cy, R * (1 + lift * 0.055), prog, i + drift[i])
+    const cy = y - lift * R * 0.22
+    gem(ctx, 20, val, x, cy, R * (1 + lift * 0.055), 1 - spin, i + drift[i], false, u)
     if (u > 0.75 && u < 1) {
       let glint = sin((u - 0.75) * 4 * PI) ** 2,
         px = x + R * 0.52,

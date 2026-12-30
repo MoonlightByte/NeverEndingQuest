@@ -48,6 +48,7 @@ test('whole area exposes terrain at discoveries only, even if the fog texture fa
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/play/')
   await page.getByRole('tab', { name: 'Map' }).click()
+  await page.getByTitle('Show landscape and floor plans').click()
   await page.getByTitle('Whole area').click()
   const world = page.locator('.atlas-paint')
   await expect(world.locator('.fog-clearing')).toHaveCount(3)
@@ -207,6 +208,8 @@ test('the desktop map and expanded view follow movement and lose re-fogged place
   await page.goto('/play/')
   await page.getByRole('tab', { name: 'Map' }).click()
   await expect(page.locator('.atlas-pin')).toHaveCount(3)
+  await expect(page.locator('.sand-place')).toHaveCount(3)
+  await page.getByTitle('Show landscape and floor plans').click()
   await page.getByTitle('Expand map').click()
   await expect(page.locator('.atlas-pin')).toHaveCount(6)
   await expect(page.locator('.fog-clearing')).toHaveCount(6)
@@ -403,6 +406,10 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
     undiscoveredCount: 0,
   }
   publish!(base)
+  await expect(page.locator('.sand-place')).toHaveCount(3)
+  await expect(page.locator('.atlas-track')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Map options' }).click()
+  await page.getByTitle('Show landscape and floor plans').click()
   const floor = page.locator('.interior-map')
   await expect(floor.locator('.floor-chamber')).toHaveCount(3)
   await expect(floor.locator('.atlas-fog')).toHaveCount(0)
@@ -431,4 +438,19 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
   await expect(floor.locator('.floor-door')).toHaveCount(0)
   await expect(floor.locator('.floor-unknown')).toHaveAccessibleName('Unexplored exit from Study')
   await expect(floor).not.toContainText(/Hall|Chapel/)
+})
+
+test('the sand compass reveals only named discoveries, with real paths and frontier hints', async ({ page }) => {
+  await page.goto('/play/')
+  await page.getByRole('tab', { name: 'Map' }).click()
+  for (const stage of ['.neq-map-tab', '.neq-map-modal']) {
+    if (stage.endsWith('modal')) await page.getByTitle('Expand map').click()
+    const compass = page.locator(stage + ' .atlas-paint[data-sand=true]')
+    await expect(compass.locator('.sand-place')).toHaveCount(3)
+    await expect(compass.locator('.atlas-track')).toHaveCount(2)
+    await expect(compass.locator('.atlas-frontier')).toHaveCount(4)
+    await expect(compass.locator('.atlas-beacon')).toHaveCount(1)
+    await expect(compass).not.toContainText(REDACTED_ROOM_REAL_NAME)
+    await expect(compass.locator('[aria-current=location]')).toHaveAccessibleName(/Town Square/)
+  }
 })

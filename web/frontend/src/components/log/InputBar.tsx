@@ -260,11 +260,24 @@ export function InputBar() {
         <button
           type="button"
           aria-label="Send"
+          onPointerDown={mobile ? (e) => {
+            // Avoid a keyboard dismissal resizing the viewport between down and click.
+            // Dispatch only on click so a cancelled gesture never submits a turn.
+            if (areaRef.current === document.activeElement) e.preventDefault()
+          } : undefined}
           onClick={send}
-          disabled={gating.locked || (!!tray && trayHeld)}
+          disabled={mobile ? !sendable || !draft.trim() : gating.locked || (!!tray && trayHeld)}
           className="neq-send-button cursor-pointer rounded border-0 bg-[#4caf50] px-5 py-2 font-chrome text-sm font-bold text-white hover:bg-[#45a049] disabled:cursor-not-allowed disabled:bg-[#555]"
         >
-          {!mobile && ember && <EmberIcon name="send" />}Send
+          {mobile ? (
+            <>
+              <span className="sr-only">Send</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 20V4M5 11L12 4L19 11" />
+              </svg>
+            </>
+          ) : <>{ember && <EmberIcon name="send" />}Send</>}
         </button>
       </div>
       {/* #1990: under the box; always rendered, so a screen reader says the hint once; polite, never focus. */}

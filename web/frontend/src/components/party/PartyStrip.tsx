@@ -1,3 +1,4 @@
+import { DialogShell } from '../dialogs/DialogShell'
 import { familiarName } from '../mobile/speech'
 import { usePhone } from '../mobile/phoneContext'
 /**
@@ -81,6 +82,8 @@ export function HorizontalChipRail({ label, itemCount, children }: HorizontalChi
 export function PartyStrip() {
   const phone = usePhone()
   const mobile = phone?.active
+  const swiped = useRef(false)
+  const drag = useRef<number | null>(null)
   const [near, setNear] = useState(false)
   const ember = useEmberDesktop()
   const party = useWorld((s) => s.party)
@@ -96,8 +99,8 @@ export function PartyStrip() {
   useEffect(() => { setMedia(null); setSelectedNpc(null); setSelectedPlayer(null) }, [combatActive, rosterIdentity, ember])
 
   useEffect(() => {
-    if (!locationNpcs.length) setNear(false)
-  }, [locationNpcs.length])
+    if (!locationNpcs.length || phone?.page !== 'story' || !mobile || combatActive) setNear(false)
+  }, [locationNpcs.length, phone?.page, mobile, combatActive])
 
   // InitiativeTracker replaces the strip while combat is active.
   if (combatActive) return null
@@ -123,7 +126,7 @@ export function PartyStrip() {
         key={`${isLocationNpc ? 'location' : 'party'}:${asString(member['occupantId']) ?? name}`}
         name={name}
         displayName={name}
-        shortName={repeated ? name : first}
+        shortName={isLocationNpc && mobile || repeated ? name : first}
         variant={variant}
         stats={bound && (ember || mobile) ? partySummary(member, kind === 'player' ? player : npcError ? undefined : matchingNpc(npcs, name)) : member}
         showVitals
@@ -135,14 +138,46 @@ export function PartyStrip() {
     )
   }
 
+  const hero = party.find(member => member.type === 'player')
+  const companions = party.filter(member => member !== hero)
   return <>
-    <HorizontalChipRail label="Party members" itemCount={party.length + locationNpcs.length}>
+    {mobile ? <div className="mq-roster">
+      <div className="mq-roster-line">
+        {hero && renderMember(hero, false)}
+        {!!companions.length && <button type="button" className="mq-pull" aria-label="Party"
+          aria-controls="mq-party-tray" aria-expanded={phone.partyOpen}
+          onClick={e => { if (!e.detail || !swiped.current) phone.setPartyOpen(!phone.partyOpen) }}
+          onPointerDown={e => { swiped.current = false; drag.current = e.clientY; e.currentTarget.setPointerCapture(e.pointerId) }}
+          onPointerCancel={() => { drag.current = null }}
+          onPointerUp={e => {
+            if (drag.current !== null && Math.abs(e.clientY - drag.current) > 12) {
+              phone.setPartyOpen(e.clientY > drag.current)
+              // The browser can synthesize a click after a captured drag.
+              swiped.current = true
+            }
+            drag.current = null
+          }}>
+          Party <span aria-hidden="true" />
+        </button>}
+        <button type="button" className="mq-near" disabled={!locationNpcs.length}
+          aria-haspopup="dialog" aria-expanded={near} onClick={() => setNear(true)}>
+          Nearby {locationNpcs.length} <span aria-hidden="true" />
+        </button>
+      </div>
+      <div id="mq-party-tray" hidden={!phone.partyOpen || !companions.length}>
+        <HorizontalChipRail label="Party members" itemCount={companions.length}>
+          {companions.map(member => renderMember(member, false))}
+        </HorizontalChipRail>
+      </div>
+      {near && <DialogShell title="Nearby" className="mq-menu mq-nearby-sheet" onClose={() => setNear(false)}>
+        <div className="mq-nearby-list">{locationNpcs.map(npc => renderMember(npc, true))}</div>
+      </DialogShell>}
+    </div> : <HorizontalChipRail label="Party members" itemCount={party.length + locationNpcs.length}>
       {ember && party.length > 0 && <div className="ember-nearby-label">Your party · {party.length}</div>}
-      {(!mobile || !near) && party.map((member) => renderMember(member, false))}
+      {party.map((member) => renderMember(member, false))}
       {ember && locationNpcs.length > 0 && <div className="ember-nearby-label">Nearby · {locationNpcs.length}</div>}
-      {(!mobile || near) && locationNpcs.map((npc) => renderMember(npc, true))}
-    </HorizontalChipRail>
-    {mobile && <button className="mq-near" disabled={!near && !locationNpcs.length} onClick={() => setNear(!near)}>{near ? 'Party' : 'Nearby'}<b>{near ? party.length : locationNpcs.length}</b></button>}
+      {locationNpcs.map((npc) => renderMember(npc, true))}
+    </HorizontalChipRail>}
     <MediaPopup media={media} onClose={() => setMedia(null)} />
     {(ember || mobile) && selectedNpc && <NpcCardDialog name={selectedNpc} onClose={() => setSelectedNpc(null)} />}
     {(ember || mobile) && selectedPlayer && <PlayerCardDialog name={selectedPlayer} onClose={() => setSelectedPlayer(null)} />}

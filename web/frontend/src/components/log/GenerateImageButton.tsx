@@ -92,13 +92,18 @@ export function GenerateImageButton({ content, messageId }: { content: string; m
   return (
     <button
       type="button"
+      onPointerDown={mobile ? e => { if (document.activeElement instanceof HTMLTextAreaElement) e.preventDefault() } : undefined}
+      aria-busy={pending}
       onClick={request}
       disabled={pending || !available}
       title={title}
       aria-label={mobile ? title : undefined}
       className={ember ? 'ember-message-action' : buttonClass}
     >
-      {ember && <EmberIcon name="image" />}{pending ? 'Generating...' : ember ? 'Generate image' : 'Generate Image'}
+      {ember && <EmberIcon name="image" />}
+      {mobile && pending
+        ? <span className="mq-painting" role="status">Painting scene…</span>
+        : pending ? 'Generating...' : ember ? 'Generate image' : 'Generate Image'}
     </button>
   )
 }
