@@ -2281,23 +2281,20 @@ def test_a_complete_intent_shows_the_engine_built_summary_once(scoped, monkeypat
 def test_engine_prompt_rewrite_anchors_hold():
     # The game's T092 prompt is one plain text (#2090): no whole-sheet schema, and the parts the code adds stand whole.
     from utils import startup_prompt_builder as builder
-    assert builder.CREATION_WHO == builder.GUIDE_WHO
     engine = builder.build_character_creation_system_prompt(scoped=True)
-    assert engine.startswith(builder.CREATION_WHO + builder._GUIDE_PROMPT) and "CHARACTER SCHEMA:" not in engine
+    assert engine.startswith(builder.GUIDE_WHO + builder._GUIDE_PROMPT) and "CHARACTER SCHEMA:" not in engine
     assert "The engine builds the whole character and computes every number." in engine
     assert engine.index("STARTUP RESPONSE SCHEMA:") < engine.index("LEVELING INFORMATION")
     assert "CHARACTER SCHEMA:" in builder.build_character_creation_system_prompt()
 
 
-@pytest.mark.parametrize("identity", ["C", "I"])
-def test_engine_prompt_drift_fails_forward_and_a_finalize_still_builds(wizard, authored, monkeypatch, identity):
+def test_engine_prompt_drift_fails_forward_and_a_finalize_still_builds(wizard, authored, monkeypatch):
     # The guide prompt reaches the author, and a finalize under it is the engine shape the game builds and commits.
     from utils import startup_prompt_builder as builder
-    monkeypatch.setattr(builder, "CREATION_WHO", builder.GUIDE_WHO if identity == "C" else builder.INTERVIEW_WHO)
     result, conversation, commits, authors, reviewers = run_interview(
         wizard, authored, monkeypatch, review=lambda p: {"version": 1, "accepted": True, "feedback": "",
                                                          "needs_player_clarification": False})
-    assert any(m["content"].startswith(builder.CREATION_WHO + builder._GUIDE_PROMPT)
+    assert any(m["content"].startswith(builder.GUIDE_WHO + builder._GUIDE_PROMPT)
                for m in authors[0] if m["role"] == "system")
     assert len(commits) == 1 and commits[0]["maxHitPoints"] == 12
 
@@ -2511,10 +2508,7 @@ def test_the_engine_author_offers_only_the_scope_options():
     assert ("Offer only a choice's option_keys from the scope; a skill the background grants is never "
             "offered.") in " ".join(prompt.split())
     assert "a skill the background grants" not in build_character_creation_system_prompt()
-    # Both tested identities share the interview rules and schema.
-    from utils import startup_prompt_builder as builder
-    expected = {builder.GUIDE_WHO: "c81433fdf139", builder.INTERVIEW_WHO: "8bd50b60e92a"}
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == expected[builder.CREATION_WHO]
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "c81433fdf139"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
@@ -2547,7 +2541,7 @@ def test_new_player_sets_the_pace_of_the_interview():
 
 # replay400. Only the historical conversation is supplied. The wizard builds the
 # instructions, legal reference and current note. Digests cover the complete wire.
-@pytest.mark.parametrize("row, menu, first, line, c_digest, i_digest", [
+@pytest.mark.parametrize("row, menu, first, line, c_digest", [
     ("FRESH",
      'Welcome to NeverEndingQuest! Your choices shape the story, and turn-based tactical combat '
      'uses dice rolls. The Thornwood Watch is a good fit for a new hero.\n\n1. The Thornwood Watch '
@@ -2557,8 +2551,7 @@ def test_new_player_sets_the_pace_of_the_interview():
      ' simply tell me which adventure you want.',
      None,
      None,
-     "f258b72b77848bce3c304542386fa7878a53730893cfd72db997b353e8d0d2c9",
-     "22170b0179f80da4d6fc8a55cc2ffc723c78edd8fc53e01076badfcf2a89189b"),
+     "f258b72b77848bce3c304542386fa7878a53730893cfd72db997b353e8d0d2c9"),
     ("LIST",
      'Welcome to NeverEndingQuest! Your choices shape the story, and you can take on turn-based '
      'tactical combat with dice rolling along the way. I\u2019m glad you\u2019re here.\n\n1. The Thornwood '
@@ -2572,8 +2565,7 @@ def test_new_player_sets_the_pace_of_the_interview():
      'picture, or choose a class, species, and background yourself; I can build the whole hero '
      'from a few words of your idea, and you can change anything you like. What sounds fun?',
      'Could I see the available classes?',
-     "ad42adf68490462cea4b5209c70e789f5b45f46aebb6fad1a2453ff015058cbd",
-     "de6b9c49ee95bea2a734ff7aeba1739b3435f2001ed7525ad143d5d5533d2f66"),
+     "ad42adf68490462cea4b5209c70e789f5b45f46aebb6fad1a2453ff015058cbd"),
     ("ORDINARY",
      'Welcome to NeverEndingQuest! Your choices shape the story, and tactical combat uses turn-'
      'based play and dice rolls. You can begin with a low-level adventure or hear about a more '
@@ -2587,15 +2579,11 @@ def test_new_player_sets_the_pace_of_the_interview():
      "I am new to this, so let's build it together step by step. I picture a sturdy person who "
      'grew up beside a small temple, looks after people, and never steps back when someone has to '
      'stand in the door.',
-     "2a84152353ce9326a630914a8d22e99c9ee086d575d08cb369746d5a3df54645",
-     "955689ed863ccfb902f3be5696f9f52c03caefbfe9dfdad903df0ecba93aceaf"),
+     "2a84152353ce9326a630914a8d22e99c9ee086d575d08cb369746d5a3df54645"),
 ])
-@pytest.mark.parametrize("identity", ["C", "I"])
-def test_interview_request_matches_replay400(scoped, monkeypatch, row, menu, first, line, c_digest, i_digest, identity):
+def test_interview_request_matches_replay400(scoped, monkeypatch, row, menu, first, line, c_digest):
     import hashlib
-    from utils import startup_prompt_builder as builder
 
-    monkeypatch.setattr(builder, "CREATION_WHO", builder.GUIDE_WHO if identity == "C" else builder.INTERVIEW_WHO)
     module = dict(name="Keep_of_Doom", display_name="Keep Of Doom", description="Adventure module with 5 areas",
                   level_range={"min": 3, "max": 5}, play_time="Unknown", path="modules/Keep_of_Doom")
     others = [] if row == "FRESH" else [_adventure("The_Thornwood_Watch", 1, 2)]
@@ -2611,7 +2599,7 @@ def test_interview_request_matches_replay400(scoped, monkeypatch, row, menu, fir
     body = dict(model="gpt-6-luna", stream=True, input=calls[-1][1], reasoning={"effort": "low"},
                 text={"format": {"type": "json_object"}})
     wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-    assert hashlib.sha256(wire).hexdigest() == (c_digest if identity == "C" else i_digest)
+    assert hashlib.sha256(wire).hexdigest() == c_digest
 
 
 def test_package_items_say_whether_equipped_can_name_them_and_their_aliases():

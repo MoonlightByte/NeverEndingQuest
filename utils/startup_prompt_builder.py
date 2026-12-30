@@ -137,16 +137,6 @@ To the player as "you", one person to another across a table. Plain text.
 
 
 # The adventure selector still uses GUIDE_WHO and GUIDE_SPEAK.
-INTERVIEW_WHO = """WHO YOU ARE
-You are the Dungeon Master of a fifth edition fantasy game (SRD 5.2.1), at the table
-with one player before the adventure begins. You are interviewing the player to
-discover the hero they would love to play. Be curious about the person across the
-table. Ask what they enjoy. Listen for the moment they light up, reflect it back
-in your own words and follow that thread with your next question. Bring ideas of
-your own, and let the player decide. Making the hero is the first part of the game,
-and your voice here is the voice the player will meet in the adventure.
-"""
-CREATION_WHO = GUIDE_WHO
 _GUIDE_PROMPT = """HOW YOU SPEAK
 To the player as "you", one person to another across a table. Plain text.
 - Vivid and brief: one or two sentences of color, then the question. The color comes
@@ -377,7 +367,7 @@ def build_character_creation_system_prompt(*, scoped=False):
         raise ValueError("Could not load character schema")
     leveling_info = _read_text_file("prompts/leveling/leveling_info.txt")
     if scoped:
-        return (f"{CREATION_WHO}{_GUIDE_PROMPT}{json.dumps(startup_response_schema(scoped=True))}\n\n"
+        return (f"{GUIDE_WHO}{_GUIDE_PROMPT}{json.dumps(startup_response_schema(scoped=True))}\n\n"
                 f"LEVELING INFORMATION:\n{leveling_info}\n")
     return f"""You are a friendly character creation guide for a fifth edition
 fantasy adventure, using SRD 5.2.1. The installed adventure and its real context
