@@ -2048,6 +2048,25 @@ def _ask_door_faces(packet, schema):
     return json.loads(choice.message.content, object_pairs_hook=unique)
 
 
+def _checked_door_sites(packet):
+    # A room check has no typed link to its door. Only an explicitly empty
+    # list rules out a governing skill, even when both votes say "none".
+    return {r["locationId"] for r in packet["rooms"] if r.get("dcChecks") != []}
+
+
+def _door_call_needed(packet, issues):
+    # Keep every option in a mixed area: the full vote detects competing locks.
+    options = packet["options"]
+    checked = _checked_door_sites(packet)
+    for face in options.values():
+        if face["locationId"] not in checked and any(
+                options[other]["locationId"] not in checked for other in face["opposites"]):
+            return True
+    for face in options.values():
+        issues[face["locationId"], face["doorIndex"]] = "endpointDcChecks"
+    return False
+
+
 def _door_candidates(packet, schema, answer, area_index, catalog, issues):
     """Check the whole vote before dropping any method or counting usable edges."""
     options = packet["options"]
@@ -2076,9 +2095,7 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
         votes.append((ref, other, edge))
 
     uncertain = {loc for loc, _ in unassigned}
-    # A room check has no typed link to its door. Only an explicitly empty
-    # list rules out a governing skill, even when both votes say "none".
-    checked = {r["locationId"] for r in packet["rooms"] if r.get("dcChecks") != []}
+    checked = _checked_door_sites(packet)
     positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
     candidates = []
     for ref, other, edge in votes:
@@ -2159,7 +2176,7 @@ def publish_door_pairs(folder, module, issues):
     for number, rows in enumerate(roster.values()):
         try:
             packet = _door_packet(rows, hidden, items)
-            if not packet["options"]:
+            if not _door_call_needed(packet, issues):
                 continue
             schema = _door_schema(packet)
             answer = _ask_door_faces(packet, schema)

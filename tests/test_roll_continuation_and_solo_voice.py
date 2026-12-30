@@ -16036,10 +16036,9 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         assert scope.end_reason is None
     expected_call = case in {"both", "single", "key", "secret", "stale", "skill", "conditional", "unclear",
                              "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
-                             "providerFailure", "duplicateEdge", "citedSkill", "filteredSecond", "conflictingVotes",
+                             "providerFailure", "duplicateEdge", "filteredSecond", "conflictingVotes",
                              "unassigned", "unoffered", "duplicateJson", "nestedDuplicate", "mixedRefusal",
-                             "incomplete", "complete", "unknownLock", "omittedSkill", "farCheck",
-                             "missingChecks", "nullChecks", "malformedChecks"}
+                             "incomplete", "complete", "unknownLock"}
     assert len(calls) == int(expected_call)
     if calls:
         assert calls[0][0] == "T026" and calls[0][1]["_single_attempt"] is True
@@ -16105,3 +16104,50 @@ def test_generated_door_binding_keeps_independent_pair():
             continue
         pair, = maker._door_candidates(packet, schema, votes, 1, {}, {})
         assert [f["locationId"] for f in pair["faces"]] == ["A", "B"]
+
+
+@pytest.mark.parametrize("checked", ["middle", "end"])
+def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, checked):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from utils import build_inputs
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    name = "River_Orchard"
+    folder = tmp_path / "modules" / name
+    (folder / "areas").mkdir(parents=True)
+    rooms = []
+    door = dict(type="heavy", name="Gate", locked=True, trapped=False, trap="", keyname="", breakDC=12, lockDC=14)
+    for loc, roads in (("A01", ["A02"]), ("A02", ["A01", "A03"]), ("A03", ["A02"])):
+        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=[], doors=[door] * len(roads)))
+    rooms[1 if checked == "middle" else 2]["dcChecks"] = ["Dexterity (Sleight of Hand) DC 14 to pick the gate."]
+    (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    path = folder / "module_declaration.json"
+    path.write_text(json.dumps(dict(format="neq-module-declaration", version=1, module=name)))
+    before = path.read_bytes()
+    requests = []
+
+    def reply(task, client, **kw):
+        requests.append([kw["messages"], kw["response_format"]])
+        votes = {ref: dict(opposite=other, force=dict(choice="check:strength", checkRef="none"),
+                           pick=dict(choice="check:dexterity", checkRef="none"))
+                 for ref, other in zip(["F1", "F2", "F3", "F4"], ["F2", "F1", "F4", "F3"])}
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(votes)))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", reply)
+    issues = {}
+    maker.publish_door_pairs(folder, name, issues)
+    if checked == "middle":
+        assert not requests and path.read_bytes() == before
+        assert issues == {slot: "endpointDcChecks" for slot in [("A01", 0), ("A02", 0), ("A02", 1), ("A03", 0)]}
+        return
+    request, = requests
+    # Frozen messages and strict schema for this mixed area on bb2c92c1.
+    raw = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(raw).hexdigest() == "413a129ade7594f92f0a93115cb0591527b26ba74bbb97256b1ed9aa9d62630a"
+    pair, = json.loads(path.read_bytes())["doorPairs"]
+    assert [f["locationId"] for f in pair["faces"]] == ["A01", "A02"]
+    assert issues == {("A02", 1): "endpointDcChecks", ("A03", 0): "endpointDcChecks"}
