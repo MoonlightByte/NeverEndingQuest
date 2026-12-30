@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Character creation starts by asking what you would enjoy doing. The guide lists choices when you ask for them (#2651).
+- If the storyteller's reply cannot be approved, the game may try your turn once more before asking you to send it again. This can add up to 30 seconds.
 
 ## [1.2.75] - 2026-12-29
 
