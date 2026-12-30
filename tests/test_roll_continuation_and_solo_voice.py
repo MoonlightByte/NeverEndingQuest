@@ -15894,6 +15894,7 @@ def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
     "partial", "providerFailure", "ceiling", "otherProvider", "duplicateEdge", "preexisting",
     "citedSkill", "filteredSecond", "conflictingVotes", "unassigned", "unoffered", "duplicateJson",
     "nestedDuplicate", "mixedRefusal", "incomplete", "complete", "unknownLock",
+    "omittedSkill", "farCheck", "missingChecks", "nullChecks", "malformedChecks",
 ])
 def test_generated_door_binding(tmp_path, monkeypatch, case):
     import json
@@ -15936,10 +15937,18 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
             door["keyname"] = "iron ring"
         if case == "single" and i == 0:
             door["lockDC"] = 0
-        room.update(doors=[dict(door, locked=False), door], connectivity=[dest], dcChecks=["An authored check."])
+        room.update(doors=[dict(door, locked=False), door], connectivity=[dest], dcChecks=[])
         if case in ("duplicateEdge", "filteredSecond", "conflictingVotes", "unassigned"):
             room["doors"].append(dict(door))
-    if case == "citedSkill":
+    if case == "farCheck":
+        b["dcChecks"] = ["An unrelated check."]
+    if case == "missingChecks":
+        del a["dcChecks"]
+    if case == "nullChecks":
+        b["dcChecks"] = None
+    if case == "malformedChecks":
+        a["dcChecks"] = {}
+    if case in ("citedSkill", "omittedSkill"):
         a["dcChecks"] = ["Dexterity (Sleight of Hand) DC 12 to pick the grate."]
     if case == "unknownLock":
         a["doors"][0].update(locked=True, type="barred")
@@ -16029,7 +16038,8 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
                              "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
                              "providerFailure", "duplicateEdge", "citedSkill", "filteredSecond", "conflictingVotes",
                              "unassigned", "unoffered", "duplicateJson", "nestedDuplicate", "mixedRefusal",
-                             "incomplete", "complete", "unknownLock"}
+                             "incomplete", "complete", "unknownLock", "omittedSkill", "farCheck",
+                             "missingChecks", "nullChecks", "malformedChecks"}
     assert len(calls) == int(expected_call)
     if calls:
         assert calls[0][0] == "T026" and calls[0][1]["_single_attempt"] is True
@@ -16039,6 +16049,9 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         assert not check_doors.pairs(name)
         issues = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
         assert any(r.get("locationId") == "A01" and r["doorIndex"] == 1 for r in issues)
+        if case in ("omittedSkill", "citedSkill", "farCheck", "missingChecks", "nullChecks", "malformedChecks"):
+            assert {r["locationId"] for r in issues if "endpointDcChecks" in r["reasons"]} == {"A01", "A02"}
+            assert not check_doors.for_turn(dict(module=name, worldConditions=dict(currentLocationId="A01"))).notes
         return
     result = json.loads(path.read_bytes())
     pair, = result.pop("doorPairs")
@@ -16064,17 +16077,29 @@ def test_generated_door_binding_keeps_independent_pair():
     rooms = []
     door = dict(type="heavy", name="Gate", locked=True, trapped=False, trap="", keyname="", breakDC=12, lockDC=14)
     for loc, roads in (("A", ["B"]), ("B", ["A", "C"]), ("C", ["B"])):
-        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=["A check"], doors=[door] * len(roads)))
+        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=[], doors=[door] * len(roads)))
     packet = maker._door_packet(rooms, [], [])
     votes = {ref: dict(opposite=opposite, force=dict(choice="check:strength", checkRef="none"),
                        pick=dict(choice="check:dexterity", checkRef="none"))
              for ref, opposite in zip(packet["options"], ["F2", "F1", "F4", "F3"])}
     schema = maker._door_schema(packet)
     assert not maker._door_candidates(packet, schema, dict(list(votes.items())[:2]), 1, {}, {})
-    for fault in ("skill", "conditional", "malformed", "wrongSite"):
+    for fault in ("skill", "conditional", "malformed", "checkedEndpoint", "wrongSite"):
         votes["F3"]["pick"] = dict(choice=fault, checkRef="none")
+        if fault == "checkedEndpoint":
+            rooms[2]["dcChecks"] = ["Dexterity (Sleight of Hand) DC 14 to pick the gate."]
+            packet = maker._door_packet(rooms, [], [])
+            schema = maker._door_schema(packet)
+            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="none")
         if fault == "wrongSite":
-            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="R0_0")
+            # A check on another possible opposite cannot govern the B-C lock.
+            rooms[2]["dcChecks"] = []
+            rooms[1]["connectivity"].append("D")
+            rooms.append(dict(locationId="D", connectivity=["B"], dcChecks=["A check"], doors=[door]))
+            packet = maker._door_packet(rooms, [], [])
+            schema = maker._door_schema(packet)
+            votes["F5"] = dict(votes["F1"], opposite="none")
+            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="R3_0")
         if fault == "malformed":
             assert not maker._door_candidates(packet, schema, votes, 1, {}, {})
             continue

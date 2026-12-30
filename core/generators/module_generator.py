@@ -1958,7 +1958,8 @@ def _door_packet(rooms, hidden, items):
         row = {k: room[k] for k in fields if k in room}
         row["doors"] = [dict(doorIndex=j, **door) for j, door in enumerate(room.get("doors", []))]
         rows.append(row)
-        for j in range(len(room.get("dcChecks", []))):
+        checks = room.get("dcChecks")
+        for j in range(len(checks) if isinstance(checks, list) else 0):
             refs[f"R{i}_{j}"] = dict(locationId=loc, dcCheckIndex=j)
         for door in row["doors"]:
             if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
@@ -2075,6 +2076,9 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
         votes.append((ref, other, edge))
 
     uncertain = {loc for loc, _ in unassigned}
+    # A room check has no typed link to its door. Only an explicitly empty
+    # list rules out a governing skill, even when both votes say "none".
+    checked = {r["locationId"] for r in packet["rooms"] if r.get("dcChecks") != []}
     positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
     candidates = []
     for ref, other, edge in votes:
@@ -2083,6 +2087,9 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
             current = options[side]
             vote = answer[side]
             slot = current["locationId"], current["doorIndex"]
+            if edge & checked:
+                issues[slot] = "endpointDcChecks"
+                continue
             if edges[edge] != 1 or edge & uncertain:
                 issues[slot] = "unresolvedLock"
                 continue
@@ -2093,8 +2100,7 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
                 if stat != _DOOR_STATS[method]:
                     issues[slot] = stat
                     break
-                # dcChecks rows are text. A reference identifies a row but
-                # cannot prove its stat. Only an explicit no-row vote qualifies.
+                # Other possible opposites may still have offered check references.
                 if rec["checkRef"] != "none":
                     issues[slot] = "unverifiedCheck"
                     break
