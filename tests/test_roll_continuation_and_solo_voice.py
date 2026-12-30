@@ -15895,6 +15895,8 @@ def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
     "citedSkill", "filteredSecond", "conflictingVotes", "unassigned", "unoffered", "duplicateJson",
     "nestedDuplicate", "mixedRefusal", "incomplete", "complete", "unknownLock",
     "omittedSkill", "farCheck", "missingChecks", "nullChecks", "malformedChecks",
+    "masterCheck", "playCheck", "playNull", "playMissing", "differentChecks", "playLock", "playBit",
+    "playType", "missingRoom", "duringCall",
 ])
 def test_generated_door_binding(tmp_path, monkeypatch, case):
     import json
@@ -15964,7 +15966,28 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         "trapped": dict(trapped=True), "trapRecord": dict(trap="Wire"), "unlocked": dict(locked=False),
         "missingDC": dict(lockDC=0, breakDC=0), "nameless": dict(name=""), "unequalKeys": dict(keyname=""),
     }.get(case, {}))
+    skill = "Dexterity (Sleight of Hand) DC 13 to pick the screen."
+    if case in ("masterCheck", "differentChecks"):
+        b["dcChecks"] = [skill]
     (folder / "areas/R001_BU.json").write_text(json.dumps(area))
+    if case == "playCheck":
+        b["dcChecks"] = [skill]
+    if case == "playNull":
+        b["dcChecks"] = None
+    if case == "playMissing":
+        del b["dcChecks"]
+    if case == "masterCheck":
+        b["dcChecks"] = []
+    if case == "differentChecks":
+        b["dcChecks"] = ["A different check."]
+    if case == "playLock":
+        b["typedFacts"] = dict(version=1, locks=[dict(name="Screen", lockDC=13)])
+    if case == "playBit":
+        b["doors"][1]["locked"] = False
+    if case == "playType":
+        b["doors"][1]["locked"] = 1
+    if case == "missingRoom":
+        area["locations"].remove(b)
     if case == "stale":
         b["doors"][1]["lockDC"] += 1
     (folder / "areas/R001.json").write_text(json.dumps(area))
@@ -15977,6 +16000,11 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
 
     def answer(task, client, **kw):
         calls.append((task, kw))
+        if case == "duringCall":
+            b["dcChecks"] = [skill]
+            played = folder / "areas/R001.json"
+            played.write_text(json.dumps(area))
+            before[played] = played.read_bytes()
         if case == "providerFailure":
             usage.connection.record_failure("no_answer", "openai", reissued=True)
             raise TimeoutError
@@ -16034,7 +16062,7 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         assert usage.connection.stopped_class is None
     if case == "ceiling":
         assert scope.end_reason is None
-    expected_call = case in {"both", "single", "key", "secret", "stale", "skill", "conditional", "unclear",
+    expected_call = case in {"both", "single", "key", "secret", "duringCall", "skill", "conditional", "unclear",
                              "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
                              "providerFailure", "duplicateEdge", "filteredSecond", "conflictingVotes",
                              "unassigned", "unoffered", "duplicateJson", "nestedDuplicate", "mixedRefusal",
@@ -16048,7 +16076,11 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         assert not check_doors.pairs(name)
         issues = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
         assert any(r.get("locationId") == "A01" and r["doorIndex"] == 1 for r in issues)
-        if case in ("omittedSkill", "citedSkill", "farCheck", "missingChecks", "nullChecks", "malformedChecks"):
+        differing_checks = {"masterCheck", "playCheck", "playNull", "playMissing", "differentChecks", "duringCall"}
+        if case in differing_checks or case in ("stale", "playLock", "playBit", "playType", "missingRoom"):
+            assert {r["locationId"] for r in issues if "roomCopyMismatch" in r["reasons"]} == {"A01", "A02"}
+        if case in differing_checks or case in ("omittedSkill", "citedSkill", "farCheck", "missingChecks",
+                                               "nullChecks", "malformedChecks"):
             assert {r["locationId"] for r in issues if "endpointDcChecks" in r["reasons"]} == {"A01", "A02"}
             assert not check_doors.for_turn(dict(module=name, worldConditions=dict(currentLocationId="A01"))).notes
         return
@@ -16106,7 +16138,7 @@ def test_generated_door_binding_keeps_independent_pair():
         assert [f["locationId"] for f in pair["faces"]] == ["A", "B"]
 
 
-@pytest.mark.parametrize("checked", ["middle", "end"])
+@pytest.mark.parametrize("checked", ["middle", "end", "mixedCopies"])
 def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, checked):
     import hashlib
     import json
@@ -16125,6 +16157,9 @@ def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, ch
         rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=[], doors=[door] * len(roads)))
     rooms[1 if checked == "middle" else 2]["dcChecks"] = ["Dexterity (Sleight of Hand) DC 14 to pick the gate."]
     (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    if checked == "mixedCopies":
+        rooms[2]["dcChecks"] = []
+        (folder / "areas/R001.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
     path = folder / "module_declaration.json"
     path.write_text(json.dumps(dict(format="neq-module-declaration", version=1, module=name)))
     before = path.read_bytes()
@@ -16150,4 +16185,5 @@ def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, ch
     assert hashlib.sha256(raw).hexdigest() == "413a129ade7594f92f0a93115cb0591527b26ba74bbb97256b1ed9aa9d62630a"
     pair, = json.loads(path.read_bytes())["doorPairs"]
     assert [f["locationId"] for f in pair["faces"]] == ["A01", "A02"]
-    assert issues == {("A02", 1): "endpointDcChecks", ("A03", 0): "endpointDcChecks"}
+    reason = ("endpointDcChecks", "roomCopyMismatch") if checked == "mixedCopies" else "endpointDcChecks"
+    assert issues == {("A02", 1): reason, ("A03", 0): reason}

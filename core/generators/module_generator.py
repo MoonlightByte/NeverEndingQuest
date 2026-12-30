@@ -2048,26 +2048,68 @@ def _ask_door_faces(packet, schema):
     return json.loads(choice.message.content, object_pairs_hook=unique)
 
 
-def _checked_door_sites(packet):
+def _door_copy_blocks(folder, master, rows):
+    """Match the game's playable copy. A master-only area is supported."""
+    from core.managers import check_doors
+
+    def signature(room):
+        # Preserve JSON types (true is not 1), field presence and slot order.
+        fields = ("doors", "dcChecks", "connectivity", "traps", "typedFacts")
+        return json.dumps({k: room[k] for k in fields if k in room}, sort_keys=True)
+
+    try:
+        _, live, played = check_doors._played_rooms(folder, master)
+        current = check_doors._read(master)["locations"]
+        by_id = {r["locationId"]: r for r in current}
+        if len(by_id) != len(current):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {r["locationId"]: ("roomCopyMismatch",) for r in rows}
+
+    blocked = {}
+    for room in rows:
+        loc = room["locationId"]
+        copies = [by_id.get(loc, {})]
+        if live is not None:
+            copies.append(played.get(loc, {}))
+        if any(signature(other) != signature(room) for other in copies):
+            reasons = ["roomCopyMismatch"]
+            if room.get("dcChecks") != [] or any(other.get("dcChecks") != [] for other in copies):
+                reasons.append("endpointDcChecks")
+            blocked[loc] = tuple(reasons)
+    return blocked
+
+
+def _door_blocks(packet, mismatches):
     # A room check has no typed link to its door. Only an explicitly empty
     # list rules out a governing skill, even when both votes say "none".
-    return {r["locationId"] for r in packet["rooms"] if r.get("dcChecks") != []}
+    blocked = {r["locationId"]: ("endpointDcChecks",) for r in packet["rooms"] if r.get("dcChecks") != []}
+    blocked.update(mismatches)
+    return blocked
 
 
-def _door_call_needed(packet, issues):
+def _door_reasons(blocked, sites):
+    reasons = sorted({reason for loc in sites for reason in blocked.get(loc, ())})
+    return reasons[0] if len(reasons) == 1 else tuple(reasons)
+
+
+def _door_call_needed(packet, issues, mismatches=()):
     # Keep every option in a mixed area: the full vote detects competing locks.
     options = packet["options"]
-    checked = _checked_door_sites(packet)
+    blocked = _door_blocks(packet, mismatches)
+    needed = False
     for face in options.values():
-        if face["locationId"] not in checked and any(
-                options[other]["locationId"] not in checked for other in face["opposites"]):
-            return True
-    for face in options.values():
-        issues[face["locationId"], face["doorIndex"]] = "endpointDcChecks"
-    return False
+        loc = face["locationId"]
+        others = [options[other]["locationId"] for other in face["opposites"]]
+        if loc not in blocked and any(other not in blocked for other in others):
+            needed = True
+            continue
+        sites = [loc] if loc in blocked else others
+        issues[loc, face["doorIndex"]] = _door_reasons(blocked, sites)
+    return needed
 
 
-def _door_candidates(packet, schema, answer, area_index, catalog, issues):
+def _door_candidates(packet, schema, answer, area_index, catalog, issues, mismatches=()):
     """Check the whole vote before dropping any method or counting usable edges."""
     options = packet["options"]
     if not options or not jsonschema.Draft7Validator(schema).is_valid(answer):
@@ -2095,7 +2137,7 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
         votes.append((ref, other, edge))
 
     uncertain = {loc for loc, _ in unassigned}
-    checked = _checked_door_sites(packet)
+    blocked = _door_blocks(packet, mismatches)
     positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
     candidates = []
     for ref, other, edge in votes:
@@ -2104,8 +2146,8 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues):
             current = options[side]
             vote = answer[side]
             slot = current["locationId"], current["doorIndex"]
-            if edge & checked:
-                issues[slot] = "endpointDcChecks"
+            if edge & blocked.keys():
+                issues[slot] = _door_reasons(blocked, edge)
                 continue
             if edges[edge] != 1 or edge & uncertain:
                 issues[slot] = "unresolvedLock"
@@ -2176,11 +2218,17 @@ def publish_door_pairs(folder, module, issues):
     for number, rows in enumerate(roster.values()):
         try:
             packet = _door_packet(rows, hidden, items)
-            if not _door_call_needed(packet, issues):
+            if not packet["options"]:
+                continue
+            master = sources[rows[0]["locationId"]][0]
+            mismatches = _door_copy_blocks(folder, master, rows)
+            if not _door_call_needed(packet, issues, mismatches):
                 continue
             schema = _door_schema(packet)
             answer = _ask_door_faces(packet, schema)
-            proposals = _door_candidates(packet, schema, answer, number, catalog, issues)
+            # A later read can veto another site, never clear an earlier disagreement.
+            mismatches.update(_door_copy_blocks(folder, master, rows))
+            proposals = _door_candidates(packet, schema, answer, number, catalog, issues, mismatches)
         except Exception:
             continue
         for pair in proposals:
@@ -2191,14 +2239,7 @@ def publish_door_pairs(folder, module, issues):
                 if invalid or len(slots) != 2:
                     continue
                 a, b = pair["faces"]
-                master = sources[a["locationId"]][0]
-                if master != sources[b["locationId"]][0]:
-                    continue
-                _, live, played = check_doors._played_rooms(folder, master)
-                if live is not None and any(
-                        played[f["locationId"]]["doors"] != rooms[f["locationId"]][1]["doors"]
-                        or played[f["locationId"]]["connectivity"].count(f["to"]) != 1
-                        for f in pair["faces"]):
+                if any(sources[f["locationId"]][0] != master for f in (a, b)):
                     continue
                 accepted.append(pair)
             except (KeyError, TypeError, ValueError, IndexError, OSError):

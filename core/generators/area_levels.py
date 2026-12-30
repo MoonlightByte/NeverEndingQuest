@@ -114,7 +114,7 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
             for door in doors:
                 issue = issues.get((door["locationId"], door["doorIndex"]))
                 if issue:
-                    door["reasons"].append(issue)
+                    door["reasons"].extend(issue if isinstance(issue, tuple) else (issue,))
         except Exception:
             doors = [dict(code="detectorFailed", detector="uncovered_doors")]
         if notes or repeats or losses or missing or doors:
