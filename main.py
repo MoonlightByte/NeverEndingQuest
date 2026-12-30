@@ -15881,8 +15881,7 @@ def _known_clarification_places(party_tracker_data, module_snapshot):
 
 
 def _clarify_destination_candidate(party_tracker_data, module_snapshot):
-    current_place, neighbours = _known_clarification_places(party_tracker_data, module_snapshot)
-    names = ([current_place] if current_place else []) + neighbours
+    _, names = _known_clarification_places(party_tracker_data, module_snapshot)
     question = "Where exactly do you want to go?"
     if names:
         question += " Places you know nearby: %s." % ", ".join(names[:_CLARIFY_PLACE_LIMIT])

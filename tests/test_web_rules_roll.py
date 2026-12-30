@@ -12553,3 +12553,36 @@ sys.stdout.buffer.write(("E %d\n" % len(b)).encode() + b)
         candidate = next(m for m in reversed(sent[16][1]) if m["role"] == "assistant")
         assert json.loads(candidate["content"])["narration"] == "draft 16"
         assert "why17" in str(sent[17]) and "why15" not in str(sent[17])
+
+
+@pytest.mark.parametrize("visited, expected", [
+    ("abc", " Places you know nearby: Tannery, North Landing."),
+    ("ab", " Places you know nearby: Tannery."),
+    ("a", ""),
+    ("", ""),
+    ("bc", " Places you know nearby: Tannery, North Landing."),
+    ("abcdef", " Places you know nearby: Tannery, North Landing, Old Kiln."),
+    ("bcdef", " Places you know nearby: Tannery, North Landing, Old Kiln, Market."),
+])
+def test_destination_fallback_offers_only_visited_neighbours(monkeypatch, visited, expected):
+    import json
+    import main
+    from core.nql import occupants
+
+    party = {"module": "Reed Isles", "worldConditions": {"currentLocationId": "a"}}
+    places = ["Fish Quay", "Tannery", "North Landing", "Old Kiln", "Market", "West Bank"]
+    snapshot = {"nodes": {k: {"location_name": v} for k, v in zip("abcdef", places)},
+                "edges": {"a": list("abbacdef")}}
+    live = {"map": {"visited": ["loc:Reed_Isles/" + k for k in visited]}}
+    monkeypatch.setattr(occupants, "_load", lambda _: live)
+    assert main._clarify_destination_candidate(party, snapshot) == json.dumps({
+        "narration": "Where exactly do you want to go?" + expected, "actions": []})
+
+
+def test_destination_fallback_without_map(monkeypatch):
+    import main
+    from core.nql import occupants
+
+    monkeypatch.setattr(occupants, "_load", Mock(side_effect=OSError))
+    assert main._clarify_destination_candidate({}, {}) == (
+        '{"narration": "Where exactly do you want to go?", "actions": []}')
