@@ -1596,6 +1596,138 @@ def test_an_unavailable_provider_gives_the_box_and_the_line_back_after_one_round
     assert back == [("A dwarf.", "lost_words")] * 2
 
 
+def _old_pending_interview(scoped, line):
+    # The actual 1.2.74 opening from seat 56, before the first guide reply and pending player line.
+    opening = ('{"task_purpose": "startup_character_interview", "selected_adventure": {"name": "Keep_of_Doom", '
+               '"display_name": "Keep Of Doom", "description": "Adventure module with 5 areas", '
+               '"level_range": {"min": 3, "max": 5}, "play_time": "Unknown", "path": "modules/Keep_of_Doom"}, '
+               '"instruction": "Continue the actual interview or begin with an identity question. '
+               'Old history is context, not proof of approval or saved state. Follow the current startup response contract."}')
+    module = json.loads(opening)["selected_adventure"]
+    talk = scoped.initialize_startup_conversation()
+    talk.append(dict(role="user", content="2"))
+    scoped._set_startup_progress(talk, phase="interview", module=module["name"])
+    scoped._append_contract(talk, "Previous guide contract")
+    talk.append(dict(role="system", content=opening))
+    claims = dict(_NO_CLAIMS, asks=["class_key"], options=_offer("class_key", "Wizard", "Rogue"))
+    talk.append(dict(role="assistant", content=_scoped_turn(SCOPED_BLANK, "Your hero?", claims)))
+    scoped._set_startup_progress(talk, phase="interview", module=module["name"])
+    talk.append(dict(role="user", content=line))
+    return talk, module
+
+
+@pytest.mark.parametrize("resent", ["I prefer scouting.", "Actually, I like magic."])
+def test_old_interview_keeps_its_pending_line_through_an_outage(scoped, monkeypatch, resent):
+    from web import shared_state
+    from utils import player_notice
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    line = "I prefer scouting."
+    talk, module = _old_pending_interview(scoped, line)
+    before = copy.deepcopy(talk)
+    calls, events = [], []
+
+    def model(task, *args, messages, **kwargs):
+        calls.append(copy.deepcopy(messages))
+        if len(calls) == 1:
+            raise LiveProviderCompletedError(task, dict(error_code="reissue_limit", disposition="deterministic",
+                                                       provider="openai", connection_class="service_error", outage=True))
+        assert len(calls) == 2
+        reply = types.SimpleNamespace(content=_scoped_turn(SCOPED_BLANK, "Tell me more."))
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=reply, finish_reason="stop")])
+
+    monkeypatch.setattr(scoped, "capture_and_fanout", model)
+    monkeypatch.setattr(player_notice, "show_player_notice", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: events.append(event) or True)
+    lines = [resent]
+
+    def player(*args):
+        if lines:
+            return lines.pop()
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", player)
+    with pytest.raises(scoped.StartupCancelled):
+        scoped.ai_character_interview(talk, module)
+    assert talk[:len(before)] == before
+    assert len(scoped._system_records(talk, "startup_character_interview")) == 1
+    assert [e["content"] for e in events if e["type"] == "input_suggestion"] == [line]
+    users = lambda ms: [m["content"] for m in ms if m["role"] == "user"]
+    expected = ["2", line] + ([resent] if resent != line else [])
+    assert list(map(users, calls)) == [["2", line], expected]
+    assert users(talk) == expected
+    for messages in calls:
+        note, = scoped._system_records(messages, "startup_current_note")
+        assert _HARD_3 not in note.get("engine_answer", [])
+        assert json.loads(messages[1]["content"])["instruction"].startswith(scoped.INTERVIEW_DIRECTION)
+        assert [m for m in messages if m["role"] == "assistant"] == [scoped._reply_words("Your hero?")]
+
+
+def test_old_interview_can_really_change_adventures(scoped, monkeypatch):
+    talk, module = _old_pending_interview(scoped, "Can we switch to High Keep?")
+    other = _adventure("High_Keep", 3, 5)
+    monkeypatch.setattr(scoped, "scan_available_modules", lambda: [module, other])
+    monkeypatch.setattr(scoped, "reset_foreign_save", lambda name: False)
+    calls = []
+    answers = iter([_change_turn("Switch.", other["name"]), _change_turn("High Keep it is!")])
+
+    def model(messages, *args, **kwargs):
+        calls.append(copy.deepcopy(messages))
+        return next(answers)
+
+    def end(*args):
+        raise EOFError
+
+    monkeypatch.setattr(scoped, "get_ai_response", model)
+    monkeypatch.setattr("builtins.input", end)
+    with pytest.raises(scoped.StartupCancelled):
+        scoped.create_new_character(talk, module)
+    assert [json.loads(m[1]["content"])["selected_adventure"] for m in calls] == [module, other]
+    assert [_engine_answers(m) for m in calls] == [[], [_HARD_3]]
+    assert scoped._startup_progress(talk)["module"] == other["name"]
+    assert [r["selected_adventure"] for r in scoped._system_records(talk, "startup_character_interview")] == [
+        module, other]
+
+
+def test_reconnect_keeps_the_old_card_and_new_delivery_is_narration_only(scoped, monkeypatch):
+    from collections import deque
+    from queue import Queue
+    from web import shared_state, web_interface as web
+
+    old = dict(type="narration", channel="main", message_id="msg-before-upgrade",
+               content="Your hero?\n\n- Wizard: what it means\n- Rogue: what it means")
+    cache = Path(web.MESSAGE_CACHE_FILE)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps([old]), encoding="utf-8")
+    monkeypatch.setattr(web, "message_cache", deque(maxlen=web.MESSAGE_CACHE_SIZE))
+    monkeypatch.setattr(web, "_message_cache_loaded", False)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    monkeypatch.setattr(shared_state, "_player_output_sink", None)
+    monkeypatch.setattr(web, "desktop_mode", lambda: True)
+    monkeypatch.setattr(web, "_OPERATOR_TOKEN", None)
+    monkeypatch.setattr(web, "_opening_action_notice", None)
+    monkeypatch.setattr(web, "_web_gameplay_paused", lambda: False)
+    monkeypatch.setattr(web, "_hero_gate", types.SimpleNamespace(slots=None, join=lambda *a: None))
+    delivered = []
+
+    class Replayed(Exception):
+        pass
+
+    def emit(event, data, **kwargs):
+        if event == "cached_messages":
+            delivered.extend(data)
+            raise Replayed
+
+    monkeypatch.setattr(web, "emit", emit)
+    with web.app.test_request_context("/"), pytest.raises(Replayed):
+        web.handle_connect()
+    assert delivered == [old]
+    reply = _scoped_turn(SCOPED_BLANK, "Your hero?", dict(_NO_CLAIMS, options=_offer("class_key", "Wizard", "Rogue")))
+    _run_scoped(scoped, monkeypatch, [reply], [])
+    assert web.game_output_queue.get_nowait()["content"] == "Your hero?"
+    assert [m["content"] for m in web.load_message_cache()] == [old["content"], "Your hero?"]
+
+
 def test_a_line_sent_before_the_guide_could_begin_is_answered_too(scoped, monkeypatch):
     steps = [_NO_FUNDS, _scoped_turn(SCOPED_BLANK, "Who are you?")]
     picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]
@@ -2149,6 +2281,7 @@ def test_a_complete_intent_shows_the_engine_built_summary_once(scoped, monkeypat
 def test_engine_prompt_rewrite_anchors_hold():
     # The game's T092 prompt is one plain text (#2090): no whole-sheet schema, and the parts the code adds stand whole.
     from utils import startup_prompt_builder as builder
+    assert builder.CREATION_WHO == builder.GUIDE_WHO
     engine = builder.build_character_creation_system_prompt(scoped=True)
     assert engine.startswith(builder.CREATION_WHO + builder._GUIDE_PROMPT) and "CHARACTER SCHEMA:" not in engine
     assert "The engine builds the whole character and computes every number." in engine
