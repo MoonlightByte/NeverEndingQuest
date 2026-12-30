@@ -12416,3 +12416,140 @@ def test_door_ways_operation_and_redraft(door_pair, request, monkeypatch, case):
                 expected = expected.replace('"A"', '"C"')
             assert messages[-1] == dict(role="system", content=expected + "\n" + check_doors._METHOD_RULE)
             assert all(not m["content"].startswith("Engine note: This locked door") for m in messages)
+
+
+@pytest.mark.parametrize("worker,fault", [
+    ("T084", "healthy"), ("T084", "expired"),
+    *[(task, error) for task in ("T084", "T085") for error in ("400", "503", "timeout")],
+])
+def test_restart_once_uncacheable_summary(door_pair, monkeypatch, tmp_path, worker, fault):
+    """Count payloads received by real pipes, including compression workers."""
+    import json
+    import subprocess
+    import sys
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import main
+    from core.ai.rolling_turn_ids import accept_player_turn
+    from core.combat import invocation
+    from core.npc import voice_context
+    from utils.capture import live_provider_call as live, review_restart as rr, waiting_child
+    from utils.compression.conversation_compressor_parallel import ParallelConversationCompressor
+
+    # These mock pipe answers must never reach the suite's capture writer.
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_CONFIG", str(tmp_path / "capture.json"))
+    # The unchanged short summary is never cached. Every ordinary pass
+    # therefore dispatches T084 from the compressor's thread pool.
+    child = r"""
+import json, pickle, sys
+from pathlib import Path
+p = pickle.loads(sys.stdin.buffer.read())
+w = p["request_kwargs"]
+task = w["task_id"]
+i = int(sys.argv[1])
+Path(str(i)).write_text(json.dumps([task, p["messages"]]))
+if task == "T067":
+    answer = dict(narration="draft " + str(i), actions=[])
+elif task == "T065":
+    answer = dict(valid=i == 19, reason="why" + str(i), category="other")
+else:
+    answer = dict(text="The mill (R01) was quiet on our last visit.")
+e = dict(correlation=p["correlation"], kind="success", content=json.dumps(answer),
+    task_id=task, provider="openai", model="m", usage={}, response_id="abc",
+    usage_invocation_id=w.get("_usage_invocation_id"), finish_reason="stop", sent_messages=None)
+if i == int(sys.argv[3]) and sys.argv[2] in ("400", "503", "timeout"):
+    disposition, name, status = {
+        "400": ("deterministic", "BadRequestError", 400),
+        "503": ("retryable_http", "ServiceUnavailableError", 503),
+        "timeout": ("retryable_transport", "APITimeoutError", None),
+    }[sys.argv[2]]
+    e.update(kind="error", content=None, disposition=disposition, error_class=name, http_status=status)
+b = pickle.dumps(e)
+sys.stdout.buffer.write(("E %d\n" % len(b)).encode() + b)
+"""
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda *a: None)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(main, "current_location_data",
+                        lambda *a, **kw: dict(door_pair.rooms[0], description="A mill."))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(waiting_child, "take", lambda *a: None)
+    monkeypatch.setattr(waiting_child, "prepare", lambda *a, **kw: None)
+    cycle = [worker, "T067"] + ([worker] if worker == "T085" else []) + ["T065"]
+    fail_at = 5 * len(cycle) - (2 if worker == "T084" else 1)
+    children, threads, reentered = [], [], []
+
+    def start(*args, **kwargs):
+        children.append(rr.active())
+        return subprocess.Popen([sys.executable, "-c", child, str(len(children)), fault, str(fail_at)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    monkeypatch.setattr(live, "_start_child", start)
+    launch = threading.Thread.start
+
+    def trace(thread, *args, **kwargs):
+        if rr.active():
+            threads.append(thread.name)
+        return launch(thread, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "start", trace)
+
+    def watch(obj, name):
+        original = getattr(obj, name)
+
+        def observed(*args, **kwargs):
+            if rr.active():
+                reentered.append(name)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(obj, name, observed)
+
+    watch(ParallelConversationCompressor, "process_conversation_history")
+    watch(voice_context, "inject_voice_context")
+    watch(waiting_child, "prepare")
+    begin = rr.ReviewRestart.begin
+
+    def at_boundary(review, stock):
+        started = begin(review, stock)
+        assert len(children) == 5 * len(cycle)
+        assert scope.provider_failed.is_set() == (fault in ("400", "503", "timeout"))
+        assert started == (fault in ("healthy", "expired"))
+        if fault == "expired":
+            review.deadline = 0
+        return started
+
+    monkeypatch.setattr(rr.ReviewRestart, "begin", at_boundary)
+    history = [dict(role="system", content="Rules\n=== LOCATION SUMMARY ===\n\n"
+                    "The mill (R01) was quiet on our last visit."), accept_player_turn("Look", "Look", scope)]
+    if worker == "T085":
+        # Keep the fixture at one request per pass despite the deliberately
+        # unusable location block. Dispatch through the real second pool path.
+        from functools import partial
+        from utils.compression import conversation_compressor_parallel as compression
+        monkeypatch.setattr(compression, "compress_location", partial(compression.compress_location, max_retries=0))
+        history[0] = dict(role="assistant", content='Current Location:\n{"locationId":"R01"}')
+    result = main._review_dm_candidate(
+        None, accepted_history=history, player_input="Look", party=json.loads(Path("party_tracker.json").read_bytes()),
+        validation_prompt="Validate", npc_voice_batch=SimpleNamespace(results=()),
+        invocation_claim=SimpleNamespace(logical_invocation_id="a"), live_turn_scope=scope,
+        path_manager=None, location_graph=None, module_snapshot=dict(module_name=door_pair.module, nodes={}, edges={},
+        validation_errors=[], source_records=[], read_errors=[]), campaign_end=False, turn_roster={},
+        player_turn=True, restart_allowed=True)
+    stopped = fault != "healthy"
+    sent = [json.loads(Path(str(i + 1)).read_bytes()) for i in range(len(children))]
+    assert [task for task, _ in sent] == cycle * 5 + ["T067", "T065"] * (0 if stopped else 2)
+    assert not (tmp_path / "capture").exists() and not (tmp_path / "capture.json").exists()
+    assert not reentered and not hasattr(scope, "restart_owner")
+    assert threads == ["live-provider-request", "live-provider-reader"] * (0 if stopped else 4)
+    assert result["status"] == ("review_exhausted" if stopped else "accepted")
+    if not stopped:
+        assert sent[15] == sent[1]
+        candidate = next(m for m in reversed(sent[16][1]) if m["role"] == "assistant")
+        assert json.loads(candidate["content"])["narration"] == "draft 16"
+        assert "why17" in str(sent[17]) and "why15" not in str(sent[17])
