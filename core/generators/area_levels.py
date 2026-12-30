@@ -91,6 +91,16 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
             raise
         except Exception as exc:
             warning(f"MODULE_DECLARATION: optional finds unavailable ({type(exc).__name__})", category="module_creation")
+        issues = {}
+        if location_declarations is not None:
+            try:
+                from core.generators.module_generator import publish_door_pairs
+
+                publish_door_pairs(folder, module, issues)
+            except ReadOnlySaveStop:
+                raise
+            except Exception:
+                pass  # Unbound slots are reported below even when no answer was available.
         try:
             from core.generators.module_generator import item_discovery
 
@@ -101,6 +111,10 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
             from core.generators.module_generator import uncovered_doors
 
             doors = list(uncovered_doors(folder))
+            for door in doors:
+                issue = issues.get((door["locationId"], door["doorIndex"]))
+                if issue:
+                    door["reasons"].append(issue)
         except Exception:
             doors = [dict(code="detectorFailed", detector="uncovered_doors")]
         if notes or repeats or losses or missing or doors:

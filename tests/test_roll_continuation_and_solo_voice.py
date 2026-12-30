@@ -15885,3 +15885,156 @@ def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
                       hidden="hiddenOrRepeatedFace", badSecond="invalidPair", badIndex="invalidFace")[case]
         assert rows == [dict(code="uncoveredDoor", areaId="R001", locationId=x, doorIndex=3, reasons=[reason])
                         for x in ("A01", "A02")]
+
+
+@pytest.mark.parametrize("case", [
+    "both", "single", "key", "unknownKey", "ambiguousKey", "unequalKeys", "oneWay", "repeatRoad",
+    "hidden", "secret", "trapped", "trapRecord", "unlocked", "missingDC", "nameless", "stale",
+    "skill", "conditional", "unclear", "badStat", "badRef", "notReciprocal", "missing", "malformed",
+    "partial", "providerFailure", "ceiling", "otherProvider", "duplicateEdge", "preexisting",
+])
+def test_generated_door_binding(tmp_path, monkeypatch, case):
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+    from core.managers import check_doors
+    from utils import build_inputs
+    from utils.capture import live_provider_call as live
+    from utils.openai_usage_tracker import module_build_usage_scope
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    (tmp_path / "party_tracker.json").write_text(json.dumps(dict(module=name, partyMembers=["Alix"], partyNPCs=[])))
+    (tmp_path / "characters").mkdir(exist_ok=True)
+    (tmp_path / "characters/alix.json").write_text('{"name":"Alix","equipment":[]}')
+    path = folder / "module_declaration.json"
+    decl = json.loads(path.read_bytes())
+    if case == "hidden":
+        decl["hiddenWays"] = [{"from": "A02", "to": "A01"}]
+    if case == "preexisting":
+        decl["doorPairs"] = []
+    path.write_text(json.dumps(decl))
+    pack = maker.item_pack(name)
+    pack["items"] = [dict(itemKey="iron_ring", name="Iron Ring", description="A flat iron ring.",
+                          kind="miscellaneous", magical=False, consumable=False, equipment=None, heal=None)]
+    if case == "ambiguousKey":
+        pack["items"].append(dict(pack["items"][0], itemKey="other_ring"))
+    (folder / "module_items.json").write_text(json.dumps(pack))
+    area = json.loads((folder / "areas/R001_BU.json").read_bytes())
+    for place in area["locations"]:
+        place.setdefault("connectivity", [])
+    a, b = area["locations"][:2]
+    for i, (room, dest) in enumerate(((a, "A02"), (b, "A01"))):
+        door = dict(name=("Copper Grate", "Bolted Screen")[i], type="regular", locked=True,
+                    trapped=False, trap="", keyname="", lockDC=12+i, breakDC=16+i)
+        if case in ("key", "ambiguousKey", "unequalKeys"):
+            door["keyname"] = ("Iron Ring", "Key: Iron Ring")[i]
+        if case == "unknownKey":
+            door["keyname"] = "iron ring"
+        if case == "single" and i == 0:
+            door["lockDC"] = 0
+        room.update(doors=[dict(door, locked=False), door], connectivity=[dest], dcChecks=["An authored check."])
+        if case == "duplicateEdge":
+            room["doors"].append(dict(door))
+    if case == "oneWay":
+        b["connectivity"] = []
+    if case == "repeatRoad":
+        b["connectivity"] *= 2
+    if case == "secret":
+        b["doors"][0]["type"] = "hidden"
+    b["doors"][1].update({
+        "trapped": dict(trapped=True), "trapRecord": dict(trap="Wire"), "unlocked": dict(locked=False),
+        "missingDC": dict(lockDC=0, breakDC=0), "nameless": dict(name=""), "unequalKeys": dict(keyname=""),
+    }.get(case, {}))
+    (folder / "areas/R001_BU.json").write_text(json.dumps(area))
+    if case == "stale":
+        b["doors"][1]["lockDC"] += 1
+    (folder / "areas/R001.json").write_text(json.dumps(area))
+    before = {f: f.read_bytes() for f in folder.rglob("*.json")}
+    calls = []
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "gemini" if case == "otherProvider" else "openai")
+    if case == "ceiling":
+        scope = live.BuildProviderScope(ceiling=0)
+        monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+
+    def answer(task, client, **kw):
+        calls.append((task, kw))
+        if case == "providerFailure":
+            usage.connection.record_failure("no_answer", "openai", reissued=True)
+            raise TimeoutError
+        if case == "missing":
+            return None
+        options = json.loads(kw["messages"][1]["content"])["options"]
+        votes = {}
+        for ref, offer in options.items():
+            votes[ref] = dict(opposite=offer["opposites"][int(ref[1:]) % 2] if case == "duplicateEdge"
+                              else offer["opposites"][0])
+            for method in offer["methods"]:
+                votes[ref][method] = dict(checkRef="R0_0", choice=maker._DOOR_STATS[method])
+        if case in ("skill", "conditional", "unclear", "badStat"):
+            votes["F2"]["pick"]["choice"] = case
+        if case == "badRef":
+            votes["F2"]["force"]["checkRef"] = "R7_0"
+        if case == "notReciprocal":
+            votes["F2"]["opposite"] = "none"
+        if case == "partial":
+            del votes["F1"]["force"]
+        text = "{" if case == "malformed" else json.dumps(votes)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", answer)
+    with module_build_usage_scope() as usage:
+        usage.connection.armed = True
+        write_area_levels(folder, name, location_declarations={})
+        assert usage.connection.stopped_class is None
+    if case == "ceiling":
+        assert scope.end_reason is None
+    expected_call = case in {"both", "single", "key", "secret", "stale", "skill", "conditional", "unclear",
+                             "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
+                             "providerFailure", "duplicateEdge"}
+    assert len(calls) == int(expected_call)
+    if calls:
+        assert calls[0][0] == "T026" and calls[0][1]["_single_attempt"] is True
+    assert all(p.read_bytes() == raw for p, raw in before.items() if p != path)
+    if case not in ("both", "single", "key"):
+        assert path.read_bytes() == before[path]
+        assert not check_doors.pairs(name)
+        issues = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
+        assert any(r.get("locationId") == "A01" and r["doorIndex"] == 1 for r in issues)
+        return
+    result = json.loads(path.read_bytes())
+    pair, = result.pop("doorPairs")
+    assert result == decl
+    assert pair.get("keyCatalogIds", []) == (["itemdef:module/" + pack["namespace"] + "/iron_ring"] if case == "key" else [])
+    assert not list(maker.uncovered_doors(folder))
+    faces = check_doors.pairs(name)[pair["id"]]["faces"]
+    for i, here in enumerate(("A01", "A02")):
+        face = faces[here]
+        assert face["doorIndex"] == 1 and face["methods"]["force"] == dict(stat="check:strength", dc=16+i)
+        both = i == 1 or case != "single"
+        if both:
+            assert face["methods"]["pick"] == dict(stat="check:dexterity", dc=12+i)
+        turn = check_doors.for_turn(dict(module=name, worldConditions=dict(currentLocationId=here)))
+        assert len(turn.notes) == 1 + int(both)
+        if both:
+            assert turn.notes[1]["content"] == check_doors._ways(face["methods"], case == "key")
+
+
+def test_generated_door_binding_keeps_independent_pair():
+    from core.generators import module_generator as maker
+
+    rooms = []
+    door = dict(type="heavy", name="Gate", locked=True, trapped=False, trap="", keyname="", breakDC=12, lockDC=14)
+    for loc, roads in (("A", ["B"]), ("B", ["A", "C"]), ("C", ["B"])):
+        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=["A check"], doors=[door] * len(roads)))
+    packet = maker._door_packet(rooms, [], [])
+    votes = {ref: dict(opposite=opposite, force=dict(choice="check:strength", checkRef="none"),
+                       pick=dict(choice="check:dexterity", checkRef="none"))
+             for ref, opposite in zip(packet["options"], ["F2", "F1", "F4", "F3"])}
+    for fault in ("skill", "conditional", "malformed", "wrongSite"):
+        votes["F3"]["pick"] = dict(choice=fault, checkRef="none")
+        if fault == "wrongSite":
+            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="R0_0")
+        pair, = maker._door_candidates(packet, maker._door_schema(packet), votes, 1, {}, {})
+        assert [f["locationId"] for f in pair["faces"]] == ["A", "B"]

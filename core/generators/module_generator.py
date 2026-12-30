@@ -1932,6 +1932,231 @@ def publish_search_finds(folder, module, sidecar, normalization):
         _write_typed_loot({path: candidate}, folder, path)
 
 
+# The optional T026 follow-up sees only final, numbered rooms. Its response
+# cannot edit the room writer's output, the catalog, routes or difficulty.
+_DOOR_SYSTEM = (
+    "Identify the two faces of each physical door from the supplied options only. "
+    "Choose the opposite face in both directions or none when uncertain. Adjacency or equal DCs alone do not identify a door. "
+    "For each offered method check both rooms, including dcChecks. Give the check reference when a row governs that method, otherwise none. "
+    "Choose the plain ability only for an ordinary check. A named skill, including Dexterity (Sleight of Hand), is skill even if its ability and DC match. "
+    "Use conditional for another requirement or cost, and unclear for doubt. Do not change the room or supply DCs."
+)
+_DOOR_STATS = {"force": "check:strength", "pick": "check:dexterity"}
+
+
+def _door_packet(rooms, hidden, items):
+    fields = ("locationId", "name", "connectivity", "description", "accessibility",
+              "dmInstructions", "features", "dcChecks")
+    labels = {}
+    for item in items:
+        for literal in (item["name"], "Key: " + item["name"]):
+            labels.setdefault(literal, []).append(item["itemKey"])
+    rows, refs, faces, roads = [], {}, {}, {}
+    for i, room in enumerate(rooms):
+        loc = room["locationId"]
+        roads[loc] = room["connectivity"]
+        row = {k: room[k] for k in fields if k in room}
+        row["doors"] = [dict(doorIndex=j, **door) for j, door in enumerate(room.get("doors", []))]
+        rows.append(row)
+        for j in range(len(room.get("dcChecks", []))):
+            refs[f"R{i}_{j}"] = dict(locationId=loc, dcCheckIndex=j)
+        for door in row["doors"]:
+            if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
+                    or door.get("trapped") is not False or door.get("trap") != "" or not door["name"].strip()):
+                continue
+            keys = [None] if door["keyname"] == "" else labels.get(door["keyname"], [])
+            methods = [m for m, field in (("force", "breakDC"), ("pick", "lockDC"))
+                       if type(door[field]) is int and door[field] > 0]
+            if len(keys) == 1 and methods:
+                faces[f"F{len(faces)+1}"] = dict(locationId=loc, doorIndex=door["doorIndex"],
+                                                itemKey=keys[0], methods=methods)
+    secret = {(h["from"], h["to"]) for h in hidden}
+    options = {}
+    for ref, face in faces.items():
+        x = face["locationId"]
+        opposites = []
+        for other, candidate in faces.items():
+            y = candidate["locationId"]
+            if (x != y and face["itemKey"] == candidate["itemKey"]
+                    and roads[x].count(y) == roads[y].count(x) == 1
+                    and (x, y) not in secret and (y, x) not in secret):
+                opposites.append(other)
+        if opposites:
+            options[ref] = dict(face, opposites=opposites)
+    catalog = [{k: item[k] for k in ("itemKey", "name", "description")} for item in items]
+    return dict(rooms=rows, hiddenWays=hidden, catalog=catalog, checkRefs=refs, options=options)
+
+
+def _door_schema(packet):
+    def obj(fields):
+        return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
+
+    def enum(*choices):
+        return dict(type="string", enum=list(choices))
+
+    options = packet["options"]
+    if not options:
+        return obj({"result": enum("noEligibleFaces")})
+    fields = {}
+    for ref, face in options.items():
+        sites = {options[f]["locationId"] for f in [ref, *face["opposites"]]}
+        refs = [key for key, check in packet["checkRefs"].items() if check["locationId"] in sites]
+        choices = dict(opposite=enum("none", *face["opposites"]))
+        for method in face["methods"]:
+            choices[method] = obj(dict(checkRef=enum("none", *refs),
+                                       choice=enum(_DOOR_STATS[method], "skill", "conditional", "unclear")))
+        fields[ref] = obj(choices)
+    return obj(fields)
+
+
+def _ask_door_faces(packet, schema):
+    from model_config import resolve_callsite_config
+    from utils.build_inputs import build_provider
+    from utils.capture.live_provider_call import BuildProviderScope, get_live_provider_scope
+    from utils.openai_usage_tracker import provisional_module_request
+
+    provider = build_provider()
+    if provider != "openai":
+        return None
+    # Publication is serial. Do not attempt a claim at the build ceiling:
+    # even a refused claim there stops publication.
+    scope = get_live_provider_scope()
+    if isinstance(scope, BuildProviderScope) and scope.provider_generations >= scope.bound:
+        return None
+    messages = [dict(role="system", content=_DOOR_SYSTEM),
+                dict(role="user", content=json.dumps(packet, ensure_ascii=True, separators=(",", ":")))]
+    form = dict(type="json_schema", name="door_pairs", schema=schema, strict=True)
+    with provisional_module_request():
+        response = capture_and_fanout(
+            "T026", api_client.create_completion, messages=messages, response_format=form,
+            _request_provider=provider, _single_attempt=True, temperature=None,
+            **resolve_callsite_config("T026", provider))
+    return json.loads(response.choices[0].message.content)
+
+
+def _door_candidates(packet, schema, answer, area_index, catalog, issues):
+    """Validate each side separately. An exception on either side withholds both."""
+    options = packet["options"]
+    if not isinstance(answer, dict) or answer.keys() - options.keys():
+        return []
+    candidates = []
+    for ref, face in options.items():
+        selection = answer.get(ref)
+        if not isinstance(selection, dict):
+            continue
+        other = selection.get("opposite")
+        if other not in face["opposites"] or ref > other:
+            continue
+        sides = (ref, other)
+        sites = {options[k]["locationId"] for k in sides}
+        faces = []
+        for side in sides:
+            current = options[side]
+            vote = answer.get(side)
+            if (not jsonschema.Draft7Validator(schema["properties"][side]).is_valid(vote)
+                    or vote["opposite"] != (other if side == ref else ref)):
+                break
+            methods = []
+            for method in current["methods"]:
+                rec = vote[method]
+                check = rec["checkRef"]
+                if check != "none" and packet["checkRefs"][check]["locationId"] not in sites:
+                    break
+                stat = rec["choice"]
+                if stat != _DOOR_STATS[method]:
+                    issues[(current["locationId"], current["doorIndex"])] = stat
+                    break
+                methods.append(dict(id=method, stat=stat))
+            if len(methods) != len(current["methods"]):
+                break
+            faces.append(dict(locationId=current["locationId"], doorIndex=current["doorIndex"],
+                              to=options[vote["opposite"]]["locationId"], methods=methods))
+        if len(faces) != 2:
+            continue
+        faces.sort(key=lambda f: f["locationId"])
+        positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
+        suffix = "_".join(f"{positions[f['locationId']]}.{f['doorIndex']}" for f in faces)
+        pair = dict(id=f"d{area_index}_{suffix}", generation=1, faces=faces)
+        if face["itemKey"] is not None:
+            pair["keyCatalogIds"] = [catalog[face["itemKey"]]]
+        candidates.append(pair)
+    edges = Counter(tuple(f["locationId"] for f in p["faces"]) for p in candidates)
+    return [p for p in candidates if edges[tuple(f["locationId"] for f in p["faces"])] == 1]
+
+
+def publish_door_pairs(folder, module, issues):
+    """Both makers, after normalization. Never replace an existing door ledger."""
+    from core.managers import check_doors
+    from core.nql import item_catalog
+    from core.validation.module_items import PACK_FILE
+    from utils.quest_leads import _secret_door
+
+    folder = folder.absolute()
+    path = folder / "module_declaration.json"
+    if not path.is_file() or folder.name != module:
+        return
+    doc = json.loads(path.read_bytes())
+    if "doorPairs" in doc or doc.get("module") != module:
+        return
+    roster = _creator_roster(folder)
+    rooms = {r["locationId"]: (area, r) for area, rows in roster.items() for r in rows}
+    hidden = doc.get("hiddenWays", [])
+    if not isinstance(hidden, list) or any(
+            not isinstance(edge.get(end), str) for edge in hidden for end in ("from", "to")):
+        return
+    # Match the atlas fallback without asserting that an undeclared edge is public.
+    uncertain = {loc for loc, (_, room) in rooms.items()
+                 if "hiddenWays" not in doc and _secret_door({"location_data": room})}
+    items, catalog = [], {}
+    pack_path = folder / PACK_FILE
+    if pack_path.exists():
+        pack = json.loads(pack_path.read_bytes())
+        result = item_catalog._module_entries(pack, str(pack_path), None)
+        if result[0] != "ok" or not _unique_find_namespace(folder, pack["namespace"]):
+            return
+        items = pack["items"]
+        catalog = {item["itemKey"]: item["id"] for item in result[2]}
+        if len(catalog) != len(items):
+            return
+    sources = check_doors._rooms(folder)
+    accepted = []
+    for number, rows in enumerate(roster.values()):
+        try:
+            packet = _door_packet(rows, hidden, items)
+            if not packet["options"]:
+                continue
+            schema = _door_schema(packet)
+            answer = _ask_door_faces(packet, schema)
+            proposals = _door_candidates(packet, schema, answer, number, catalog, issues)
+        except Exception:
+            continue
+        for pair in proposals:
+            if any(face["locationId"] in uncertain for face in pair["faces"]):
+                continue
+            try:
+                slots, invalid = _door_coverage(folder, rooms, dict(doc, doorPairs=[pair]))
+                if invalid or len(slots) != 2:
+                    continue
+                a, b = pair["faces"]
+                master = sources[a["locationId"]][0]
+                if master != sources[b["locationId"]][0]:
+                    continue
+                _, live, played = check_doors._played_rooms(folder, master)
+                if live is not None and any(
+                        played[f["locationId"]]["doors"] != rooms[f["locationId"]][1]["doors"]
+                        or played[f["locationId"]]["connectivity"].count(f["to"]) != 1
+                        for f in pair["faces"]):
+                    continue
+                accepted.append(pair)
+            except (KeyError, TypeError, ValueError, IndexError, OSError):
+                continue
+    if accepted:
+        candidate = dict(doc, doorPairs=accepted)
+        slots, invalid = _door_coverage(folder, rooms, candidate)
+        if not invalid and len(slots) == 2 * len(accepted):
+            _write_typed_loot({path: candidate}, folder, path)
+
+
 def _door_coverage(folder, rooms, doc):
     """Only count a usable declaration. The game rejects the whole list on a bad pair."""
     from core.managers.check_doors import _face
