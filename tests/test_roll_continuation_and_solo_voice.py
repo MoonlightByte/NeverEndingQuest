@@ -15834,3 +15834,54 @@ def test_search_here_discard_failure_does_not_refuse_load(quay, monkeypatch):
     checks_state.discard_search_work.assert_called_once()
     assert q.s.turn(q.party) is None and not q.s.acknowledgments_due()
     assert q.start() is False and not q.read(q.sheet)["equipment"]
+
+
+@pytest.mark.parametrize("case", ["ordinary", "named", "zero", "pair", "badIndex", "hidden", "key", "badSecond", "exception"])
+def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
+    import json
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    master = folder / "areas/R001_BU.json"
+    doc = json.loads(master.read_bytes())
+    faces = []
+    for room, other in zip(doc["locations"], ["A02", "A01"]):
+        d = dict(name="Grate", type="regular", trapped=False, locked=True, lockDC=0 if case == "zero" else 13,
+                 breakDC=0, keyname="Latch" if case == "named" else "")
+        room.update(doors=[dict(d, locked=False), dict(d, type="secret"), dict(d, trapped=True), d],
+                    connectivity=[other])
+        faces.append(dict(locationId=room["locationId"], to=other, doorIndex=3,
+                          methods=[dict(id="pick", stat="check:dexterity")]))
+    master.write_text(json.dumps(doc))
+    path = folder / "module_declaration.json"
+    decl = json.loads(path.read_bytes())
+    pair = dict(id="gate", faces=faces)
+    if case in ("pair", "badIndex", "hidden", "key", "badSecond"):
+        decl["doorPairs"] = [pair]
+    if case == "badIndex":
+        faces[1]["doorIndex"] = 99
+    if case == "hidden":
+        decl["hiddenWays"] = [{"from": "A02", "to": "A01"}]
+    if case == "badSecond":
+        decl["doorPairs"].append(pair)
+    if case == "key":
+        pair["keyCatalogIds"] = ["itemdef:module/fake/latch"]
+    if case == "exception":
+        monkeypatch.setattr(maker, "uncovered_doors", lambda *_: 1/0)
+    path.write_text(json.dumps(decl))
+    before = master.read_bytes(), path.read_bytes()
+    write_area_levels(folder, name)
+    assert before == (master.read_bytes(), path.read_bytes())
+    report = folder / "validation_report.json"
+    rows = json.loads(report.read_bytes()).get("doorAdvisories", []) if report.exists() else []
+    if case == "pair":
+        assert rows == []
+    elif case == "exception":
+        assert rows == [dict(code="detectorFailed", detector="uncovered_doors")]
+    else:
+        reason = dict(named="namedAlternative", zero="noPositiveDC", ordinary="noUsablePair", key="unknownKey",
+                      hidden="hiddenOrRepeatedFace", badSecond="invalidPair", badIndex="invalidFace")[case]
+        assert rows == [dict(code="uncoveredDoor", areaId="R001", locationId=x, doorIndex=3, reasons=[reason])
+                        for x in ("A01", "A02")]

@@ -1932,6 +1932,88 @@ def publish_search_finds(folder, module, sidecar, normalization):
         _write_typed_loot({path: candidate}, folder, path)
 
 
+def _door_coverage(folder, rooms, doc):
+    """Only count a usable declaration. The game rejects the whole list on a bad pair."""
+    from core.managers.check_doors import _face
+    from core.validation.module_hazards import _validators
+
+    if not doc.get("doorPairs"):
+        return set(), None
+    if not _validators("doorPairs")[0].is_valid({k: doc.get(k) for k in ("format", "version", "doorPairs")}):
+        return set(), "invalidDeclaration"
+    hidden = {(r["from"], r["to"]) for r in doc.get("hiddenWays", [])}
+    ids, edges, slots, covered = set(), set(), set(), set()
+    catalog = None
+    for pair in doc["doorPairs"]:
+        a, b = pair["faces"]
+        x, y = a["locationId"], b["locationId"]
+        if (x == y or a["to"] != y or b["to"] != x or pair["id"] in ids
+                or x not in rooms or y not in rooms or rooms[x][0] != rooms[y][0]):
+            return set(), "invalidPair"
+        ids.add(pair["id"])
+        keys = pair.get("keyCatalogIds", [])
+        if keys:
+            from core.nql import item_catalog
+            from core.validation.module_items import PACK_FILE
+
+            if catalog is None:
+                path = folder / PACK_FILE
+                if not path.is_file():
+                    return set(), "unknownKey"
+                pack = json.loads(path.read_bytes())
+                result = item_catalog._module_entries(pack, str(path), None)
+                if result[0] != "ok" or not _unique_find_namespace(folder, pack["namespace"]):
+                    return set(), "unknownKey"
+                catalog = {r["id"] for r in result[2]}
+            if not set(keys) <= catalog:
+                return set(), "unknownKey"
+        shown = True
+        current = set()
+        for face in (a, b):
+            loc, index = face["locationId"], face["doorIndex"]
+            edge = (loc, face["to"])
+            if edge in hidden or edge in edges or (loc, index) in slots:
+                return set(), "hiddenOrRepeatedFace"
+            edges.add(edge)
+            slots.add((loc, index))
+            current.add((loc, index))
+            room = rooms[loc][1]
+            try:
+                _face(face, room)
+            except (KeyError, IndexError, TypeError, ValueError):
+                return set(), "invalidFace"
+            door = room["doors"][index]
+            if not door.get("name", "").strip() or (not keys and door.get("keyname") != ""):
+                shown = False
+        if shown:
+            covered.update(current)
+    return covered, None
+
+
+def uncovered_doors(folder):
+    """Report final authored slots only. No inference from names, prose or adjacency."""
+    rooms = {r["locationId"]: (area, r) for area, rows in _creator_roster(folder).items() for r in rows}
+    path = folder / "module_declaration.json"
+    doc = json.loads(path.read_bytes()) if path.exists() else {}
+    covered, invalid = _door_coverage(folder, rooms, doc)
+    for loc, (area, room) in rooms.items():
+        for index, door in enumerate(room.get("doors", [])):
+            if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
+                    or door.get("trapped") is not False or (loc, index) in covered):
+                continue
+            reasons = []
+            if invalid:
+                reasons.append(invalid)
+            if not door.get("name", "").strip():
+                reasons.append("missingLabel")
+            if door.get("keyname") != "":
+                reasons.append("namedAlternative")
+            if not any(type(dc) is int and dc > 0 for dc in (door.get("lockDC"), door.get("breakDC"))):
+                reasons.append("noPositiveDC")
+            yield dict(code="uncoveredDoor", areaId=area, locationId=loc, doorIndex=index,
+                       reasons=reasons or ["noUsablePair"])
+
+
 def item_discovery(folder):
     """The advisory remains independent of optional placement evidence."""
     for place, key, uses in _stock_without_discovery(folder):
