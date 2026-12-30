@@ -2029,59 +2029,89 @@ def _ask_door_faces(packet, schema):
     with provisional_module_request():
         response = capture_and_fanout(
             "T026", api_client.create_completion, messages=messages, response_format=form,
-            _request_provider=provider, _single_attempt=True, temperature=None,
+            _request_provider=provider, _single_attempt=True, require_terminal=True, temperature=None,
             **resolve_callsite_config("T026", provider))
-    return json.loads(response.choices[0].message.content)
+    if len(response.choices) != 1:
+        return None
+    choice = response.choices[0]
+    if (getattr(choice, "finish_reason", None) != "stop" or getattr(choice.message, "refusal", None)
+            or getattr(response, "incomplete_reason", None)):
+        return None
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate door answer key")
+        return result
+
+    return json.loads(choice.message.content, object_pairs_hook=unique)
 
 
 def _door_candidates(packet, schema, answer, area_index, catalog, issues):
-    """Validate each side separately. An exception on either side withholds both."""
+    """Check the whole vote before dropping any method or counting usable edges."""
     options = packet["options"]
-    if not isinstance(answer, dict) or answer.keys() - options.keys():
+    if not options or not jsonschema.Draft7Validator(schema).is_valid(answer):
         return []
-    candidates = []
+    # The engine remembers one state per road. Even a vote that later fails
+    # method checks claims its road. An unassigned lock has no typed road.
+    hidden_sites = {loc for way in packet["hiddenWays"] for loc in (way["from"], way["to"])}
+    unassigned = {(room["locationId"], door["doorIndex"])
+                  for room in packet["rooms"] for door in room["doors"]
+                  if door["locked"] is True and not (
+                      door["type"] in ("secret", "hidden") and room["locationId"] in hidden_sites)}
+    edges = Counter()
+    votes = []
     for ref, face in options.items():
-        selection = answer.get(ref)
-        if not isinstance(selection, dict):
+        other = answer[ref]["opposite"]
+        if other == "none":
             continue
-        other = selection.get("opposite")
-        if other not in face["opposites"] or ref > other:
+        if answer[other]["opposite"] != ref:
+            return []
+        unassigned.discard((face["locationId"], face["doorIndex"]))
+        if ref > other:
             continue
-        sides = (ref, other)
-        sites = {options[k]["locationId"] for k in sides}
+        edge = frozenset((face["locationId"], options[other]["locationId"]))
+        edges[edge] += 1
+        votes.append((ref, other, edge))
+
+    uncertain = {loc for loc, _ in unassigned}
+    positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
+    candidates = []
+    for ref, other, edge in votes:
         faces = []
-        for side in sides:
+        for side in (ref, other):
             current = options[side]
-            vote = answer.get(side)
-            if (not jsonschema.Draft7Validator(schema["properties"][side]).is_valid(vote)
-                    or vote["opposite"] != (other if side == ref else ref)):
-                break
+            vote = answer[side]
+            slot = current["locationId"], current["doorIndex"]
+            if edges[edge] != 1 or edge & uncertain:
+                issues[slot] = "unresolvedLock"
+                continue
             methods = []
             for method in current["methods"]:
                 rec = vote[method]
-                check = rec["checkRef"]
-                if check != "none" and packet["checkRefs"][check]["locationId"] not in sites:
-                    break
                 stat = rec["choice"]
                 if stat != _DOOR_STATS[method]:
-                    issues[(current["locationId"], current["doorIndex"])] = stat
+                    issues[slot] = stat
+                    break
+                # dcChecks rows are text. A reference identifies a row but
+                # cannot prove its stat. Only an explicit no-row vote qualifies.
+                if rec["checkRef"] != "none":
+                    issues[slot] = "unverifiedCheck"
                     break
                 methods.append(dict(id=method, stat=stat))
-            if len(methods) != len(current["methods"]):
-                break
-            faces.append(dict(locationId=current["locationId"], doorIndex=current["doorIndex"],
-                              to=options[vote["opposite"]]["locationId"], methods=methods))
+            if len(methods) == len(current["methods"]):
+                faces.append(dict(locationId=current["locationId"], doorIndex=current["doorIndex"],
+                                  to=options[vote["opposite"]]["locationId"], methods=methods))
         if len(faces) != 2:
             continue
         faces.sort(key=lambda f: f["locationId"])
-        positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
         suffix = "_".join(f"{positions[f['locationId']]}.{f['doorIndex']}" for f in faces)
         pair = dict(id=f"d{area_index}_{suffix}", generation=1, faces=faces)
-        if face["itemKey"] is not None:
-            pair["keyCatalogIds"] = [catalog[face["itemKey"]]]
+        key = options[ref]["itemKey"]
+        if key is not None:
+            pair["keyCatalogIds"] = [catalog[key]]
         candidates.append(pair)
-    edges = Counter(tuple(f["locationId"] for f in p["faces"]) for p in candidates)
-    return [p for p in candidates if edges[tuple(f["locationId"] for f in p["faces"])] == 1]
+    return candidates
 
 
 def publish_door_pairs(folder, module, issues):

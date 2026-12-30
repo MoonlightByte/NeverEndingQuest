@@ -15892,6 +15892,8 @@ def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
     "hidden", "secret", "trapped", "trapRecord", "unlocked", "missingDC", "nameless", "stale",
     "skill", "conditional", "unclear", "badStat", "badRef", "notReciprocal", "missing", "malformed",
     "partial", "providerFailure", "ceiling", "otherProvider", "duplicateEdge", "preexisting",
+    "citedSkill", "filteredSecond", "conflictingVotes", "unassigned", "unoffered", "duplicateJson",
+    "nestedDuplicate", "mixedRefusal", "incomplete", "complete", "unknownLock",
 ])
 def test_generated_door_binding(tmp_path, monkeypatch, case):
     import json
@@ -15935,8 +15937,14 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         if case == "single" and i == 0:
             door["lockDC"] = 0
         room.update(doors=[dict(door, locked=False), door], connectivity=[dest], dcChecks=["An authored check."])
-        if case == "duplicateEdge":
+        if case in ("duplicateEdge", "filteredSecond", "conflictingVotes", "unassigned"):
             room["doors"].append(dict(door))
+    if case == "citedSkill":
+        a["dcChecks"] = ["Dexterity (Sleight of Hand) DC 12 to pick the grate."]
+    if case == "unknownLock":
+        a["doors"][0].update(locked=True, type="barred")
+    if case == "unoffered":
+        a["doors"][0].update(locked=True, keyname="Unlisted")
     if case == "oneWay":
         b["connectivity"] = []
     if case == "repeatRoad":
@@ -15971,7 +15979,18 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
             votes[ref] = dict(opposite=offer["opposites"][int(ref[1:]) % 2] if case == "duplicateEdge"
                               else offer["opposites"][0])
             for method in offer["methods"]:
-                votes[ref][method] = dict(checkRef="R0_0", choice=maker._DOOR_STATS[method])
+                votes[ref][method] = dict(checkRef="none", choice=maker._DOOR_STATS[method])
+        if case == "citedSkill":
+            votes["F1"]["pick"]["checkRef"] = "R0_0"
+        if case in ("filteredSecond", "conflictingVotes", "unassigned"):
+            for vote, other in zip(votes.values(), ("F3", "F4", "F1", "F2")):
+                vote["opposite"] = other
+            if case == "filteredSecond":
+                votes["F1"]["pick"]["choice"] = "skill"
+            if case == "conflictingVotes":
+                votes["F1"]["opposite"] = "F4"
+            if case == "unassigned":
+                votes["F1"]["opposite"] = votes["F3"]["opposite"] = "none"
         if case in ("skill", "conditional", "unclear", "badStat"):
             votes["F2"]["pick"]["choice"] = case
         if case == "badRef":
@@ -15981,7 +16000,23 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         if case == "partial":
             del votes["F1"]["force"]
         text = "{" if case == "malformed" else json.dumps(votes)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+        if case == "duplicateJson":
+            text = '{"F1":null,' + text[1:]
+        if case == "nestedDuplicate":
+            text = text.replace('"opposite":', '"opposite":"none","opposite":', 1)
+        if case in ("mixedRefusal", "incomplete", "complete"):
+            events = [SimpleNamespace(type="response.output_text.delta", delta=text, output_index=0)]
+            if case == "mixedRefusal":
+                events.append(SimpleNamespace(type="response.refusal.delta", delta="refused", output_index=1))
+            status = "incomplete" if case == "incomplete" else "completed"
+            terminal = SimpleNamespace(status=status, incomplete_details=SimpleNamespace(reason="content_filter")
+                                       if status == "incomplete" else None)
+            events.append(SimpleNamespace(type="response." + status, response=terminal))
+            responses = SimpleNamespace(create=lambda **kwargs: events)
+            return maker.api_client._responses_stream_completion(
+                SimpleNamespace(responses=responses), kw["messages"], kw["model"], None, True,
+                kw["response_format"], None, require_terminal=kw.get("require_terminal", False))
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=text))])
 
     monkeypatch.setattr(maker, "capture_and_fanout", answer)
     with module_build_usage_scope() as usage:
@@ -15992,12 +16027,14 @@ def test_generated_door_binding(tmp_path, monkeypatch, case):
         assert scope.end_reason is None
     expected_call = case in {"both", "single", "key", "secret", "stale", "skill", "conditional", "unclear",
                              "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
-                             "providerFailure", "duplicateEdge"}
+                             "providerFailure", "duplicateEdge", "citedSkill", "filteredSecond", "conflictingVotes",
+                             "unassigned", "unoffered", "duplicateJson", "nestedDuplicate", "mixedRefusal",
+                             "incomplete", "complete", "unknownLock"}
     assert len(calls) == int(expected_call)
     if calls:
         assert calls[0][0] == "T026" and calls[0][1]["_single_attempt"] is True
     assert all(p.read_bytes() == raw for p, raw in before.items() if p != path)
-    if case not in ("both", "single", "key"):
+    if case not in ("both", "single", "key", "complete"):
         assert path.read_bytes() == before[path]
         assert not check_doors.pairs(name)
         issues = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
@@ -16032,9 +16069,14 @@ def test_generated_door_binding_keeps_independent_pair():
     votes = {ref: dict(opposite=opposite, force=dict(choice="check:strength", checkRef="none"),
                        pick=dict(choice="check:dexterity", checkRef="none"))
              for ref, opposite in zip(packet["options"], ["F2", "F1", "F4", "F3"])}
+    schema = maker._door_schema(packet)
+    assert not maker._door_candidates(packet, schema, dict(list(votes.items())[:2]), 1, {}, {})
     for fault in ("skill", "conditional", "malformed", "wrongSite"):
         votes["F3"]["pick"] = dict(choice=fault, checkRef="none")
         if fault == "wrongSite":
             votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="R0_0")
-        pair, = maker._door_candidates(packet, maker._door_schema(packet), votes, 1, {}, {})
+        if fault == "malformed":
+            assert not maker._door_candidates(packet, schema, votes, 1, {}, {})
+            continue
+        pair, = maker._door_candidates(packet, schema, votes, 1, {}, {})
         assert [f["locationId"] for f in pair["faces"]] == ["A", "B"]
