@@ -557,6 +557,8 @@ class LiveTurnScope:
     # #2011: the generations this scope may spend. Every scope has the turn
     # ceiling except an in-game build's, which is its attempt bound.
     ceiling: int = _TURN_GENERATION_CEILING
+    # One sticky bit for the entire input, including its advisory workers.
+    provider_failed: threading.Event = field(default_factory=threading.Event, init=False, repr=False, compare=False)
     # #2046: the one quiet retry T067 and T065 share in a player turn.
     shared_quiet_retry_used: bool = False
     # #2069: set when a reviewed reply's actions start to apply; cleared by a
@@ -3126,6 +3128,18 @@ def _claim_quiet_retry(scope, task_id):
     return True
 
 
+def record_provider_failure(scope):
+    """Charge the failure to the dispatch owner, even after a turn change."""
+    if isinstance(scope, AdvisoryProviderScope):
+        scope = scope.parent
+    if isinstance(scope, LiveTurnScope):
+        try:
+            scope.provider_failed.set()
+        except Exception:
+            # Missing/unreadable evidence must inhibit restart, not the fallback.
+            scope.provider_failed = None
+
+
 def call_live_provider(
     task_id,
     messages,
@@ -3158,11 +3172,10 @@ def call_live_provider(
             status_emit=status_emit, authority_check=authority_check,
             purpose=purpose, shown=shown, creator_deadline=creator_deadline,
         )
+    except LiveProviderSuperseded:
+        raise
     except Exception:
-        from utils.capture.review_restart import current
-        review = current.get()
-        if review:
-            review.blocked = True
+        record_provider_failure(shown.get("scope", scope))
         raise
     finally:
         # #2021 J1b-2: a child that was never started was never sent.
@@ -3783,8 +3796,8 @@ def _call_live_provider(
             if call_ends is not None:
                 call_ends += yielded
         check_creator_time()
-        if review and claimed_tries:
-            review.blocked = True
+        if claimed_tries:
+            record_provider_failure(scope)
         if restart:
             restart.check()
         # #2069: the claim returns what it did, so the record below is this
@@ -4363,6 +4376,7 @@ def _call_live_provider(
             check_creator_time()
             return response
 
+        record_provider_failure(scope)
         if creator_check or single_attempt:
             if not spend_recorded:
                 _record_unused_generation(

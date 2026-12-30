@@ -24,7 +24,7 @@ def eligible(roll, *, kept, continuation, check_note, failed, campaign, quest_no
 
 
 class ReviewRestart:
-    """Local to one invocation. Only the dispatcher thread marker is attached to the live scope."""
+    """Local to one invocation. Failure evidence belongs to the live turn."""
 
     def __init__(self, scope, epoch):
         self.scope = scope
@@ -42,6 +42,11 @@ class ReviewRestart:
     def owned(self):
         from utils.capture.live_provider_call import game_epoch, get_live_provider_scope
         s = self.scope
+        try:
+            if s.provider_failed.is_set() is not False:
+                return False
+        except Exception:
+            return False
         return (get_live_provider_scope() is s and s.operation_id == self.operation
                 and game_epoch() == self.epoch and s.purpose == "turn" and not s.is_superseded()
                 and s.controls_open and s.phase == "PRE_MUTATION"

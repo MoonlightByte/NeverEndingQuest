@@ -16554,3 +16554,47 @@ def test_restart_once_no_helper_or_shadow_send(monkeypatch, task, tmp_path):
         assert not review.sends
     finally:
         rr.current.reset(token)
+
+
+@pytest.mark.parametrize("task", ["T105", "T112", "T135"])
+@pytest.mark.parametrize("error", [400, 503, "timeout"])
+def test_restart_once_advisory_failure_follows_dispatch_owner(task, error, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    owner, other = live.LiveTurnScope(), live.LiveTurnScope()
+    child = live.AdvisoryProviderScope(owner, task)
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: other)
+
+    def fail(t, messages, kwargs, *, scope, **options):
+        assert rr.current.get() is None and scope is child and t == task
+        if error == "timeout":
+            raise TimeoutError()
+        raise live.LiveProviderUnavailable(t, {"http_status": error})
+
+    monkeypatch.setattr(live, "_call_live_provider", fail)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        attempt = pool.submit(live.call_live_provider, task, [], {}, scope=child, policy="advisory")
+        with pytest.raises(TimeoutError if error == "timeout" else live.LiveProviderUnavailable):
+            attempt.result()
+    assert owner.provider_failed.is_set() and not other.provider_failed.is_set()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: owner)
+    review = rr.ReviewRestart(owner, live.game_epoch())
+    assert not review.owned()
+
+
+@pytest.mark.parametrize("broken", ["missing", "unreadable", "uncertain"])
+def test_restart_once_requires_failure_record(monkeypatch, broken):
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    review = rr.ReviewRestart(scope, live.game_epoch())
+    assert review.owned()
+    if broken == "missing":
+        del scope.provider_failed
+    elif broken == "unreadable":
+        scope.provider_failed.is_set = Mock(side_effect=ValueError)
+    else:
+        scope.provider_failed.is_set = Mock(return_value=None)
+    assert not review.owned()

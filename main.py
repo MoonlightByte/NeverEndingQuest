@@ -6811,9 +6811,8 @@ def validate_ai_response(
             if (isinstance(provider_error, LiveProviderCompletedError)
                     and not classify_provider_error(provider_error)["retryable"]):
                 raise
-            from utils.capture.review_restart import current
-            if current.get() is not None:
-                current.get().blocked = True
+            from utils.capture.live_provider_call import get_live_provider_scope, record_provider_failure
+            record_provider_failure(detached_scope or get_live_provider_scope())
             warning(
                 f"VALIDATION: T065 provider attempt {attempt} failed: "
                 f"{provider_error}",
