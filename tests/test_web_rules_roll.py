@@ -11551,7 +11551,7 @@ def keyed_pair(door_pair):
     def offers():
         messages = check_doors.with_live_methods([])
         assert messages == check_doors.with_methods([], g.party())
-        return len(messages)
+        return len(messages) // 2
 
     def acquire(i):
         result = item_acquisition.execute_acquisition("Oda", None, 1, request_id="key", party_tracker=g.party(),
@@ -11812,7 +11812,7 @@ def test_door_turn_keeps_one_view_despite_mirror_errors(keyed_pair, door_mirror_
         assert json.loads(sent[0]["content"].split("\n", 1)[1])["doors"][0]["locked"] is locked
         assert reviewed["doors"][0]["locked"] is locked
         assert sent[len(attempt):] == check_doors.with_methods([], party, turn=turn)
-        assert len(sent) == len(attempt) + int(locked)
+        assert len(sent) == len(attempt) + 2 * int(locked)
     patch.undo()
     assert g.offers() == int(locked)
     assert g.bits() == [locked, locked]
@@ -11963,7 +11963,7 @@ def test_door_methods_far_side_success_survives_load(door_pair):
 
     g, saves = door_pair, SaveGameManager()
     g.tracker(currentLocationId="M02")
-    assert len(check_doors.with_live_methods([])) == 1
+    assert len(check_doors.with_live_methods([])) == 2
     assert g.asks(**g.pick)["pending"]
     g.answers("20")
     assert g.view() == [False, True, False]
@@ -12038,7 +12038,7 @@ def test_door_methods_last_in_draft_and_review(door_pair, monkeypatch):
     for sent, task in ((story, "T067"), (review, "T065")):
         called, messages = sent.value.args
         assert called == task
-        assert messages[-1] == expected and messages.count(expected) == 1
+        assert messages[-2] == expected and messages.count(expected) == 1
     assert history == [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
 
 
@@ -12076,7 +12076,7 @@ def test_door_methods_result_and_retry_refresh_the_cached_room(door_pair, monkey
         assert sent[0]["content"] == expected == room()["content"] + "\n"
         assert sent[1:len(attempt)] == attempt[1:]
         assert sent[len(attempt):] == check_doors.with_methods([], party)
-        assert len(sent) == len(attempt) + int(locked)
+        assert len(sent) == len(attempt) + 2 * int(locked)
         assert history == before
 
 
@@ -12134,7 +12134,7 @@ def test_door_methods_two_locks_and_return(door_pair):
     g.install(g.pair, second)
 
     def offers():
-        return [json.loads(m["content"].splitlines()[0]) for m in check_doors.with_live_methods([])]
+        return [json.loads(m["content"].splitlines()[0]) for m in check_doors.with_live_methods([])[::2]]
 
     first, west = offers()
     assert first["name"] == "A" and west["name"] == "West"
@@ -12173,3 +12173,85 @@ def test_door_methods_in_both_roll_check_signatures():
         for ending, anchor in ((".txt", "Optional hazardId: string"), ("_compressed.txt", hazard)):
             text = (prompts / (stem + ending)).read_text(encoding="utf-8")
             assert text.count(anchor + suffix) == text.count(suffix) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "key", "bare", "pick", "force", "open", "hidden", "trapped", "read_error",
+    "unpaired", "offsite", "unrelated", "load",
+])
+def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.managers import check_doors
+    from updates.save_game_manager import SaveGameManager
+    from utils import quest_leads as leads
+
+    g = request.getfixturevalue("keyed_pair") if case == "key" else door_pair
+    if case in ("pick", "force"):
+        face = g.pair["faces"][0]
+        face["methods"] = [m for m in face["methods"] if m["id"] == case]
+        g.install(g.pair)
+    elif case in ("hidden", "trapped"):
+        g.rooms[0]["doors"][0].update({"type": "hidden"} if case == "hidden" else {"trapped": True})
+        g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    elif case == "unpaired":
+        g.install()
+    elif case == "open":
+        assert g.asks(**g.force)["pending"]
+        g.answers("20")
+    elif case == "read_error":
+        read = check_doors._read
+
+        def denied(path):
+            if path.name == "module_declaration.json":
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(check_doors, "_read", denied)
+
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    turn = check_doors.for_turn(party)
+    messages = [dict(role="user", content="Look around.")]
+    story = check_doors.with_live_methods(messages, turn=turn)
+    assert story == check_doors.with_methods(messages, party, turn=turn)
+    active = case not in ("open", "hidden", "trapped", "read_error", "unpaired")
+    if not active:
+        assert story is messages and turn.destinations == ()
+    else:
+        assert turn.destinations == ("M02",)
+        fact = json.loads(story[1]["content"].splitlines()[0])
+        assert fact["doorId"] == "crossing"
+        ways = {"force": "forced", "pick": "picked by someone skilled with locks"}.get(
+            case, "forced or picked by someone skilled with locks")
+        if case == "key":
+            ways += ", or opened with a matching key"
+        assert story[2:] == [dict(role="system", content=(
+            "Engine note: This locked door can be " + ways + ". When the party examines this locked door "
+            "or has just failed to open it, describe all these ways in the scene as clues from the door. "
+            "These clues are public and need no check. Leave the attempt to the player. "
+            + ("Do not identify the key, its whereabouts or its guards." if case == "key"
+               else "Mention only these methods.")))]
+        assert set(turn.view[0]["crossing"]) == {"doorId", "module", "faces", "generation"}
+    if case == "load":
+        saves = SaveGameManager()
+        assert saves.create_save_game("Before the attempt")[0]
+        assert g.asks(**g.force)["pending"]
+        g.answers("20")
+        assert not check_doors.for_turn(party).notes
+        assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+        assert check_doors.with_live_methods(messages) == story
+
+    goal = "M03" if case == "offsite" else "M01"
+    way = dict(destinationLocationId=goal, label="Inspect the latch", recommendedLevel=4,
+               until=dict(visited=["M04" if case == "unrelated" else "M02"]))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w: ("Mill", ["Mill"], goal == "M01"))
+    monkeypatch.setattr(leads, "_rows", lambda *a: ([(None, {}, way)], [], atlas, 1, None))
+    monkeypatch.setattr(leads, "_untaken", lambda *a: "Other work")
+    args = (g.module, {}, party, {}, None, {}, ".")
+    before = leads._notes(*args)
+    assert leads._HARD_GO in before[0] and leads._HARD_TOLD in before[1]
+    expected = before
+    if active and case not in ("offsite", "unrelated"):
+        expected = before[0].replace(leads._HARD_GO, ""), before[1].replace(leads._HARD_TOLD, "")
+    assert leads._notes(*args, door_turn=turn) == expected

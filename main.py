@@ -15859,12 +15859,18 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     None. A turn that answers a roll has its own story to tell, so it carries no
     leads; it keeps the ways, and who is here, unless a check failed (_turn_ways)."""
     from core.managers.campaign_manager import TransitionFenceBusy
+    from core.managers import check_doors
+    from utils.capture.live_provider_call import get_live_turn_scope
     from utils import quest_leads
 
     module = str(party.get("module") or "").replace(" ", "_")
+    # Freeze the same door offers used by the draft, review and any corrections.
+    scope = get_live_turn_scope()
+    door_turn = check_doors.for_turn(party, scope) if scope and not (settles_roll or campaign_end) else None
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
-        module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy)))
+        module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy),
+        **({"door_turn": door_turn} if door_turn and door_turn.destinations else {})))
     listed = _turn_ways(party, check_failed=check_failed, campaign_end=campaign_end)
     told = quest_leads.with_ways(
         leads, listed, listed and _optional_turn_note("Trip", lambda: quest_leads.trip(module)))

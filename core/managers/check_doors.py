@@ -182,7 +182,7 @@ def pairs(module, root=".", *, display=None, sources=None, crossing=None):
                     original = rooms[start][1]["doors"][face["doorIndex"]]
                     current = room["doors"][face["doorIndex"]]
                     if keys or original.get("keyname") == current.get("keyname") == "":
-                        display[key, start] = current.get("name")
+                        display[key, start] = current.get("name"), bool(keys)
             if keys:
                 from core.nql import item_catalog
 
@@ -332,6 +332,23 @@ class TurnDoors:
     place: tuple
     view: tuple
     notes: tuple
+    destinations: tuple = ()
+
+
+def _ways(methods, keyed):
+    """Public clues only. Never put a key name or a skill check in this note."""
+    if "force" in methods:
+        ways = "forced"
+        if "pick" in methods:
+            ways += " or picked by someone skilled with locks"
+    else:
+        ways = "picked by someone skilled with locks"
+    if keyed:
+        ways += ", or opened with a matching key"
+    return ("Engine note: This locked door can be " + ways + ". When the party examines this locked door "
+            "or has just failed to open it, describe all these ways in the scene as clues from the door. "
+            "These clues are public and need no check. Leave the attempt to the player. "
+            + ("Do not identify the key, its whereabouts or its guards." if keyed else "Mention only these methods."))
 
 
 def for_turn(party, scope=None):
@@ -363,21 +380,23 @@ def _snapshot(place):
            or type(row.get("success")) is not bool or type(row.get("total")) is not int
            for row in rows.values()):
         return empty
-    notes = []
+    notes, destinations = [], []
     for key, pair in declared.items():
         face = pair["faces"].get(here)
         if not face or not face["methods"] or _opened(pair, rows):
             continue
         if any((key, side) not in display for side in pair["faces"]):
             continue
-        name = display[key, here]
+        name, keyed = display[key, here]
         if not isinstance(name, str) or not name.strip():
             continue
         methods = [dict(methodId=method, stat=data["stat"], dc=data["dc"])
                    for method, data in face["methods"].items()]
         fact = dict(doorId=key, name=name, locked=True, methods=methods)
         notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
-    return TurnDoors(place, view, tuple(notes))
+        notes.append({"role": "system", "content": _ways(face["methods"], keyed)})
+        destinations.append(face["to"])
+    return TurnDoors(place, view, tuple(notes), tuple(destinations))
 
 
 def with_methods(messages, party, *, turn=None):
