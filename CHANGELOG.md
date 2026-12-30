@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- When asking which way to go, the guide can suggest the first public stop toward your main quest.
+
 ### Fixed
 
 - When the game asks where to go, its fallback list no longer suggests the current location.

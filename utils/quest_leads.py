@@ -172,10 +172,10 @@ def leads(module: str, plot: Dict[str, Any], *, root: str = ".", by_quest=None, 
     return lines
 
 
-def notes(module: str, plot: Dict[str, Any], *, root: str = ".", door_turn=None) -> Optional[Tuple[str, str]]:
+def notes(module: str, plot: Dict[str, Any], *, root: str = ".", door_turn=None, forward=None) -> Optional[Tuple[str, str]]:
     """(the storyteller's note, its reviewer's note) with the same leads, or None:
     a fight, no lead with a place, or unusable records."""
-    return _read(module, plot, root, partial(_notes, door_turn=door_turn))
+    return _read(module, plot, root, partial(_notes, door_turn=door_turn, forward=forward))
 
 
 def ways(module: str, *, root: str = ".") -> Optional[str]:
@@ -591,7 +591,7 @@ def _lines(module, plot, party, live, folder, authored, root, *, displayed=None)
     return out, inferred
 
 
-def _notes(module, plot, party, live, folder, authored, root, *, door_turn=None):
+def _notes(module, plot, party, live, folder, authored, root, *, door_turn=None, forward=None):
     if party["worldConditions"].get("activeCombatEncounter"):
         return None
     found = _rows(module, plot, party, live, folder, authored, root)
@@ -602,6 +602,7 @@ def _notes(module, plot, party, live, folder, authored, root, *, door_turn=None)
     # One of each at most, and only a lead with a label and a place: a bare title has none.
     told = [[(lead, way) for _, _, way in rows if way for lead in [_told(way, atlas, level, hard)] if lead][:1]
             for rows, hard in ((main, _HARD_GO if listed else _HARD), (side, _HARD))]
+    has_main = bool(told[0])
     listed = listed if told[0] else None  # they stand beside the main lead
     told = told[0] + told[1]
     most = MAX_NOTE + (len(_HARD_GO) - len(_HARD) if listed else 0)  # the longer warning costs no lead
@@ -619,6 +620,12 @@ def _notes(module, plot, party, live, folder, authored, root, *, door_turn=None)
                     _told(way, atlas, None, "") if way["destinationLocationId"] == atlas.here
                     and any(end in door_turn.destinations for end in way.get("until", {}).get("visited", ()))
                     else lead for lead, way in told])
+            # Only the surviving main lead supplies a direction. Never promote a
+            # side quest or a bare destination into the player's proposed route.
+            if forward is not None and has_main:
+                lead, _ = told[0]
+                if lead[2]:
+                    forward.append((module, atlas.here, *lead[2]))
             return _joined((first, second), listed and (_UNTAKEN % listed, _UNTAKEN_REVIEWER % listed))
         told.pop()  # too long: the side lead goes, then the note; no name is ever cut
     return None
@@ -812,18 +819,22 @@ def _secret_door(node):
                for door in node["location_data"].get("doors") or [])
 
 
-def _told(way, atlas, level, warning) -> Optional[Tuple[str, str]]:
+def _told(way, atlas, level, warning) -> Optional[Tuple[str, str, Optional[Tuple[str, str]]]]:
     """Give the reviewer the same first two stops as the storyteller."""
     place, stops, here = atlas.waypoint(way)
     if not place:
         return None
     hard = _too_hard(way, level)
     at = (_HEARD if "heard" in way else "%s at %s") % (way["label"], place)
+    forward = None
     if here:
         road = " The party is there now."
     else:
         road = " The road from here: %s." % ", then ".join(stops[:2]) if stops and None not in stops else ""
-    return "%s%s.%s" % (at, warning if hard else "", road), "%s.%s%s" % (at, road, _HARD_TOLD if hard else "")
+        if road and way["destinationLocationId"] != atlas.here:
+            forward = (stops[0], place)
+    return ("%s%s.%s" % (at, warning if hard else "", road),
+            "%s.%s%s" % (at, road, _HARD_TOLD if hard else ""), forward)
 
 
 def _too_hard(way, level):

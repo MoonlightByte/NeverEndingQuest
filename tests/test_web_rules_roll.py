@@ -12586,3 +12586,119 @@ def test_destination_fallback_without_map(monkeypatch):
     monkeypatch.setattr(occupants, "_load", Mock(side_effect=OSError))
     assert main._clarify_destination_candidate({}, {}) == (
         '{"narration": "Where exactly do you want to go?", "actions": []}')
+
+
+@pytest.mark.parametrize("case", [
+    "road", "side trimmed", "main trimmed", "side only", "here", "no road",
+    "ambiguous first", "ambiguous later", "ambiguous goal", "old save", "combat",
+    "changed stamp", "different module", "different origin", "missing current", "malformed",
+])
+def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch):
+    import json
+    import main
+    from utils import quest_leads as leads, quest_record, quest_parts
+    from utils.capture import live_provider_call as live
+    from core.managers import check_doors
+
+    party = dict(module="Copper Hills", worldConditions=dict(currentLocationId="a"))
+    scope = live.LiveTurnScope()
+    scope.clarification_road = ("Copper_Hills", "a", "Stale", "Old")
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+    monkeypatch.setattr(check_doors, "for_turn", lambda *a, **k: None)
+    monkeypatch.setattr(quest_record, "module_plot", lambda *a, **k: {})
+    monkeypatch.setattr(main, "_turn_ways", lambda *a, **k: None)
+    monkeypatch.setattr(leads, "who", lambda *a: None)
+    monkeypatch.setattr(quest_parts, "notes", lambda *a: None)
+    atlas = object.__new__(leads._Atlas)
+    atlas.here = "a"
+    atlas.with_area = dict(a="Cooling Yard", b="Hammer Bridge", c="Upper Smithy", d="Market")
+    if case.startswith("ambiguous"):
+        del atlas.with_area[{"ambiguous first": "b", "ambiguous later": "d", "ambiguous goal": "c"}[case]]
+    way = dict(label="Follow the ore", destinationLocationId="a" if case == "here" else "c",
+               road=[] if case == "no road" else ["b", "d", "c"])
+    side = dict(label="Trade", destinationLocationId="d", road=["d"])
+    primary = [] if case == "side only" else [(None, {}, way)]
+    rows = (primary, [(None, {}, side)], atlas, 2, [])
+    monkeypatch.setattr(leads, "_rows", lambda *a: None if case == "old save" else rows)
+    monkeypatch.setattr(leads, "_untaken", lambda *a: None)
+    if case == "combat":
+        party["worldConditions"]["activeCombatEncounter"] = "fight"
+    if case == "main trimmed":
+        monkeypatch.setattr(leads, "MAX_NOTE", 1)
+    if case == "side trimmed":
+        side["label"] = "x" * leads.MAX_NOTE
+
+    def read(module, plot, root, build):
+        notes = build(module, plot, party, {}, None, {}, root)
+        return None if case == "changed stamp" else notes
+
+    monkeypatch.setattr(leads, "_read", read)
+    scope.lead_notes = main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False)
+    if case in ("road", "side trimmed"):
+        assert all("The road from here: Hammer Bridge, then Market." in text for text in scope.lead_notes)
+    atlas.with_area.clear()
+    if case == "different module":
+        party["module"] = "Other"
+    if case == "different origin":
+        party["worldConditions"]["currentLocationId"] = "b"
+    if case == "malformed":
+        scope.clarification_road = ("Copper_Hills", "a", None, "Bad")
+    facts = dict(playerInput="I go through that arch toward the other smith.",
+                 currentPlace="" if case == "missing current" else "Cooling Yard", visitedNeighbours=["Kiln Steps"])
+    messages = main._destination_question_messages(facts, party, scope.clarification_road)
+    assert [m["role"] for m in messages] == ["system", "user", "system"]
+    assert messages[0]["content"].endswith('Return exactly this JSON object: {"narration":"<your question>","actions":[]}.')
+    assert messages[1]["content"] == json.dumps(facts)
+    expected = ("When asking where to go, name only the supplied places. "
+                "Say nothing about what lies beyond or between them.")
+    if case in ("road", "side trimmed"):
+        expected = ("Engine note: The party knows the way toward Upper Smithy starts at Hammer Bridge. "
+                    "Offer that first stop by name in your question, not the current place. "
+                    "Do not assume the player has chosen it. If the player also asked a companion a question, "
+                    "let the companion answer briefly before you ask, without claiming to know what lies ahead. " + expected)
+    assert messages[2]["content"] == expected
+
+
+@SMITHS
+@pytest.mark.parametrize("case", ["accept", "ask", "wrong field", "action"])
+def test_destination_question_one_helper_no_action(bargain, monkeypatch, case):
+    import json
+    import main
+    from types import SimpleNamespace
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    game = bargain
+    scope = LiveTurnScope()
+    scope.lead_notes = ("First", "Second")
+    scope.clarification_road = (game.party["module"].replace(" ", "_"),
+                                game.party["worldConditions"]["currentLocationId"], "Pier", "Beacon")
+    calls = []
+    monkeypatch.setattr(main, "_known_clarification_places", lambda *a: ("Yard", []))
+    monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **k: '{"narration":"Wait.","actions":[]}')
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **k: None)
+
+    def answer(task, *args, **kw):
+        calls.append(task)
+        if task == "T065":
+            obj = dict(valid=case == "accept", category="none" if case == "accept" else "ungrounded_destination",
+                       reason="Test")
+        else:
+            assert task == "T132" and "toward Beacon starts at Pier." in kw["messages"][-1]["content"]
+            obj = dict(narration="Which way?", actions=[])
+            if case == "wrong field":
+                obj["question"] = obj.pop("narration")
+            if case == "action":
+                obj["actions"].append({"action": "transitionLocation"})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(obj)))])
+
+    monkeypatch.setattr(main, "capture_and_fanout", answer)
+    result = main._review_dm_candidate(
+        None, accepted_history=[], player_input="Onward.", party=game.party, validation_prompt="Validate",
+        npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None, location_graph=None,
+        campaign_end=False, player_turn=True, module_snapshot=build_active_module_snapshot(game.module, roster=False))
+    assert calls == (["T065"] if case == "accept" else ["T065", "T132"])
+    assert result["status"] == "accepted" and result["approved_transition_plan"] is None
+    expected = {"accept": "Wait.", "ask": "Which way?"}.get(case, "Where exactly do you want to go?")
+    assert json.loads(result["candidate"]) == {"narration": expected, "actions": []}
