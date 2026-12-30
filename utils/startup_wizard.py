@@ -578,10 +578,9 @@ def _too_hard_for_a_new_hero(module):
             f"level {least} or higher, so it will be very hard for a new hero.")
 
 
-def _hard_pick_note(conversation, module, opening):
+def _hard_pick_note(conversation, module, begun):
     """What the guide tells before the first question, or "": the player may have picked the adventure by its number
     alone. Not again once an answer of this interview is published."""
-    begun = max(i for i, m in enumerate(conversation) if m.get("content") == opening)
     if any(m.get("role") == "assistant" for m in conversation[begun:]):
         return ""
     return _too_hard_for_a_new_hero(module)
@@ -990,9 +989,8 @@ def _latest_player_index(conversation):
                  if conversation[i].get("role") == "user"), None)
 
 
-def _waiting_line(conversation, opening):
+def _waiting_line(conversation, begun):
     """The player's line of this interview that has no published answer yet, or "" (#2577)."""
-    begun = max(i for i, m in enumerate(conversation) if m.get("content") == opening)
     last = next((m for m in reversed(conversation[begun:]) if m.get("role") in ("user", "assistant")), {})
     return last["content"] if last.get("role") == "user" else ""
 
@@ -1478,9 +1476,6 @@ PRESENTATION_INSTRUCTIONS = {
     "build_offer_missing": ("build_offer_missing: this is your first answer; in your own words, beside your question, "
                             "offer to build the whole hero from the player's idea for them to approve and change, and "
                             "set choice_turn.offers to [\"build_for_you\"]."),
-    "options_not_listed": ("options_not_listed: for each choice named, put its options, each with what it means "
-                           "in play, in choice_turn.options (for a long list, the ones you suggest, with an offer of the "
-                           "rest in your words)."),
 }
 
 
@@ -1507,20 +1502,12 @@ def _open_choices_listed(standing):
 
 
 def _presentation_problems(correction_context, choice_turn, turn, standing):
-    """The typed presentation claims a continue_interview reply is held to, read from choice_turn only, never from
-    prose: the opening reply (no player message yet, nothing of the build chosen) offers the quick build, and every asked open choice that has
-    options or packages in the note has a line in options. Each kind is refused at most once per player message; a second
-    miss passes, with a log line, so a turn never loops on it."""
+    """Ask once for a missing opening build offer, using only the typed claims."""
     problems = []
     opening = _latest_player_index(correction_context) is None and not any(
         standing["intent"].get(k) for k in ("class_key", "species_key", "background_key"))
     if opening and OFFER_BUILD not in (choice_turn.get("offers") or []):
         problems.append({"problem": "build_offer_missing", "choice_id": OFFER_BUILD})
-    listed = set(_option_lines(choice_turn))
-    with_options = {e["id"] for e in _open_choices_listed(standing) if e.get("options") or e.get("packages")}
-    for cid in choice_turn.get("asks") or []:
-        if cid in with_options and cid not in listed:
-            problems.append({"problem": "options_not_listed", "choice_id": cid})
     done = turn.setdefault("presentation_refused", set())
     passed = [p["problem"] for p in problems if p["problem"] in done]
     if passed:
@@ -1965,24 +1952,9 @@ def _asked_last_turn(context):
     return [a for a in asks if isinstance(a, str)] if isinstance(asks, list) else []
 
 
-def _option_lines(choice_turn):
-    """{choice id: the lines the player reads for it}, in the guide's order, from the typed choice_turn.options."""
-    lines = {}
-    options = choice_turn.get("options") if isinstance(choice_turn, dict) else None
-    for entry in options if isinstance(options, list) else []:
-        say = entry.get("say") if isinstance(entry, dict) else None
-        if isinstance(say, str) and say.strip() and isinstance(entry.get("choice_id"), str):
-            lines.setdefault(entry["choice_id"], []).append("- " + " ".join(say.split()))
-    return lines
-
-
 def _told(reply):
-    """What the player reads of the guide's reply: its narration and, below it, the options it offers, one block of lines
-    for each choice. The same text goes to the page, the terminal and the talk the next request carries. A reply saved
-    before the options were data holds them in its narration."""
-    blocks = _option_lines(reply.get("choice_turn")).values()
-    return "\n\n".join([reply["narration"].rstrip() if blocks else reply["narration"]]
-                       + ["\n".join(lines) for lines in blocks])
+    """Only the guide's narration is displayed or replayed, including on resume."""
+    return reply["narration"]
 
 
 def _reply_words(narration, decision="continue_interview"):
@@ -2010,9 +1982,6 @@ def _said(message):
 
 # Facts the guide still has to tell: they stay in the note until the turn publishes.
 KEPT_FACTS = ("startup_starting_gear", "startup_name_conflict")
-ASK_WITH_OPTIONS = (" When your words ask for an open choice or package, put its options in choice_turn.options, each "
-                    "with what it means in play, or, when the list is long, the ones you suggest, with an offer of the "
-                    "rest in your words. The game shows them below your words.")
 
 
 def _author_request(context, module, turn, since, tail, *, carried_only=False):
@@ -2021,10 +1990,8 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     since: where the engine's answer to the reply just sent begins in context. tail: the note's facts of this turn.
     When a carried answer is the sole reason to send, return None if the current facts do not support it."""
     marked = _contract_positions(context)[0]
-    chosen = json.loads(json.dumps(module))
-    opened = [m for m in context if (_system_record(m) or {}).get("task_purpose") == "startup_character_interview"]
     request = [context[i] for i in marked[-1:]]
-    request += ([m for m in opened if _system_record(m).get("selected_adventure") == chosen] or opened)[-1:]
+    request.append(_interview_opening(module))
     current = _creation_scope_current(context)
     if current is not None:
         request.append({"role": "system", "content": json.dumps(current, ensure_ascii=False)})
@@ -2041,7 +2008,7 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
         note["open_choices"] = opens
     if "facts" not in tail and tail["blocks"]["needed"]:
         # After the choices, where it is read last; not in the tail, which T124 reads too.
-        note["instruction"] = note.pop("instruction") + ASK_WITH_OPTIONS
+        note["instruction"] = note.pop("instruction")
     if "facts" not in tail and turn.get("others"):
         note["instruction"] = note.pop("instruction") + _change_note(turn["others"])
     roll = _ability_roll(context)
@@ -2117,14 +2084,30 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     return request
 
 
-def _append_system_once(conversation, content):
-    """Append a code-authored system message unless the identical one is already there (#1277).
+INTERVIEW_DIRECTION = "Continue the actual interview or begin by asking what the player would enjoy doing."
 
-    A resumed interview keeps the copy it has; a changed prompt or record is still appended.
-    """
-    if any(m.get("role") == "system" and m.get("content") == content for m in conversation):
-        return
-    conversation.append({"role": "system", "content": content})
+
+def _interview_opening(module):
+    return {"role": "system", "content": json.dumps({
+        "task_purpose": "startup_character_interview",
+        "selected_adventure": module,
+        "instruction": f"{INTERVIEW_DIRECTION} Old history is context, not proof of approval or saved state. "
+                       "Follow the current startup response contract.",
+    }, ensure_ascii=False)}
+
+
+def _interview_start(conversation, module):
+    """Resume the current adventure at its original index even if the guide's instructions have changed."""
+    for index in range(len(conversation) - 1, _startup_start(conversation) - 1, -1):
+        record = _system_record(conversation[index])
+        if not record or record.get("task_purpose") != "startup_character_interview":
+            continue
+        selected = record.get("selected_adventure")
+        if isinstance(selected, dict) and selected.get("name") == module["name"]:
+            return index
+        break  # An actual switch starts a new interview here, even on a return visit.
+    conversation.append(_interview_opening(module))
+    return len(conversation) - 1
 
 
 def _startup_progress(conversation):
@@ -2658,14 +2641,7 @@ def ai_character_interview(conversation, module):
     # (never derived from old prose). STARTUP_REVIEW_MODE selects only the review.
     scoped = True
     _append_contract(conversation, build_character_creation_system_prompt(scoped=scoped))
-    opening = json.dumps({
-        "task_purpose": "startup_character_interview",
-        "selected_adventure": module,
-        "instruction": "Continue the actual interview or begin with an identity question. "
-                       "Old history is context, not proof of approval or saved state. "
-                       "Follow the current startup response contract.",
-    }, ensure_ascii=False)
-    _append_system_once(conversation, opening)
+    begun = _interview_start(conversation, module)
     if _creation_scope_current(conversation) is None:
         menu = creation_scope.creation_scope({})
         if menu is not None:
@@ -2682,13 +2658,13 @@ def ai_character_interview(conversation, module):
             rescoped = gear_given = False  # one re-scope per T092 response chain (r3 section 3.2)
             turn_items = []  # scope, state and drop items made this turn; saved only when it publishes (T4)
             turn = _new_turn(conversation)
-            turn["hard_pick"] = _hard_pick_note(conversation, module, opening)
+            turn["hard_pick"] = _hard_pick_note(conversation, module, begun)
             # Not in the answer to the line that has just picked this adventure: its checkpoint is newer than the line.
             answered = (_startup_progress(conversation) or {}).get("latest_user_index")
             turn["others"] = others if answered != _latest_player_index(conversation) else []
             since = len(correction_context)
             next_request = None
-            waiting = _waiting_line(conversation, opening)
+            waiting = _waiting_line(conversation, begun)
 
             def gear_fault():
                 turn["gear_grant_failed"] = True
@@ -2894,7 +2870,12 @@ def ai_character_interview(conversation, module):
                     if next_request is not None:
                         continue
                 conversation.extend(_items_to_save(conversation, turn_items, turn))
-                conversation.append({"role": "assistant", "content": json.dumps(proposal, ensure_ascii=False)})
+                # Discard obsolete menus only on the new history entry. Keep legacy checkpoints intact.
+                saved = proposal
+                choice = proposal.get("choice_turn")
+                if choice and choice.get("options"):
+                    saved = dict(proposal, choice_turn=dict(choice, options=[]))
+                conversation.append({"role": "assistant", "content": json.dumps(saved, ensure_ascii=False)})
                 if proposal["decision"] == "finalize_character" and "engine_build" in provenance:
                     # Written before the approved checkpoint and the archive move, so it survives handoff.
                     conversation.append({"role": "system", "content": json.dumps(dict(

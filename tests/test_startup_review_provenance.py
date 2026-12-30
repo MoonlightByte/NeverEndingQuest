@@ -1596,6 +1596,138 @@ def test_an_unavailable_provider_gives_the_box_and_the_line_back_after_one_round
     assert back == [("A dwarf.", "lost_words")] * 2
 
 
+def _old_pending_interview(scoped, line):
+    # The actual 1.2.74 opening from seat 56, before the first guide reply and pending player line.
+    opening = ('{"task_purpose": "startup_character_interview", "selected_adventure": {"name": "Keep_of_Doom", '
+               '"display_name": "Keep Of Doom", "description": "Adventure module with 5 areas", '
+               '"level_range": {"min": 3, "max": 5}, "play_time": "Unknown", "path": "modules/Keep_of_Doom"}, '
+               '"instruction": "Continue the actual interview or begin with an identity question. '
+               'Old history is context, not proof of approval or saved state. Follow the current startup response contract."}')
+    module = json.loads(opening)["selected_adventure"]
+    talk = scoped.initialize_startup_conversation()
+    talk.append(dict(role="user", content="2"))
+    scoped._set_startup_progress(talk, phase="interview", module=module["name"])
+    scoped._append_contract(talk, "Previous guide contract")
+    talk.append(dict(role="system", content=opening))
+    claims = dict(_NO_CLAIMS, asks=["class_key"], options=_offer("class_key", "Wizard", "Rogue"))
+    talk.append(dict(role="assistant", content=_scoped_turn(SCOPED_BLANK, "Your hero?", claims)))
+    scoped._set_startup_progress(talk, phase="interview", module=module["name"])
+    talk.append(dict(role="user", content=line))
+    return talk, module
+
+
+@pytest.mark.parametrize("resent", ["I prefer scouting.", "Actually, I like magic."])
+def test_old_interview_keeps_its_pending_line_through_an_outage(scoped, monkeypatch, resent):
+    from web import shared_state
+    from utils import player_notice
+    from utils.capture.live_provider_call import LiveProviderCompletedError
+
+    line = "I prefer scouting."
+    talk, module = _old_pending_interview(scoped, line)
+    before = copy.deepcopy(talk)
+    calls, events = [], []
+
+    def model(task, *args, messages, **kwargs):
+        calls.append(copy.deepcopy(messages))
+        if len(calls) == 1:
+            raise LiveProviderCompletedError(task, dict(error_code="reissue_limit", disposition="deterministic",
+                                                       provider="openai", connection_class="service_error", outage=True))
+        assert len(calls) == 2
+        reply = types.SimpleNamespace(content=_scoped_turn(SCOPED_BLANK, "Tell me more."))
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=reply, finish_reason="stop")])
+
+    monkeypatch.setattr(scoped, "capture_and_fanout", model)
+    monkeypatch.setattr(player_notice, "show_player_notice", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "emit_player_output", lambda event: events.append(event) or True)
+    lines = [resent]
+
+    def player(*args):
+        if lines:
+            return lines.pop()
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", player)
+    with pytest.raises(scoped.StartupCancelled):
+        scoped.ai_character_interview(talk, module)
+    assert talk[:len(before)] == before
+    assert len(scoped._system_records(talk, "startup_character_interview")) == 1
+    assert [e["content"] for e in events if e["type"] == "input_suggestion"] == [line]
+    users = lambda ms: [m["content"] for m in ms if m["role"] == "user"]
+    expected = ["2", line] + ([resent] if resent != line else [])
+    assert list(map(users, calls)) == [["2", line], expected]
+    assert users(talk) == expected
+    for messages in calls:
+        note, = scoped._system_records(messages, "startup_current_note")
+        assert _HARD_3 not in note.get("engine_answer", [])
+        assert json.loads(messages[1]["content"])["instruction"].startswith(scoped.INTERVIEW_DIRECTION)
+        assert [m for m in messages if m["role"] == "assistant"] == [scoped._reply_words("Your hero?")]
+
+
+def test_old_interview_can_really_change_adventures(scoped, monkeypatch):
+    talk, module = _old_pending_interview(scoped, "Can we switch to High Keep?")
+    other = _adventure("High_Keep", 3, 5)
+    monkeypatch.setattr(scoped, "scan_available_modules", lambda: [module, other])
+    monkeypatch.setattr(scoped, "reset_foreign_save", lambda name: False)
+    calls = []
+    answers = iter([_change_turn("Switch.", other["name"]), _change_turn("High Keep it is!")])
+
+    def model(messages, *args, **kwargs):
+        calls.append(copy.deepcopy(messages))
+        return next(answers)
+
+    def end(*args):
+        raise EOFError
+
+    monkeypatch.setattr(scoped, "get_ai_response", model)
+    monkeypatch.setattr("builtins.input", end)
+    with pytest.raises(scoped.StartupCancelled):
+        scoped.create_new_character(talk, module)
+    assert [json.loads(m[1]["content"])["selected_adventure"] for m in calls] == [module, other]
+    assert [_engine_answers(m) for m in calls] == [[], [_HARD_3]]
+    assert scoped._startup_progress(talk)["module"] == other["name"]
+    assert [r["selected_adventure"] for r in scoped._system_records(talk, "startup_character_interview")] == [
+        module, other]
+
+
+def test_reconnect_keeps_the_old_card_and_new_delivery_is_narration_only(scoped, monkeypatch):
+    from collections import deque
+    from queue import Queue
+    from web import shared_state, web_interface as web
+
+    old = dict(type="narration", channel="main", message_id="msg-before-upgrade",
+               content="Your hero?\n\n- Wizard: what it means\n- Rogue: what it means")
+    cache = Path(web.MESSAGE_CACHE_FILE)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps([old]), encoding="utf-8")
+    monkeypatch.setattr(web, "message_cache", deque(maxlen=web.MESSAGE_CACHE_SIZE))
+    monkeypatch.setattr(web, "_message_cache_loaded", False)
+    monkeypatch.setattr(web, "game_output_queue", Queue())
+    monkeypatch.setattr(shared_state, "_player_output_sink", None)
+    monkeypatch.setattr(web, "desktop_mode", lambda: True)
+    monkeypatch.setattr(web, "_OPERATOR_TOKEN", None)
+    monkeypatch.setattr(web, "_opening_action_notice", None)
+    monkeypatch.setattr(web, "_web_gameplay_paused", lambda: False)
+    monkeypatch.setattr(web, "_hero_gate", types.SimpleNamespace(slots=None, join=lambda *a: None))
+    delivered = []
+
+    class Replayed(Exception):
+        pass
+
+    def emit(event, data, **kwargs):
+        if event == "cached_messages":
+            delivered.extend(data)
+            raise Replayed
+
+    monkeypatch.setattr(web, "emit", emit)
+    with web.app.test_request_context("/"), pytest.raises(Replayed):
+        web.handle_connect()
+    assert delivered == [old]
+    reply = _scoped_turn(SCOPED_BLANK, "Your hero?", dict(_NO_CLAIMS, options=_offer("class_key", "Wizard", "Rogue")))
+    _run_scoped(scoped, monkeypatch, [reply], [])
+    assert web.game_output_queue.get_nowait()["content"] == "Your hero?"
+    assert [m["content"] for m in web.load_message_cache()] == [old["content"], "Your hero?"]
+
+
 def test_a_line_sent_before_the_guide_could_begin_is_answered_too(scoped, monkeypatch):
     steps = [_NO_FUNDS, _scoped_turn(SCOPED_BLANK, "Who are you?")]
     picked = [dict(role="assistant", content="Welcome! 1 or 2?"), dict(role="user", content="2")]
@@ -1668,18 +1800,17 @@ def _note(messages):
 SCORES, GEAR, SIZE = "ability_scores.method", "starting_equipment.background_package", "species.human.size"
 
 
-def test_the_player_reads_the_options_below_the_words_and_the_talk_keeps_them(scoped, monkeypatch, capsys):
-    # replay73: the options are data; the game shows them, one block for each choice, on the page and the terminal.
+def test_only_narration_is_displayed_saved_and_replayed(scoped, monkeypatch, capsys):
     turn = _hero_turn("How do we get his scores, and how big is he?", (SCORES, SIZE), _offer(
         SCORES, "standard_array", "random") + _offer(SIZE, "Medium", "Small") + _offer(SCORES, "point_buy"))
-    seen = ("How do we get his scores, and how big is he?\n\n- standard_array: what it means\n- random: what it means\n"
-            "- point_buy: what it means\n\n- Medium: what it means\n- Small: what it means")
+    seen = "How do we get his scores, and how big is he?"
     conversation, calls = _run_scoped(scoped, monkeypatch, [turn, turn, _hero_turn("Good.")], ["Roll, and big."])
     assert f"\nDungeon Master: {seen}\n" in capsys.readouterr().out
     told = [json.loads(m["content"]) for m in calls[-1][1] if m["role"] == "assistant"]
     assert told == [{"decision": "continue_interview", "narration": seen}]
     saved = [json.loads(m["content"]) for m in conversation if m["role"] == "assistant"]
-    assert [len(s["choice_turn"]["options"]) for s in saved] == [5, 0]
+    assert [len(s["choice_turn"]["options"]) for s in saved] == [0, 0]
+    assert saved[0]["choice_turn"]["asks"] == [SCORES, SIZE]
     assert saved[0]["narration"] == "How do we get his scores, and how big is he?"
 
 
@@ -1704,16 +1835,69 @@ def test_a_talk_saved_before_the_options_were_data_goes_on(scoped, monkeypatch, 
 
 @pytest.mark.parametrize("cid, option", [(SCORES, "random"), (GEAR, "A"), (SIZE, "Medium")])
 @pytest.mark.parametrize("sent", ["nothing", "no words", "half"])
-def test_a_choice_asked_without_its_options_is_asked_again_once(scoped, monkeypatch, capsys, cid, option, sent):
+def test_a_choice_never_needs_legacy_menu_rows(scoped, monkeypatch, capsys, cid, option, sent):
     entry = _offer(cid, option)[0]
     bare = {"nothing": [], "no words": [dict(entry, say=" ")], "half": [{k: entry[k] for k in ("choice_id", "option")}]}[sent]
-    answers = [_hero_turn("Which?", [cid], bare)] * 2 + [_hero_turn("Which one?", [cid], [entry])]
+    answers = [_hero_turn("Which?", [cid], bare)] * 2
     _, calls = _run_scoped(scoped, monkeypatch, answers, [])
-    refusal, = _engine_answers(calls[-1][1])
-    assert refusal["problems"] == [{"problem": "options_not_listed", "choice_id": cid}]
-    assert "put its options, each with what it means in play, in choice_turn.options" in refusal["instruction"]
-    out = capsys.readouterr().out
-    assert f"Dungeon Master: Which one?\n\n- {entry['say']}\n" in out and "Which?" not in out
+    assert len(calls) == 2  # The initial scope change only.
+    assert "Dungeon Master: Which?\n" in capsys.readouterr().out
+
+
+def test_missing_opening_offer_still_retries_once(scoped, monkeypatch):
+    no_offer = _scoped_turn(SCOPED_BLANK, claims=dict(_NO_CLAIMS, offers=[]))
+    _, calls = _run_scoped(scoped, monkeypatch, [no_offer, no_offer], [])
+    assert len(calls) == 2
+    refusal, = _engine_answers(calls[1][1])
+    assert refusal["problems"] == [{"problem": "build_offer_missing", "choice_id": "build_for_you"}]
+
+
+def test_menu_from_an_old_reply_is_neither_a_choice_nor_consent(scoped, monkeypatch, capsys):
+    # replay400, seat 53. Resume with an old menu, then return it again without a pick.
+    options = [
+        dict(choice_id="class_key", option="barbarian",
+             say='Barbarian: a Strength-focused warrior with a d12 Hit Die and no spellcasting.'),
+        dict(choice_id="class_key", option="bard",
+             say='Bard: a Charisma-focused full caster with a d8 Hit Die.'),
+        dict(choice_id="class_key", option="cleric",
+             say='Cleric: a Wisdom-focused full caster with a d8 Hit Die, light and medium armor training, and shields.'),
+        dict(choice_id="class_key", option="druid",
+             say='Druid: a Wisdom-focused full caster with a d8 Hit Die, light armor training, and shields.'),
+        dict(choice_id="class_key", option="fighter",
+             say='Fighter: a Strength- or Dexterity-focused warrior with a d10 Hit Die and broad armor training.'),
+        dict(choice_id="class_key", option="monk",
+             say='Monk: a Dexterity- and Wisdom-focused warrior with a d8 Hit Die and no armor training.'),
+        dict(choice_id="class_key", option="paladin",
+             say='Paladin: a Strength- and Charisma-focused half caster with a d10 Hit Die and broad armor training.'),
+        dict(choice_id="class_key", option="ranger",
+             say='Ranger: a Dexterity- and Wisdom-focused half caster with a d10 Hit Die.'),
+        dict(choice_id="class_key", option="rogue",
+             say='Rogue: a Dexterity-focused expert with a d8 Hit Die and no spellcasting.'),
+        dict(choice_id="class_key", option="sorcerer",
+             say='Sorcerer: a Charisma-focused full caster with a d6 Hit Die.'),
+        dict(choice_id="class_key", option="warlock",
+             say='Warlock: a Charisma-focused pact caster with a d8 Hit Die.'),
+        dict(choice_id="class_key", option="wizard",
+             say='Wizard: an Intelligence-focused full caster with a d6 Hit Die.'),
+    ]
+    words = "Who would you like to play?"
+    claims = dict(_NO_CLAIMS, asks=["class_key"], options=options)
+    reply = _scoped_turn(SCOPED_BLANK, words, claims)
+    talk, _ = _run_scoped(scoped, monkeypatch, [reply], [])
+    prior = next(m for m in talk if m["role"] == "assistant")
+    prior["content"] = reply
+    talk.append({"role": "user", "content": "I'm still deciding."})
+    before = copy.deepcopy(talk)
+    talk, calls = _run_scoped(scoped, monkeypatch, [reply], [], talk)
+    assert talk[:len(before)] == before and len(calls) == 1
+    assert [m for m in calls[0][1] if m["role"] == "assistant"] == [scoped._reply_words(words)]
+    latest, = [json.loads(m["content"]) for m in talk[len(before):] if m["role"] == "assistant"]
+    assert latest["choice_turn"]["options"] == [] and not latest["intent"]["class_key"]
+    assert not latest["confirmation"]["whole_build_approved"]
+    progress = scoped._startup_progress(talk)
+    assert progress["phase"] == "interview" and progress["candidate"] is None
+    assert scoped._last_summary(talk) is None
+    assert options[0]["say"] not in capsys.readouterr().out
 
 
 def test_the_note_lists_the_two_open_choices_that_have_no_choice_id(scoped, monkeypatch):
@@ -1729,10 +1913,10 @@ def test_the_note_lists_the_two_open_choices_that_have_no_choice_id(scoped, monk
     assert SIZE in opens[-1] and not {SCORES, GEAR} & set(opens[-1])
 
 
-def test_the_plain_words_of_a_handed_back_turn_keep_their_options(scoped, monkeypatch):
+def test_handback_uses_only_the_guides_words(scoped, monkeypatch):
     reply = _hero_turn("Where were we?", [SIZE], _offer(SIZE, "Medium", "Small"))
     monkeypatch.setattr(scoped, "get_ai_response", lambda *a, **k: reply)
-    assert scoped._handback_words([], None) == ("Where were we?\n\n- Medium: what it means\n- Small: what it means")
+    assert scoped._handback_words([], None) == "Where were we?"
 
 
 _OPENING_PICKS = [
@@ -2098,7 +2282,7 @@ def test_engine_prompt_rewrite_anchors_hold():
     # The game's T092 prompt is one plain text (#2090): no whole-sheet schema, and the parts the code adds stand whole.
     from utils import startup_prompt_builder as builder
     engine = builder.build_character_creation_system_prompt(scoped=True)
-    assert engine.startswith(builder._GUIDE_PROMPT) and "CHARACTER SCHEMA:" not in engine
+    assert engine.startswith(builder.GUIDE_WHO + builder._GUIDE_PROMPT) and "CHARACTER SCHEMA:" not in engine
     assert "The engine builds the whole character and computes every number." in engine
     assert engine.index("STARTUP RESPONSE SCHEMA:") < engine.index("LEVELING INFORMATION")
     assert "CHARACTER SCHEMA:" in builder.build_character_creation_system_prompt()
@@ -2110,7 +2294,8 @@ def test_engine_prompt_drift_fails_forward_and_a_finalize_still_builds(wizard, a
     result, conversation, commits, authors, reviewers = run_interview(
         wizard, authored, monkeypatch, review=lambda p: {"version": 1, "accepted": True, "feedback": "",
                                                          "needs_player_clarification": False})
-    assert any(m["content"].startswith(builder._GUIDE_PROMPT) for m in authors[0] if m["role"] == "system")
+    assert any(m["content"].startswith(builder.GUIDE_WHO + builder._GUIDE_PROMPT)
+               for m in authors[0] if m["role"] == "system")
     assert len(commits) == 1 and commits[0]["maxHitPoints"] == 12
 
 
@@ -2323,18 +2508,7 @@ def test_the_engine_author_offers_only_the_scope_options():
     assert ("Offer only a choice's option_keys from the scope; a skill the background grants is never "
             "offered.") in " ".join(prompt.split())
     assert "a skill the background grants" not in build_character_creation_system_prompt()
-    # #2147: the carried clause, set before the approval rule it limits ("an item the sheet has as carried, never
-    # worn or held, is never a difference to correct: ..."), and the gear rule's "and so does an arcane focus, druidic
-    # focus or holy symbol: ..." are the only changes. Creation speed 1-5 (2026-12-12): the quick-build offer, options
-    # with their meaning, gear proposed, only the change told, three or four at a time, and choice_turn's offers and
-    # listed (build-creation-speed.md lists every sentence); then an asked list given in full, the note's meanings,
-    # and worn, held and carried proposed in one list; creation speed 7: the build finalized as heard, asked_again
-    # and a proposal in place of a bare re-ask, three or four for a new player; creation speed 8: listed only when
-    # every option is named; creation seat (owner, for testing): W1 the five details told as suggestions, W2 no
-    # language from a species (beyond Common, only the class's and the language choice's), W7 what the choice
-    # itself does, before its options; the options as data (choice_turn.options, in place of listed; replay73);
-    # the field adventure in the form, before narration, no other word (replay200).
-    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "40fdf3c33304"
+    assert hashlib.sha256(prompt.encode()).hexdigest()[:12] == "c81433fdf139"
 
 
 @pytest.mark.parametrize("decision, items, digest", [
@@ -2356,16 +2530,77 @@ def test_carried_equipped_guide_instruction_bytes(wizard, decision, items, diges
     assert hashlib.sha256(record["instruction"].encode("utf-8")).hexdigest() == digest
 
 
-def test_the_engine_author_asks_one_choice_per_turn_for_a_new_player():
-    # D-ALLCLASS-6 P2 (dplay-AC-difficult turn 9): four long lists in one turn; the new player gave up the character.
+def test_new_player_sets_the_pace_of_the_interview():
     from utils.startup_prompt_builder import build_character_creation_system_prompt
-    # Creation speed 7: three or four related decisions still hold for a new player, at most one a long list (the
-    # cause in P2); one at a time only when the player asks to go slower.
+    prompt = " ".join(build_character_creation_system_prompt(scoped=True).split())
     assert ("When the player says they are new or overwhelmed, offer again to build the hero for them. If they "
-            "would rather choose, keep to three or four related decisions per turn, at most one of them a long list, "
-            "each option with what it means, and say how many remain; go one at a time only when the player asks to "
-            "go slower.") in " ".join(build_character_creation_system_prompt(scoped=True).split())
+            "would rather choose, follow their pace.") in prompt
+    assert "When asked to see choices, give every legal name for that topic once in narration," in prompt
     assert "new or overwhelmed" not in build_character_creation_system_prompt()
+
+
+# replay400. Only the historical conversation is supplied. The wizard builds the
+# instructions, legal reference and current note. Digests cover the complete wire.
+@pytest.mark.parametrize("row, menu, first, line, c_digest", [
+    ("FRESH",
+     'Welcome to NeverEndingQuest! Your choices shape the story, and turn-based tactical combat '
+     'uses dice rolls. The Thornwood Watch is a good fit for a new hero.\n\n1. The Thornwood Watch '
+     '(Levels 1-2)\n\n2. Keep Of Doom (Levels 3-5) \u2014 a new hero starts at level 1, so this adventure'
+     ' for heroes of level 3 or higher will be very hard.\n\n3. Create a new adventure (module '
+     'builder) \u2014 coming soon.\n\nWhich adventure would you like to play? Type its number or name, or'
+     ' simply tell me which adventure you want.',
+     None,
+     None,
+     "f258b72b77848bce3c304542386fa7878a53730893cfd72db997b353e8d0d2c9"),
+    ("LIST",
+     'Welcome to NeverEndingQuest! Your choices shape the story, and you can take on turn-based '
+     'tactical combat with dice rolling along the way. I\u2019m glad you\u2019re here.\n\n1. The Thornwood '
+     'Watch (Levels 1-2)\nA good fit for a level 1-2 hero.\n\n2. Keep Of Doom (Levels 3-5)\nA new hero'
+     ' starts at level 1, and this adventure is made for heroes of level 3 or higher, so it will '
+     'be very hard for a new hero.\n\n3. Create a new adventure (module builder)\nBuild your own '
+     'adventure. Coming soon.\n\nWhich module would you like to play? Type its number, such as 1 or '
+     '2, its name, or simply say which adventure you want.',
+     'Keep Of Doom it is. Your new hero will start at level 1, while this adventure is designed '
+     'for levels 3\u20135, so the road ahead may be especially tough. Tell me the kind of hero you '
+     'picture, or choose a class, species, and background yourself; I can build the whole hero '
+     'from a few words of your idea, and you can change anything you like. What sounds fun?',
+     'Could I see the available classes?',
+     "ad42adf68490462cea4b5209c70e789f5b45f46aebb6fad1a2453ff015058cbd"),
+    ("ORDINARY",
+     'Welcome to NeverEndingQuest! Your choices shape the story, and tactical combat uses turn-'
+     'based play and dice rolls. You can begin with a low-level adventure or hear about a more '
+     'challenging one.\n\n1. The Thornwood Watch (Levels 1-2) \u2014 a good fit for a new hero.\n2. Keep '
+     'Of Doom (Levels 3-5) \u2014 a new hero starts at level 1, so this adventure will be very hard.\n3.'
+     ' Create a new adventure (module builder) \u2014 coming soon.\n\nWhich adventure would you like to '
+     'play? Type its number or name, or simply tell me which adventure you want.',
+     'Keep Of Doom it is. Your hero would start at level 1, while this adventure is made for '
+     'levels 3\u20135, so it\u2019ll be very hard; tell me a few words about the hero you picture and I can '
+     'build the whole character for you, or we can choose them together step by step.',
+     "I am new to this, so let's build it together step by step. I picture a sturdy person who "
+     'grew up beside a small temple, looks after people, and never steps back when someone has to '
+     'stand in the door.',
+     "2a84152353ce9326a630914a8d22e99c9ee086d575d08cb369746d5a3df54645"),
+])
+def test_interview_request_matches_replay400(scoped, monkeypatch, row, menu, first, line, c_digest):
+    import hashlib
+
+    module = dict(name="Keep_of_Doom", display_name="Keep Of Doom", description="Adventure module with 5 areas",
+                  level_range={"min": 3, "max": 5}, play_time="Unknown", path="modules/Keep_of_Doom")
+    others = [] if row == "FRESH" else [_adventure("The_Thornwood_Watch", 1, 2)]
+    monkeypatch.setattr(scoped, "_other_adventures", lambda m: others)
+    talk = [{"role": "system", "content": "{}"}]
+    scoped._set_startup_progress(talk)
+    talk.extend([{"role": "system", "content": "{}"}, {"role": "assistant", "content": menu},
+                 {"role": "user", "content": "2"}])
+    scoped._set_startup_progress(talk, phase="interview", module=module["name"])
+    answers = [_scoped_turn(SCOPED_BLANK, first)] if first else []
+    answers.append(_scoped_turn(SCOPED_BLANK))
+    _, calls = _run_scoped(scoped, monkeypatch, answers, [line] if line else [], talk, module)
+    body = dict(model="gpt-6-luna", stream=True, input=calls[-1][1], reasoning={"effort": "low"},
+                text={"format": {"type": "json_object"}})
+    wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    assert hashlib.sha256(wire).hexdigest() == c_digest
+
 
 def test_package_items_say_whether_equipped_can_name_them_and_their_aliases():
     # D-ALLCLASS-1 facts (dplay-AC-wizard): the author put "Spellbook at hand" in narration but equipped takes

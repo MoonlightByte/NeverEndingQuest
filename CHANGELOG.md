@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Character creation starts by asking what you would enjoy doing. The guide lists choices when you ask for them (#2651).
+
 ## [1.2.75] - 2026-12-29
 
 ### Changed
