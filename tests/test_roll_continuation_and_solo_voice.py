@@ -16159,7 +16159,7 @@ def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, ch
     (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
     if checked == "mixedCopies":
         rooms[2]["dcChecks"] = []
-        (folder / "areas/R001.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    (folder / "areas/R001.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
     path = folder / "module_declaration.json"
     path.write_text(json.dumps(dict(format="neq-module-declaration", version=1, module=name)))
     before = path.read_bytes()
@@ -16187,3 +16187,82 @@ def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, ch
     assert [f["locationId"] for f in pair["faces"]] == ["A01", "A02"]
     reason = ("endpointDcChecks", "roomCopyMismatch") if checked == "mixedCopies" else "endpointDcChecks"
     assert issues == {("A02", 1): reason, ("A03", 0): reason}
+
+
+@pytest.mark.parametrize("case", [
+    "renameMaster", "renamePlayable", "wrongMasterId", "wrongPlayableId", "noMaster", "noPlayable",
+    "duplicateMaster", "duplicatePlayable", "extraMasterRoom", "extraPlayableRoom", "crossArea",
+    "badMaster", "badPlayable", "legacyPlayable", "renameAfterSend", "duplicateAfterSend",
+])
+def test_generated_door_resolves_exact_room_copies(tmp_path, monkeypatch, case):
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+    from core.managers import check_doors, current_location
+    from utils import build_inputs
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    master = folder / "areas/R001_BU.json"
+    playable = folder / "areas/R001.json"
+    for meta in ("module_context.json", "module_context_BU.json"):
+        (folder / meta).write_text(json.dumps(dict(locations={"A01": {}, "A02": {}})))
+    declaration = folder / "module_declaration.json"
+    before = declaration.read_bytes()
+    area = json.loads(master.read_bytes())
+    door = dict(name="Screen", type="regular", trapped=False, trap="", locked=True,
+                keyname="", lockDC=13, breakDC=17)
+    for room in area["locations"]:
+        room.setdefault("connectivity", [])
+    for room, dest in zip(area["locations"], ["A02", "A01"]):
+        room.update(doors=[door], connectivity=[dest], dcChecks=[])
+    skill = "Dexterity (Sleight of Hand) DC 13 to pick the screen."
+    for path, side in ((master, "Master"), (playable, "Playable")):
+        doc = dict(area, areaId="R002" if case == "wrong" + side + "Id" else "R001")
+        doc = json.loads(json.dumps(doc))
+        if (case, side) in (("renameMaster", "Playable"), ("renamePlayable", "Master")):
+            doc["locations"][1]["dcChecks"] = [skill]
+        if case == "extra" + side + "Room":
+            doc["locations"].append(doc["locations"][1])
+        path.write_text("{" if case == "bad" + side else json.dumps(doc))
+        if case == "rename" + side:
+            path.rename(path.with_name(path.name.replace("R001", "R002")))
+        elif case == "no" + side:
+            path.unlink()
+        elif case == "duplicate" + side:
+            (folder / path.name).write_bytes(path.read_bytes())
+    if case == "crossArea":
+        playable.rename(folder / "areas/R002.json")
+        (folder / "areas/R002.json").write_text(json.dumps(dict(area, areaId="R002")))
+    if case == "legacyPlayable":
+        playable.rename(folder / playable.name)
+
+    calls = []
+
+    def answer(task, client, **kw):
+        calls.append(task)
+        if case == "renameAfterSend":
+            master.rename(master.with_name("R002_BU.json"))
+        if case == "duplicateAfterSend":
+            (folder / playable.name).write_bytes(playable.read_bytes())
+        votes = {ref: dict(opposite=other, force=dict(choice="check:strength", checkRef="none"),
+                           pick=dict(choice="check:dexterity", checkRef="none"))
+                 for ref, other in (("F1", "F2"), ("F2", "F1"))}
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(votes)))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", answer)
+    write_area_levels(folder, name, location_declarations={})
+    assert calls == (["T026"] if case in ("legacyPlayable", "renameAfterSend", "duplicateAfterSend") else [])
+    party = dict(module=name, worldConditions=dict(currentAreaId="R001", currentLocationId="A02"))
+    if case == "legacyPlayable":
+        assert current_location.read_current_location(party).status == "ok"
+        assert len(check_doors.for_turn(party).notes) == 2
+        return
+    if case == "renameMaster":
+        assert current_location.read_current_location(party).location["dcChecks"] == [skill]
+    assert declaration.read_bytes() == before
+    assert not check_doors.for_turn(party).notes
+    rows = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
+    assert any(r["code"] == "roomCopyMismatch" or "roomCopyMismatch" in r.get("reasons", []) for r in rows)

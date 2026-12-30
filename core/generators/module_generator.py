@@ -2048,33 +2048,77 @@ def _ask_door_faces(packet, schema):
     return json.loads(choice.message.content, object_pairs_hook=unique)
 
 
-def _door_copy_blocks(folder, master, rows):
-    """Match the game's playable copy. A master-only area is supported."""
+def _door_inventory(folder):
+    """Only the game's two direct area roots, including legacy duplicates."""
     from core.managers import check_doors
+    from utils.completed_scenes import _direct
+    from utils.module_path_manager import ModulePathManager
 
+    # The private candidate has not been renamed into modules/<name> yet.
+    paths = ModulePathManager(folder.name)
+    paths.module_dir = str(folder)
+    areas = _direct(folder, "areas")
+    masters, playable = {}, {}
+    for parent in (areas, folder):
+        if not check_doors._present(parent):
+            continue
+        for path in sorted(parent.iterdir()):
+            if path.suffix.lower() != ".json":
+                continue
+            doc = check_doors._read(_direct(parent, path.name))
+            # Root metadata includes a module_context location dictionary.
+            # Only a room list can supply endpoints to either game reader.
+            if parent == folder and (not isinstance(doc, dict) or not isinstance(doc.get("locations"), list)):
+                continue
+            area = doc["areaId"]
+            rows = doc["locations"]
+            if not isinstance(area, str) or not area or not isinstance(rows, list):
+                raise ValueError("invalid area identity")
+            master = path.name.endswith("_BU.json")
+            if path.name != area + ("_BU.json" if master else ".json"):
+                raise ValueError("area filename disagreement")
+            if master and parent == folder and path.name.startswith(("module_", "map_", "party_")):
+                raise ValueError("not a door master")
+            files = masters if master else playable
+            alternate = folder if parent == areas else areas
+            if area in files or check_doors._present(_direct(alternate, path.name)):
+                raise ValueError("duplicate area file")
+            if not master and Path(paths.get_area_path(area)) != path:
+                raise ValueError("area resolution disagreement")
+            files[area] = rows
+
+    def index(files):
+        locations = {}
+        for area, rows in files.items():
+            for room in rows:
+                loc = room["locationId"]
+                if not isinstance(loc, str) or not loc or loc in locations:
+                    raise ValueError("ambiguous area endpoint")
+                locations[loc] = (area, room)
+        return locations
+
+    return masters, index(masters), index(playable)
+
+
+def _door_copy_blocks(folder, area, rows):
+    """Re-resolve both copies by area and location ID against the frozen packet."""
     def signature(room):
         # Preserve JSON types (true is not 1), field presence and slot order.
         fields = ("doors", "dcChecks", "connectivity", "traps", "typedFacts")
         return json.dumps({k: room[k] for k in fields if k in room}, sort_keys=True)
 
     try:
-        _, live, played = check_doors._played_rooms(folder, master)
-        current = check_doors._read(master)["locations"]
-        by_id = {r["locationId"]: r for r in current}
-        if len(by_id) != len(current):
-            raise ValueError
+        _, masters, played = _door_inventory(folder)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {r["locationId"]: ("roomCopyMismatch",) for r in rows}
 
     blocked = {}
     for room in rows:
         loc = room["locationId"]
-        copies = [by_id.get(loc, {})]
-        if live is not None:
-            copies.append(played.get(loc, {}))
-        if any(signature(other) != signature(room) for other in copies):
+        copies = [index.get(loc) for index in (masters, played)]
+        if any(copy is None or copy[0] != area or signature(copy[1]) != signature(room) for copy in copies):
             reasons = ["roomCopyMismatch"]
-            if room.get("dcChecks") != [] or any(other.get("dcChecks") != [] for other in copies):
+            if room.get("dcChecks") != [] or any(copy and copy[1].get("dcChecks") != [] for copy in copies):
                 reasons.append("endpointDcChecks")
             blocked[loc] = tuple(reasons)
     return blocked
@@ -2181,20 +2225,21 @@ def _door_candidates(packet, schema, answer, area_index, catalog, issues, mismat
 
 def publish_door_pairs(folder, module, issues):
     """Both makers, after normalization. Never replace an existing door ledger."""
-    from core.managers import check_doors
     from core.nql import item_catalog
     from core.validation.module_items import PACK_FILE
     from utils.quest_leads import _secret_door
 
     folder = folder.absolute()
     path = folder / "module_declaration.json"
-    if not path.is_file() or folder.name != module:
+    if not path.is_file() or folder.name != module or module.replace(" ", "_") != module:
         return
     doc = json.loads(path.read_bytes())
     if "doorPairs" in doc or doc.get("module") != module:
         return
-    roster = _creator_roster(folder)
-    rooms = {r["locationId"]: (area, r) for area, rows in roster.items() for r in rows}
+    try:
+        roster, rooms, _ = _door_inventory(folder)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return  # uncovered_doors reports an unreadable or ambiguous inventory.
     hidden = doc.get("hiddenWays", [])
     if not isinstance(hidden, list) or any(
             not isinstance(edge.get(end), str) for edge in hidden for end in ("from", "to")):
@@ -2213,21 +2258,28 @@ def publish_door_pairs(folder, module, issues):
         catalog = {item["itemKey"]: item["id"] for item in result[2]}
         if len(catalog) != len(items):
             return
-    sources = check_doors._rooms(folder)
-    accepted = []
-    for number, rows in enumerate(roster.values()):
+    answers = []
+    for number, (area, rows) in enumerate(roster.items()):
         try:
             packet = _door_packet(rows, hidden, items)
             if not packet["options"]:
                 continue
-            master = sources[rows[0]["locationId"]][0]
-            mismatches = _door_copy_blocks(folder, master, rows)
+            mismatches = _door_copy_blocks(folder, area, rows)
             if not _door_call_needed(packet, issues, mismatches):
                 continue
             schema = _door_schema(packet)
             answer = _ask_door_faces(packet, schema)
+            answers.append((number, area, packet, schema, answer, mismatches))
+        except Exception:
+            continue
+
+    # Recheck after the last provider call, including the earliest area.
+    accepted = []
+    for number, area, packet, schema, answer, mismatches in answers:
+        try:
+            rows = roster[area]
             # A later read can veto another site, never clear an earlier disagreement.
-            mismatches.update(_door_copy_blocks(folder, master, rows))
+            mismatches.update(_door_copy_blocks(folder, area, rows))
             proposals = _door_candidates(packet, schema, answer, number, catalog, issues, mismatches)
         except Exception:
             continue
@@ -2237,9 +2289,6 @@ def publish_door_pairs(folder, module, issues):
             try:
                 slots, invalid = _door_coverage(folder, rooms, dict(doc, doorPairs=[pair]))
                 if invalid or len(slots) != 2:
-                    continue
-                a, b = pair["faces"]
-                if any(sources[f["locationId"]][0] != master for f in (a, b)):
                     continue
                 accepted.append(pair)
             except (KeyError, TypeError, ValueError, IndexError, OSError):
@@ -2311,16 +2360,22 @@ def _door_coverage(folder, rooms, doc):
 
 def uncovered_doors(folder):
     """Report final authored slots only. No inference from names, prose or adjacency."""
-    rooms = {r["locationId"]: (area, r) for area, rows in _creator_roster(folder).items() for r in rows}
+    try:
+        _, rooms, playable = _door_inventory(folder.absolute())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        yield dict(code="roomCopyMismatch")
+        return
     path = folder / "module_declaration.json"
     doc = json.loads(path.read_bytes()) if path.exists() else {}
     covered, invalid = _door_coverage(folder, rooms, doc)
-    for loc, (area, room) in rooms.items():
+    for loc, (area, room) in {**playable, **rooms}.items():
         for index, door in enumerate(room.get("doors", [])):
             if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
                     or door.get("trapped") is not False or (loc, index) in covered):
                 continue
             reasons = []
+            if loc not in rooms or loc not in playable or rooms[loc][0] != playable[loc][0]:
+                reasons.append("roomCopyMismatch")
             if invalid:
                 reasons.append(invalid)
             if not door.get("name", "").strip():

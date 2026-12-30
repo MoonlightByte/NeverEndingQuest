@@ -63,7 +63,17 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
 
     folder = Path(folder)
     try:
-        files = {path: json.loads(path.read_bytes()) for path in sorted((folder / "areas").glob("*.json"))}
+        try:
+            files = {path: json.loads(path.read_bytes()) for path in sorted((folder / "areas").glob("*.json"))}
+        except (OSError, ValueError, RecursionError):
+            # The ordinary area pass cannot run. Keep its early exit, but
+            # record the copy failure even when no slot can be read safely.
+            if location_declarations is not None:
+                path = folder / "validation_report.json"
+                report = json.loads(path.read_bytes()) if path.exists() else {}
+                report["doorAdvisories"] = [dict(code="roomCopyMismatch")]
+                _write_typed_loot({path: report}, folder, None)
+            raise
         # Both makers reach this pass even if no declaration was published.
         try:
             from core.generators.module_generator import trap_hazards
@@ -112,9 +122,11 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
 
             doors = list(uncovered_doors(folder))
             for door in doors:
-                issue = issues.get((door["locationId"], door["doorIndex"]))
+                issue = issues.get((door.get("locationId"), door.get("doorIndex")))
                 if issue:
-                    door["reasons"].extend(issue if isinstance(issue, tuple) else (issue,))
+                    for reason in issue if isinstance(issue, tuple) else (issue,):
+                        if reason not in door["reasons"]:
+                            door["reasons"].append(reason)
         except Exception:
             doors = [dict(code="detectorFailed", detector="uncovered_doors")]
         if notes or repeats or losses or missing or doors:
