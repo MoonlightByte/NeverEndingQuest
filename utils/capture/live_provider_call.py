@@ -599,6 +599,7 @@ class LiveTurnScope:
     # A correction can re-enter review after the first reviewer loop has returned.
     door_turn: object = field(default=None, init=False, repr=False, compare=False)
     door_opening: object = field(default=None, init=False, repr=False, compare=False)
+    door_miss: object = field(default=None, init=False, repr=False, compare=False)
 
     def count_turn_resend(self):
         """The owner (2026-12-13): count one more resend in this player turn

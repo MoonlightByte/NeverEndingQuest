@@ -348,21 +348,26 @@ def _ways(methods, keyed):
             + ("Do not identify the key, its whereabouts or its guards." if keyed else "Mention only these methods."))
 
 
-def for_turn(party, scope=None):
+def for_turn(party, scope=None, *, ordinary=True, settling=False):
     from core.managers.check_hazards import place_of
 
     place = place_of(party) or ()
     empty = TurnDoors(place, ({}, {}), ())
+    # Keep the release offer and projection on every path. Only the extra
+    # clue depends on the operation and the receipt owned by this input.
+    clues = ordinary and bool(place) and not party["worldConditions"].get("activeCombatEncounter")
+    miss = getattr(scope, "door_miss", None) if settling else None
     if scope is None:
-        return _snapshot(place) or empty
+        return _snapshot(place, clues and not settling, None) or empty
     if scope.door_turn is None or scope.door_turn.place != place:
         # Only an unreadable snapshot can fall back to this input's committed opening.
         opened = scope.door_opening
-        scope.door_turn = _snapshot(place) or (opened if opened and opened.place == place else empty)
+        snapshot = _snapshot(place, clues and (not settling or miss is not None), miss)
+        scope.door_turn = snapshot or (opened if opened and opened.place == place else empty)
     return scope.door_turn
 
 
-def _snapshot(place):
+def _snapshot(place, clues, miss):
     empty = TurnDoors(place, ({}, {}), ())
     if not place:
         return empty
@@ -391,6 +396,13 @@ def _snapshot(place):
                    for method, data in face["methods"].items()]
         fact = dict(doorId=key, name=name, locked=True, methods=methods)
         notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
+        if not clues:
+            continue
+        if miss is not None:
+            failed = rows.get(miss)
+            if (not failed or failed["success"] or failed["pair"] != pair
+                    or failed["from"] != here or failed["methodId"] not in face["methods"]):
+                continue
         clue = _ways(face["methods"], keyed)
         if clue is not None:
             notes.append({"role": "system", "content": clue})
@@ -403,10 +415,10 @@ def with_methods(messages, party, *, turn=None):
     return [*messages, *turn.notes] if turn.notes else messages
 
 
-def with_live_methods(messages, *, turn=None):
+def with_live_methods(messages, *, turn=None, ordinary=True):
     if turn is None:
         try:
-            turn = for_turn(_read(Path("party_tracker.json")))
+            turn = for_turn(_read(Path("party_tracker.json")), ordinary=ordinary)
         except Exception:
             return messages
     if turn.place:
@@ -544,6 +556,8 @@ def settle(entry, answer, result, scope=None):
         result["settled"] = checks_state.complete_pending(
             entry, line, settlement=settlement, failed=scored.success is False, door=door)
     if result["settled"] and settlement:
+        if scope is not None and door and scored.success is False:
+            scope.door_miss = door[0]
         if scope is not None and door and scored.success:
             key, row = door
             scope.door_opening = TurnDoors(place, ({params["doorId"]: bound["pair"]}, {key: row}), ())

@@ -5994,7 +5994,7 @@ def validate_ai_response(
     location_data = current_location_data(party_tracker_data, consumer="DM response validation")
     from utils.completed_scenes import project
     from core.managers import check_doors
-    door_turn = door_turn or check_doors.for_turn(party_tracker_data)
+    door_turn = door_turn or check_doors.for_turn(party_tracker_data, ordinary=False)
     location_data = project(module_name, location_data, door_turn=door_turn)
 
     # Create the location details message
@@ -10989,7 +10989,7 @@ def _get_ai_response_impl(
         from core.managers import search_here
         messages_to_send = search_here.packet(messages_to_send, search)
     from core.managers import check_doors
-    messages_to_send = check_doors.with_live_methods(messages_to_send, turn=door_turn)
+    messages_to_send = check_doors.with_live_methods(messages_to_send, turn=door_turn, ordinary=False)
     if retry_note:
         messages_to_send = [*messages_to_send, {"role": "system", "content": retry_note}]
     if order_repair:
@@ -15866,7 +15866,8 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     module = str(party.get("module") or "").replace(" ", "_")
     # Freeze the same door offers used by the draft, review and any corrections.
     scope = get_live_turn_scope()
-    door_turn = check_doors.for_turn(party, scope) if scope and not (settles_roll or campaign_end) else None
+    door_turn = check_doors.for_turn(
+        party, scope, ordinary=not campaign_end, settling=settles_roll) if scope else None
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
         module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy),
@@ -16160,7 +16161,8 @@ def _review_dm_candidate_body(
     detached_status = (detached_context or {}).get("status")
     from core.managers import check_doors
     door_turn = check_doors.for_turn(
-        party, live_turn_scope if player_turn and isinstance(live_turn_scope, LiveTurnScope) else None)
+        party, live_turn_scope if player_turn and isinstance(live_turn_scope, LiveTurnScope) else None,
+        ordinary=player_turn and not campaign_end, settling=bool(answered_check))
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
     storyteller_morning, reviewer_morning = (
         player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
