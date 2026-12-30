@@ -2546,6 +2546,9 @@ def wait_purpose(task_id, override=None):
 
 
 def _emit_working(message):
+    from utils.capture.review_restart import active
+    if active():
+        return
     from core.managers.status_manager import status_manager
 
     status_manager.update_status(message, True)
@@ -2752,7 +2755,11 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
     from utils.transient_filesystem import raise_if_save_stopped
 
     emit = emit if emit is not None else _emit_working
+    from utils.capture.review_restart import current
+    review = current.get()
     deadline = time.monotonic() + max(0.0, float(seconds))
+    if review and review.stock:
+        deadline = min(deadline, review.deadline)
     next_emit = 0.0
     while True:
         # A wait that retries a save must not outlast a read-only save stop:
@@ -2764,6 +2771,8 @@ def _interruptible_wait(seconds, scope, message, emit=None, authority_check=None
             # Do not infer cancellation from an unreadable authority file.
             # The next generation cannot start until its own check succeeds.
             pass
+        if review:
+            review.check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -3145,6 +3154,12 @@ def call_live_provider(
             status_emit=status_emit, authority_check=authority_check,
             purpose=purpose, shown=shown, creator_deadline=creator_deadline,
         )
+    except Exception:
+        from utils.capture.review_restart import current
+        review = current.get()
+        if review:
+            review.blocked = True
+        raise
     finally:
         # #2021 J1b-2: a child that was never started was never sent.
         end_build_attempt(shown.pop("build_attempt", None), sent=False)
@@ -3250,6 +3265,13 @@ def _call_live_provider(
         frozen_kwargs["_request_local_endpoint"] = copy.deepcopy(
             request_local_endpoint()
         )
+    from utils.capture.review_restart import current
+    review = current.get()
+    if review is not None:
+        frozen_messages, frozen_kwargs = review.packet(task_id, scope, frozen_messages, frozen_kwargs)
+    restart = review if review and review.stock else None
+    if restart:
+        single_attempt = bounded_cleanup = True
     wizard_task = task_id in _WIZARD_TASK_IDS
     # The start's check of the adventures: no turn runs and nothing is typed
     # yet, so its waits are told as setup's are (names, never timeouts).
@@ -3572,7 +3594,7 @@ def _call_live_provider(
 
     # #1271: the input-locking channel also carries a typed record of this
     # call. Caller-owned sinks (the welcome channel, the T105 batch) do not.
-    publish_wait = emit is _emit_working
+    publish_wait = emit is _emit_working and not restart
 
     transient_turn = False
     if publish_wait and player_turn and purpose == "turn" and not completion_required:
@@ -3754,6 +3776,10 @@ def _call_live_provider(
             if call_ends is not None:
                 call_ends += yielded
         check_creator_time()
+        if review and claimed_tries:
+            review.blocked = True
+        if restart:
+            restart.check()
         # #2069: the claim returns what it did, so the record below is this
         # claim's own (a concurrent claim on the same scope cannot change it).
         claim = getattr(scope, "claim_provider_generation_detail", None)
@@ -3899,6 +3925,10 @@ def _call_live_provider(
         )
         if call_ends is not None:
             try_wall = max(0.0, call_ends - started)
+        if restart:
+            # Leave the final poll interval for reaping the provider child.
+            remaining = max(0.0, restart.deadline - started - 0.25)
+            try_wall = remaining if try_wall is None else min(try_wall, remaining)
         # #1981 S3: this try's window on the ladder (the next one after each
         # silence; an error's resend keeps it).
         window = windows[min(silence_steps, len(windows) - 1)] if windows is not None else None
@@ -3932,6 +3962,13 @@ def _call_live_provider(
             name="live-provider-request",
             daemon=True,
         )
+        if restart:
+            try:
+                restart.check()
+            except BaseException:
+                _terminate_process(process, bounded=True)
+                request_stdin.close()
+                raise
         writer.start()
         # The child's stdout carries phase lines and then the framed final
         # envelope; one reader thread per generation owns it (#409 Task 1).
@@ -3968,7 +4005,7 @@ def _call_live_provider(
                     break
                 check_creator_time()
                 if process.poll() is not None and reader.finished:
-                    if waiting is not None and reader.output is None and not reader.phases:
+                    if not restart and waiting is not None and reader.output is None and not reader.phases:
                         # The waiting child ended before it read the request,
                         # so nothing was sent: this try goes on with a child
                         # of its own, as without a waiting one.
@@ -4111,11 +4148,13 @@ def _call_live_provider(
                     backstop_exhausted = True
                     break
                 remaining = creator_deadline - time.monotonic() if creator_check else 0.25
+                if restart:
+                    remaining = min(remaining, started + try_wall - time.monotonic())
                 if background_capture:
                     scope.sealed.wait(max(0, min(0.025, remaining)))
                 else:
                     reader.wait_ended(process, max(0, min(0.25, remaining)))
-                if time.monotonic() >= next_heartbeat and not creator_check:
+                if time.monotonic() >= next_heartbeat and not creator_check and not restart:
                     emit_status(
                         wizard_heartbeat() if setup_line else (
                             turn_heartbeat(generation)
@@ -4158,6 +4197,10 @@ def _call_live_provider(
                 current_turn_only=background_capture,
             )
             raise superseded_error
+        if restart and time.monotonic() >= restart.deadline:
+            _record_unused_generation(output, phase_state, frozen_kwargs, operation_id, generation,
+                                      build=spend_build, current_turn_only=background_capture)
+            restart.check()
         if creator_check and time.monotonic() >= creator_deadline:
             _record_unused_generation(
                 output, phase_state, frozen_kwargs, operation_id, generation, build=spend_build,

@@ -16266,3 +16266,242 @@ def test_generated_door_resolves_exact_room_copies(tmp_path, monkeypatch, case):
     assert not check_doors.for_turn(party).notes
     rows = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
     assert any(r["code"] == "roomCopyMismatch" or "roomCopyMismatch" in r.get("reasons", []) for r in rows)
+
+
+@pytest.mark.parametrize("reason", [
+    "kept", "continuation", "check_note", "failed", "campaign", "quest_note", "combat",
+    "pending", "settled", "settlement", "readerUnavailable", "providerError", "unknown",
+])
+def test_restart_once_input_gate(reason):
+    from utils.capture.review_restart import eligible
+
+    roll = dict(pending=False, settled=False)
+    facts = dict(kept=False, continuation=False, check_note="", failed=False, campaign=False,
+                 quest_note="", combat="")
+    assert eligible(roll, **facts)
+    if reason == "unknown":
+        roll.clear()
+    else:
+        (facts if reason in facts else roll)[reason] = True
+    assert not eligible(roll, **facts)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("first", 6), ("second", 7), ("stock", 7), ("accepted", 1), ("budget", 5),
+    ("one_pair", 6), ("before", 5), ("during", 6), ("late_review", 6), ("changed", 5),
+    ("load", 6), ("reset", 6), ("quit", 6), ("save", 6), ("guardian", 1),
+    ("provider", 5), ("transport", 5), ("transaction", 5), ("campaign_end", 5),
+    ("followup", 5), ("resume_request", 5), ("answered_check", 5), ("repeat", 5),
+    ("reward", 5), ("uncertain", 5), ("read_error", 5), ("helper", 5),
+    ("damaged", 5), ("pending_check", 5), ("pending_rest", 5), ("pending_delivery", 5),
+    ("item_score", 5), ("live_damage", 5), ("retry_note", 5), ("early_commit", 5),
+    ("departures", 5), ("unknown_wire", 5), ("restart_provider_error", 6), ("restart_helper", 6), ("epoch", 6),
+])
+def test_restart_once_review(monkeypatch, tmp_path, case, expected):
+    """Five real semantic rejections. The seam substitutes only the transport and world."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.combat import invocation
+    from core.npc import party_guardian
+    from core.nql import event_xp, puzzle_rewards
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    monkeypatch.chdir(tmp_path)
+    saved = []
+    scope = live.LiveTurnScope()
+    scope.ceiling = {"budget": 11, "one_pair": 12}.get(case, 24)
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda _: None)
+    monkeypatch.setattr(main, "_dm_fail_forward_line", lambda *a: "stock")
+    monkeypatch.setattr(main, "_review_check_receipt", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda h, draft, feedback, *a, **kw:
+                        h + [dict(draft=draft, feedback=list(feedback))])
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_progress", lambda *a: None)
+    if case == "damaged":
+        monkeypatch.setattr(checks_state, "search_state", Mock(side_effect=OSError))
+    if case in ("pending_rest", "pending_check"):
+        data = {"pending": [1], "results": []} if case == "pending_check" else {
+            "pending": [], "results": [], "pendingRest": {}}
+        monkeypatch.setattr(checks_state, "search_state", lambda: data)
+    if case == "pending_delivery":
+        from core.managers import search_here
+        monkeypatch.setattr(search_here, "acknowledgments_due", lambda: True)
+    if case == "retry_note":
+        monkeypatch.setattr(main, "_turn_retry_note", lambda *a: "already helped")
+    if case == "departures":
+        monkeypatch.setattr(main.party_helpers, "has_departure_notes", lambda: True)
+    if case == "early_commit":
+        scope.reply_shown = True
+    if case == "live_damage":
+        monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+        scope.check_damage_packet = {"told": True}
+    if case == "item_score":
+        def score(actions, scores, last):
+            scores["x"] = 1
+            return None, False
+        monkeypatch.setattr(main, "_item_use_check", score)
+    if case == "transaction":
+        monkeypatch.setattr(main, "_refusal_line", lambda *a: "specific")
+    if case == "guardian":
+        monkeypatch.setattr(party_guardian, "review_party_membership", Mock(return_value=None))
+    event = None
+    if case in ("reward", "uncertain", "read_error"):
+        from dataclasses import make_dataclass
+        event = make_dataclass("Event", [("reward_note", str)], namespace={"puzzles": True, "eligible": ()})("")
+        monkeypatch.setattr(puzzle_rewards, "turn_note", Mock(
+            return_value=("reward", ["id"]), side_effect=OSError if case == "read_error" else None))
+        ack = Mock(return_value=case == "reward")
+        monkeypatch.setattr(puzzle_rewards, "acknowledge_delivery", ack)
+        monkeypatch.setattr(event_xp, "settled_before_travel", lambda *a: 0)
+        monkeypatch.setattr(main, "_foes_still_here", lambda *a: None)
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: event)
+    line = "I look around."
+    wires = []
+    calls = []
+
+    def dispatch(task, messages):
+        gate = rr.current.get()
+        if gate and case != "unknown_wire":
+            if task == "T067" and gate.stock and case == "before":
+                gate.deadline = 0
+            messages, _ = gate.packet(task, scope, messages, dict(_usage_invocation_id=str(len(calls))))
+        assert scope.claim_provider_generation()
+        calls.append(task)
+        return json.dumps(messages)
+
+    def tell(history, **kw):
+        if case == "changed" and len(wires) == 5:
+            history = history + [dict(changed=True)]
+        wires.append(dispatch("T067", history))
+        if len(wires) == 6:
+            if case in ("load", "reset", "quit"):
+                scope.request_supersession("restore" if case == "load" else case)
+            if case == "epoch":
+                monkeypatch.setattr(live, "game_epoch", lambda: -1)
+            if case == "restart_provider_error":
+                raise OSError()
+            if case == "restart_helper":
+                dispatch("T114", [])
+            if case == "during":
+                rr.current.get().deadline = 0
+            if case == "save":
+                live.queue_live_save(lambda: "saved", saved.append, scope=scope)
+        return json.dumps(dict(narration="Draft %d" % len(wires), actions=[]))
+
+    def review(text, *args, **kw):
+        dispatch("T065", [text])
+        if case == "provider":
+            scope.shared_quiet_retry_used = True
+        if case == "transport":
+            scope.turn_resends = 1
+        if case == "helper" and rr.current.get():
+            rr.current.get().packet("T114", scope, [], {})
+        if case == "late_review" and len(wires) == 6:
+            rr.current.get().deadline = 0
+        if len(wires) == {"accepted": 1, "second": 7, "stock": 8, "one_pair": 7}.get(case, 6):
+            return True, text
+        return False, "Correction %d" % len(wires), "other"
+
+    monkeypatch.setattr(main, "_get_live_ai_response", tell)
+    monkeypatch.setattr(main, "validate_ai_response", review)
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId="R01"))
+    args = dict(accepted_history=[dict(role="user", content=line)], player_input=line, party=party,
+                validation_prompt="V", npc_voice_batch=None, invocation_claim=SimpleNamespace(logical_invocation_id="a"),
+                live_turn_scope=scope, path_manager=None, location_graph=None,
+                module_snapshot=dict(module_name="Old_World", nodes={}, edges={}, read_errors=[]),
+                campaign_end=case == "campaign_end", turn_roster={}, player_turn=case != "followup",
+                resume_request=case == "resume_request", answered_check=case == "answered_check",
+                restart_allowed=main._lost_words_offer_due("review_exhausted", line, line if case == "repeat" else None))
+    if case in ("load", "reset", "quit"):
+        with pytest.raises(live.LiveProviderSuperseded):
+            main._review_dm_candidate(None, **args)
+    else:
+        result = main._review_dm_candidate(None, **args)
+        if case in ("accepted", "first", "second", "save"):
+            assert result["status"] == "accepted"
+            assert json.loads(result["candidate"])["narration"] == "Draft %d" % expected
+            assert len(result["review_feedback"]) == int(case == "second")
+        elif case == "transaction":
+            assert result["player_message"] == "specific"
+        else:
+            assert result == dict(status="review_exhausted", generic_rejection=True, player_message="stock")
+            assert main._lost_words_offer_due(result["status"], line, None)
+            assert not main._lost_words_offer_due(result["status"], line, line)
+    if event:
+        assert ack.call_count == int(case != "read_error")
+    if case == "save":
+        assert not saved and live.drain_live_saves(scope)
+        assert saved == ["saved"]
+    assert rr.current.get() is None
+    assert len(wires) == expected
+    assert len(calls) <= 14 and scope.provider_generations == len(calls)
+    if expected >= 6:
+        assert wires[0] == wires[5]
+    if expected == 7:
+        assert "Correction 6" in wires[6] and "Correction 5" not in wires[6]
+
+    if expected <= 5:
+        # Same dispatch sequence, review result and acknowledgment count with
+        # the restart disabled. No clock, state, journal or history application.
+        original = (wires[:], calls[:], result, args["accepted_history"][:])
+        wires.clear()
+        calls.clear()
+        scope = args["live_turn_scope"] = live.LiveTurnScope()
+        if event:
+            ack.reset_mock()
+        args["restart_allowed"] = False
+        plain = main._review_dm_candidate(None, **args)
+        assert (wires, calls, plain, args["accepted_history"]) == original
+        if event:
+            assert ack.call_count == int(case != "read_error")
+
+
+@pytest.mark.parametrize("category", ["travel", "action_order"])
+def test_restart_once_travel_exit(reviewed, monkeypatch, category):
+    from utils.capture import live_provider_call as live, review_restart as rr
+    from core.combat import invocation
+
+    game = reviewed
+    original = game.main._review_dm_candidate
+    drafts = [_saying("Try %d." % i, game.move("TW01"), game.clock) for i in range(5)]
+    reference = game.run(live.LiveTurnScope(), drafts, [False] * 5, category=category)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda claim: None)
+    begin = Mock(side_effect=AssertionError("a specific exit never starts another chain"))
+    monkeypatch.setattr(rr.ReviewRestart, "begin", begin)
+
+    def enabled(*args, **kw):
+        kw.update(invocation_claim=object(), restart_allowed=True)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(game.main, "_review_dm_candidate", enabled)
+    assert game.run(live.LiveTurnScope(), drafts, [False] * 5, category=category) == reference
+    begin.assert_not_called()
+
+
+def test_restart_once_transport_deadline_and_send_limit(tmp_path, monkeypatch):
+    from utils.capture import live_provider_call as live, review_restart as rr
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    now = [2]
+    monkeypatch.setattr(rr, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    gate = rr.ReviewRestart(scope, live.game_epoch())
+    original = [{"role": "user", "content": "Go."}]
+    gate.packet("T067", scope, original, {})
+    assert gate.begin({"status": "review_exhausted"})
+    assert not gate.begin({"status": "review_exhausted"})
+    assert gate.packet("T067", scope, original, {})[0] is not original
+    now[0] = 31
+    for task in ("T065", "T067", "T065"):
+        gate.packet(task, scope, [], {})
+    with pytest.raises(rr.StopRestart):
+        gate.packet("T065", scope, [], {})
+    assert gate.deadline == 32 and gate.sends == 4
+    now[0] = 32
+    with pytest.raises(rr.StopRestart):
+        gate.check()
