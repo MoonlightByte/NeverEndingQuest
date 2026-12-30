@@ -335,14 +335,9 @@ class TurnDoors:
     destinations: tuple = ()
 
 
-def _ways(methods, keyed):
-    """Public clues only. Never put a key name or a skill check in this note."""
-    if "force" in methods:
-        ways = "forced"
-        if "pick" in methods:
-            ways += " or picked by someone skilled with locks"
-    else:
-        ways = "picked by someone skilled with locks"
+def _ways(keyed):
+    """The two replayed public clues, for faces with both methods."""
+    ways = "forced or picked by someone skilled with locks"
     if keyed:
         ways += ", or opened with a matching key"
     return ("Engine note: This locked door can be " + ways + ". When the party examines this locked door "
@@ -394,8 +389,9 @@ def _snapshot(place):
                    for method, data in face["methods"].items()]
         fact = dict(doorId=key, name=name, locked=True, methods=methods)
         notes.append({"role": "system", "content": json.dumps(fact, separators=(",", ":")) + "\n" + _METHOD_RULE})
-        notes.append({"role": "system", "content": _ways(face["methods"], keyed)})
-        destinations.append(face["to"])
+        if face["methods"].keys() == {"force", "pick"}:
+            notes.append({"role": "system", "content": _ways(keyed)})
+            destinations.append(face["to"])
     return TurnDoors(place, view, tuple(notes), tuple(destinations))
 
 

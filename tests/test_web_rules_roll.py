@@ -12176,7 +12176,7 @@ def test_door_methods_in_both_roll_check_signatures():
 
 
 @pytest.mark.parametrize("case", [
-    "key", "bare", "pick", "force", "open", "hidden", "trapped", "read_error",
+    "key", "bare", "pick", "force", "pick_key", "force_key", "open", "hidden", "trapped", "read_error",
     "unpaired", "offsite", "unrelated", "load",
 ])
 def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
@@ -12187,8 +12187,9 @@ def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
     from updates.save_game_manager import SaveGameManager
     from utils import quest_leads as leads
 
-    g = request.getfixturevalue("keyed_pair") if case == "key" else door_pair
-    if case in ("pick", "force"):
+    g = request.getfixturevalue("keyed_pair") if case.endswith("key") else door_pair
+    if case in ("pick", "force", "pick_key", "force_key"):
+        case = case.split("_")[0]
         face = g.pair["faces"][0]
         face["methods"] = [m for m in face["methods"] if m["id"] == case]
         g.install(g.pair)
@@ -12216,14 +12217,20 @@ def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
     story = check_doors.with_live_methods(messages, turn=turn)
     assert story == check_doors.with_methods(messages, party, turn=turn)
     active = case not in ("open", "hidden", "trapped", "read_error", "unpaired")
-    if not active:
+    if case in ("pick", "force"):
+        active = False
+        assert turn.destinations == () and len(story) == 2
+        assert story[0] == messages[0]
+        fact, rule = story[1]["content"].splitlines()
+        assert rule == check_doors._METHOD_RULE
+        assert [m["methodId"] for m in json.loads(fact)["methods"]] == [case]
+    elif not active:
         assert story is messages and turn.destinations == ()
     else:
         assert turn.destinations == ("M02",)
         fact = json.loads(story[1]["content"].splitlines()[0])
         assert fact["doorId"] == "crossing"
-        ways = {"force": "forced", "pick": "picked by someone skilled with locks"}.get(
-            case, "forced or picked by someone skilled with locks")
+        ways = "forced or picked by someone skilled with locks"
         if case == "key":
             ways += ", or opened with a matching key"
         assert story[2:] == [dict(role="system", content=(
@@ -12255,3 +12262,54 @@ def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
     if active and case not in ("offsite", "unrelated"):
         expected = before[0].replace(leads._HARD_GO, ""), before[1].replace(leads._HARD_TOLD, "")
     assert leads._notes(*args, door_turn=turn) == expected
+
+
+@pytest.mark.parametrize("row", ["EXAMINE", "NOKEY"])
+def test_door_ways_replay395_nd_bytes(door_pair, request, monkeypatch, row):
+    """Digests from the two trailing messages of replay395 ND .body and .review,
+    and the exact first lead between '(1) ' and ' (2)' in EXAMINE T and ND."""
+    import hashlib
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.managers import check_doors
+    from utils import quest_leads as leads
+
+    keep = row == "EXAMINE"
+    g = request.getfixturevalue("keyed_pair") if keep else door_pair
+    g.pair["id"] = "d01" if keep else "iron"
+    g.pair["faces"][0]["methods"][1]["stat"] = "check:dexterity"
+    g.rooms[0]["doors"][0].update(name="Study Door" if keep else "Riveted door",
+                                 breakDC=20 if keep else 17, lockDC=16 if keep else 13)
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    if keep:
+        g.live.write_bytes(g.master.read_bytes())
+    g.install(g.pair)
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    turn = check_doors.for_turn(party)
+    expected = ("4cd4e429dedc54dead4f026a5a59d5551f9bdc97e86a02e6abd28f87af9d72eb" if keep else
+                "696bd15e024f426aa671b74ec806f52cae90dccd21ddd90d9270ca2b3f6a574e")
+    for tail in (check_doors.with_live_methods([], turn=turn), check_doors.with_methods([], party, turn=turn)):
+        wire = json.dumps(tail, ensure_ascii=False, separators=(",", ":")).encode()
+        assert hashlib.sha256(wire).hexdigest() == expected
+
+    # The workshop fixture has no lead. The hall has an active lead and an unrelated side lead.
+    way = dict(label="Examine the door with the family crest", destinationLocationId="M01",
+               recommendedLevel=4, until=dict(visited=["M02"]))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w: ("Great Hall", [], True))
+    main = [(None, {}, way)] if keep else []
+    side = [(None, {}, dict(way, label="Other", recommendedLevel=1))] if keep else []
+    monkeypatch.setattr(leads, "_rows", lambda *a: (main, side, atlas, 2, None))
+    monkeypatch.setattr(leads, "_untaken", lambda *a: "Other work" if keep else None)
+    args = (g.module, {}, party, {}, None, {}, ".")
+    for snapshot, hashes in (
+        (None, ["8665a3576e07c65d28275d23f9c4382200f28acdef76056d93263ed493e0d802",
+                "3dde430a5515f62b146da21120ca6f4e0a2ff01ea62614c5f061b2d6f0517e01"]),
+        (turn, ["c07ad710c89269be0226a4fd22b908ef9605e3af30a044487205ca6521973477"] * 2),
+    ):
+        notes = leads._notes(*args, door_turn=snapshot)
+        if keep:
+            assert [hashlib.sha256(n.split("(1) ")[1].split(" (2)")[0].encode()).hexdigest()
+                    for n in notes] == hashes
+        else:
+            assert notes is None
