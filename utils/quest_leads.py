@@ -48,6 +48,7 @@ import heapq
 import json
 import os
 import re
+from functools import partial
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -161,7 +162,6 @@ def leads(module: str, plot: Dict[str, Any], *, root: str = ".", by_quest=None, 
     answer for `module`. An empty list means there is nothing to add. The phone
     has individual entries instead of a Leads box. Return each displayed
     direction with the ids of the deeds it replaces."""
-    from functools import partial
 
     result = _read(module, plot, root, partial(_lines, displayed=displayed))
     if result is None:
@@ -172,10 +172,10 @@ def leads(module: str, plot: Dict[str, Any], *, root: str = ".", by_quest=None, 
     return lines
 
 
-def notes(module: str, plot: Dict[str, Any], *, root: str = ".") -> Optional[Tuple[str, str]]:
+def notes(module: str, plot: Dict[str, Any], *, root: str = ".", door_turn=None) -> Optional[Tuple[str, str]]:
     """(the storyteller's note, its reviewer's note) with the same leads, or None:
     a fight, no lead with a place, or unusable records."""
-    return _read(module, plot, root, _notes)
+    return _read(module, plot, root, partial(_notes, door_turn=door_turn))
 
 
 def ways(module: str, *, root: str = ".") -> Optional[str]:
@@ -591,7 +591,7 @@ def _lines(module, plot, party, live, folder, authored, root, *, displayed=None)
     return out, inferred
 
 
-def _notes(module, plot, party, live, folder, authored, root):
+def _notes(module, plot, party, live, folder, authored, root, *, door_turn=None):
     if party["worldConditions"].get("activeCombatEncounter"):
         return None
     found = _rows(module, plot, party, live, folder, authored, root)
@@ -600,15 +600,25 @@ def _notes(module, plot, party, live, folder, authored, root):
     main, side, atlas, level, _ = found
     listed = _untaken(main, side, atlas, level, authored, root)
     # One of each at most, and only a lead with a label and a place: a bare title has none.
-    told = [[lead for _, _, way in rows if way for lead in [_told(way, atlas, level, hard)] if lead][:1]
+    told = [[(lead, way) for _, _, way in rows if way for lead in [_told(way, atlas, level, hard)] if lead][:1]
             for rows, hard in ((main, _HARD_GO if listed else _HARD), (side, _HARD))]
     listed = listed if told[0] else None  # they stand beside the main lead
     told = told[0] + told[1]
     most = MAX_NOTE + (len(_HARD_GO) - len(_HARD) if listed else 0)  # the longer warning costs no lead
+    def render(leads):
+        return tuple("%s%s%s" % (start, " ".join("(%d) %s" % (n, lead[who])
+                                                  for n, lead in enumerate(leads, 1)), end)
+                     for who, (start, end) in enumerate((_STORYTELLER, _REVIEWER)))
+
     while told:
-        first, second = ("%s%s%s" % (start, " ".join("(%d) %s" % (n, lead[who]) for n, lead in enumerate(told, 1)), end)
-                         for who, (start, end) in enumerate((_STORYTELLER, _REVIEWER)))
+        first, second = render([lead for lead, _ in told])
         if len(json.dumps(first, ensure_ascii=False).encode("utf-8")) <= most:
+            # Keep the original size decision. A shorter warning must not admit another lead.
+            if door_turn and door_turn.place == (module, atlas.here):
+                first, second = render([
+                    _told(way, atlas, None, "") if way["destinationLocationId"] == atlas.here
+                    and any(end in door_turn.destinations for end in way.get("until", {}).get("visited", ()))
+                    else lead for lead, way in told])
             return _joined((first, second), listed and (_UNTAKEN % listed, _UNTAKEN_REVIEWER % listed))
         told.pop()  # too long: the side lead goes, then the note; no name is ever cut
     return None

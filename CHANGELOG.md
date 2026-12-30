@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Examining a declared locked door or failing to open it can reveal ways to try without giving away a key's location.
+
 ## [1.2.74] - 2026-12-29
 
 ### Changed
