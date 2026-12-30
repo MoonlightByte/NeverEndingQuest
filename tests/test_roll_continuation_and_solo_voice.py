@@ -16307,6 +16307,7 @@ def test_restart_once_review(monkeypatch, tmp_path, case, expected):
     from core.nql import event_xp, puzzle_rewards
     from utils.capture import live_provider_call as live, review_restart as rr
 
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
     monkeypatch.chdir(tmp_path)
     saved = []
     scope = live.LiveTurnScope()
@@ -16485,6 +16486,7 @@ def test_restart_once_transport_deadline_and_send_limit(tmp_path, monkeypatch):
     from utils.capture import live_provider_call as live, review_restart as rr
     from types import SimpleNamespace
 
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
     monkeypatch.chdir(tmp_path)
     scope = live.LiveTurnScope()
     monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
@@ -16534,6 +16536,7 @@ def test_restart_once_worker_without_context_and_late_writer(monkeypatch):
 
 @pytest.mark.parametrize("task", ["T084", "T085", "T105", "T112", "T114", "T132", "T133", "T135"])
 def test_restart_once_no_helper_or_shadow_send(monkeypatch, task, tmp_path):
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
     monkeypatch.chdir(tmp_path)
     from utils.capture import live_provider_call as live, multi_model_capture as capture, review_restart as rr
 
@@ -16541,9 +16544,11 @@ def test_restart_once_no_helper_or_shadow_send(monkeypatch, task, tmp_path):
     monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
     review = rr.ReviewRestart(scope, live.game_epoch())
     review.packet("T067", scope, [], {})
-    monkeypatch.setattr(capture, "_capture_enabled", lambda: True)
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_CONFIG", str(tmp_path / "capture.json"))
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "1")
     assert not review.begin({"status": "review_exhausted"})
-    monkeypatch.setattr(capture, "_capture_enabled", lambda: False)
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
     token = rr.current.set(review)
     try:
         assert review.begin({"status": "review_exhausted"})

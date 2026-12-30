@@ -12422,7 +12422,7 @@ def test_door_ways_operation_and_redraft(door_pair, request, monkeypatch, case):
     ("T084", "healthy"), ("T084", "expired"),
     *[(task, error) for task in ("T084", "T085") for error in ("400", "503", "timeout")],
 ])
-def test_restart_once_uncacheable_summary(door_pair, monkeypatch, worker, fault):
+def test_restart_once_uncacheable_summary(door_pair, monkeypatch, tmp_path, worker, fault):
     """Count payloads received by real pipes, including compression workers."""
     import json
     import subprocess
@@ -12438,6 +12438,10 @@ def test_restart_once_uncacheable_summary(door_pair, monkeypatch, worker, fault)
     from utils.capture import live_provider_call as live, review_restart as rr, waiting_child
     from utils.compression.conversation_compressor_parallel import ParallelConversationCompressor
 
+    # These mock pipe answers must never reach the suite's capture writer.
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_CONFIG", str(tmp_path / "capture.json"))
     # The unchanged short summary is never cached. Every ordinary pass
     # therefore dispatches T084 from the compressor's thread pool.
     child = r"""
@@ -12540,6 +12544,7 @@ sys.stdout.buffer.write(("E %d\n" % len(b)).encode() + b)
     stopped = fault != "healthy"
     sent = [json.loads(Path(str(i + 1)).read_bytes()) for i in range(len(children))]
     assert [task for task, _ in sent] == cycle * 5 + ["T067", "T065"] * (0 if stopped else 2)
+    assert not (tmp_path / "capture").exists() and not (tmp_path / "capture.json").exists()
     assert not reentered and not hasattr(scope, "restart_owner")
     assert threads == ["live-provider-request", "live-provider-reader"] * (0 if stopped else 4)
     assert result["status"] == ("review_exhausted" if stopped else "accepted")
