@@ -17,7 +17,7 @@ import { ExplorationFog } from './ExplorationFog'
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
 import { shippedSite, shippedTerrain } from './shippedArt'
 import './MapTab.css'
-import { SandPlace } from './SandPlace'
+import { SandPlace, SandWind } from './SandPlace'
 import { InteriorMap } from './InteriorMap'
 
 function MapArt({ file, bundled }: { file?: string; bundled?: string }) {
@@ -290,7 +290,7 @@ function PaintedWorld({
       data-move-compass={moveCompass}
       data-lower-tools={lowerTools}
     >
-      {sand ? <div className="sand-case" /> : <div
+      {sand ? <div className="sand-case"><SandWind /></div> : <div
         className="atlas-ground"
         style={{
           width: (100 * (FULL_VB.w + 2 * paddingX)) / view.w + '%',
@@ -349,6 +349,10 @@ function PaintedWorld({
       {visible.map((site) => {
         const { room, x, y } = site
         const current = site === party
+        // Constrain the caption independently of its pin. In a narrow
+        // sidebar a centered label can extend past the edge of the case.
+        const labelInset = Math.min(w * .21, 105) + 6
+        const labelOffset = Math.max(labelInset, Math.min(x, w - labelInset)) - x
         const caption = !sand && labels.get(room.id)
         const nearest = visible.reduce(
           (d, n) => (n === site ? d : Math.min(d, Math.hypot(x - n.x, y - n.y))),
@@ -375,7 +379,10 @@ function PaintedWorld({
           >
             {sand ? <SandPlace room={room} /> : !current && <Landmark room={room} area={data} />}
             {current && <span className="atlas-beacon" />}
-            {sand && <span className="sand-name">{room.name}</span>}
+            {sand && (
+              <span className="sand-name" data-above={y > h * .6}
+                style={{ left: span / 2 + labelOffset }}>{room.name}</span>
+            )}
             {caption && (
               <span
                 className="atlas-caption"

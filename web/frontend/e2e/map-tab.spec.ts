@@ -116,7 +116,19 @@ test('fog rolls over fixed discoveries and stays still with reduced motion', asy
   const start = await wind()
   await expect.poll(wind).not.toBe(start)
   expect(await positions()).toEqual(before)
+  const grains = page.locator('.sand-wind svg').first()
+  const glint = page.locator('.sand-wind i').first()
+  await expect(grains).toHaveCSS('animation-name', 'sand-drift')
+  await expect(glint).toHaveCSS('animation-name', 'sand-glint')
+  await expect(grains).toHaveCSS('pointer-events', 'none')
+  const still = () => page.locator('.atlas-pin').evaluateAll(pins => pins.map(pin => pin.getAttribute('style')))
+  const pins = await still()
+  const drift = () => grains.evaluate(el => getComputedStyle(el).transform)
+  const initial = await drift()
+  await expect.poll(drift).not.toBe(initial)
+  expect(await still()).toEqual(pins)
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(page.locator('.sand-wind')).toBeHidden()
   await expect(banks.first()).toBeHidden()
   await expect(banks.last()).toBeHidden()
   await expect(fog.locator('image').first()).toBeVisible()
@@ -140,11 +152,14 @@ test('theme toggle persists across reload and the expand view opens and closes',
   await expect(dialog.locator('svg[data-mapper]')).toBeVisible()
   await expect(page.locator('.neq-map-tab .atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'paused')
   await expect(dialog.locator('.atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'running')
+  await expect(page.locator('.neq-map-tab .sand-wind i').first()).toHaveCSS('animation-play-state', 'paused')
+  await expect(dialog.locator('.sand-wind i').first()).toHaveCSS('animation-play-state', 'running')
   await expect(dialog.getByText(/places discovered/)).toBeVisible()
   await page.screenshot({ path: info.outputPath('expanded-map.png') })
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(page.locator('.neq-map-tab .atlas-fog-bank').first()).toHaveCSS('animation-play-state', 'running')
+  await expect(page.locator('.neq-map-tab .sand-wind i').first()).toHaveCSS('animation-play-state', 'running')
   await expect(page.getByRole('button', { name: '⤢ expand' })).toBeFocused()
 })
 
@@ -389,7 +404,7 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
   await expect(page.locator('.atlas-pin')).toHaveCount(3)
   await expect.poll(() => !!publish).toBe(true)
   const entry = { id: 'S', name: 'Study', type: 'study', coordinates: 'X1Y1', connections: ['H'] }
-  const hall = { id: 'H', name: 'Hall', type: 'hall', coordinates: 'X2Y1', connections: ['S', 'C'] }
+  const hall = { id: 'H', name: 'Hall', type: 'great_hall', coordinates: 'X2Y1', connections: ['S', 'C'] }
   const chapel = { id: 'C', name: 'Chapel', type: 'chapel', coordinates: 'X2Y2', connections: ['H'] }
   const base = {
     areaId: 'M001',
@@ -407,6 +422,9 @@ test('a custom interior focuses only real doors and respects re-fogging on a pho
   }
   publish!(base)
   await expect(page.locator('.sand-place')).toHaveCount(3)
+  await expect(page.locator('.sand-place[data-symbol=hall]')).toHaveCount(1)
+  await expect(page.locator('.sand-place[data-symbol=study]')).toHaveCount(1)
+  await expect(page.locator('.sand-place[data-symbol=shrine]')).toHaveCount(1)
   await expect(page.locator('.atlas-track')).toHaveCount(2)
   await page.getByRole('button', { name: 'Map options' }).click()
   await page.getByTitle('Show landscape and floor plans').click()

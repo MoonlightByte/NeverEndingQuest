@@ -9,6 +9,53 @@
   .sand-case { background-image: url('../../assets/atlas/sand-tall.webp') }
 }
 [data-map-theme='night'] .sand-case { filter: brightness(.57) saturate(.82) }
+.sand-wind {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: radial-gradient(ellipse 52% 49% at 53% 46%, #000 64%, transparent 98%);
+}
+.sand-wind svg, .sand-wind i {
+  position: absolute;
+  opacity: 0;
+}
+.sand-wind svg {
+  width: 26%;
+  height: auto;
+  filter: drop-shadow(0 0 2px #ffbf47);
+}
+.sand-wind i {
+  width: clamp(4px, .83cqw, 8px);
+  aspect-ratio: 1;
+  background: radial-gradient(circle, #fffde5 13%, #ffdb72a6 33%, transparent 70%);
+  filter: drop-shadow(0 0 3px #ffba48);
+}
+.sand-wind i::before {
+  content: '';
+  position: absolute;
+  inset: -26% 0;
+  background: #fff4cb;
+  clip-path: polygon(50% 0, 58% 43%, 100% 50%, 58% 57%, 50% 100%, 42% 57%, 0 50%, 42% 43%);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .sand-wind { display: block }
+  .sand-wind svg { animation: sand-drift ease-in-out infinite }
+  .sand-wind i { animation: sand-glint ease-in-out infinite }
+  [inert] .sand-wind > * { animation-play-state: paused }
+}
+@keyframes sand-drift {
+  0% { transform: translate(-32%, 10%); opacity: 0 }
+  28% { opacity: .62 }
+  49% { transform: translate(5%, -18%); opacity: .34 }
+  76%, 100% { transform: translate(36%, 0); opacity: 0 }
+}
+@keyframes sand-glint {
+  0%, 26%, 100% { transform: scale(.2); opacity: 0 }
+  11% { transform: scale(1); opacity: .96 }
+  17% { transform: scale(.62); opacity: .46 }
+}
 .atlas-paint[data-sand='true'] .atlas-fog {
   opacity: .46;
   mix-blend-mode: soft-light;
@@ -67,6 +114,8 @@
   display: none;
   position: absolute;
   top: 96%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
   font: 600 clamp(13px, 3cqw, 17px)/1.22 var(--story);
   max-width: min(42cqw, 210px);
   width: max-content;
@@ -78,6 +127,7 @@
   pointer-events: none;
   overflow-wrap: anywhere;
 }
+.sand-name[data-above='true'] { top: auto; bottom: 96% }
 .atlas-pin:is(:focus-visible,[data-focused='true']) .sand-name { display: block }
 @media (hover: hover) {
   .atlas-pin:hover .sand-name { display: block }
