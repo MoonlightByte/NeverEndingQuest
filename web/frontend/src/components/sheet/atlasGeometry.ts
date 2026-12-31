@@ -175,7 +175,6 @@ export function trailheads(
   h: number,
   radius: number,
   current: string | null,
-  sand = false,
 ) {
   const paths = []
   for (const { room, x, y } of pins) {
@@ -187,9 +186,7 @@ export function trailheads(
       const dx = ((end.x - start.x) * w) / view.w
       const dy = ((end.y - start.y) * h) / view.h
       const distance = Math.hypot(dx, dy)
-      // In the compass every site has a model, including the current one.
-      // A fixed inset can consume the entire stub on a densely packed grid.
-      const inset = sand ? Math.min(radius * 0.65, distance * 0.26) : room.id === current ? 13 : radius * 0.65
+      const inset = room.id === current ? 13 : radius * 0.65
       if (!distance) continue
       const u = dx / distance,
         v = dy / distance
@@ -198,12 +195,11 @@ export function trailheads(
       const length = Math.min(
         edgeX,
         edgeY,
-        distance * (sand ? 0.76 : 0.68),
+        distance * 0.68,
         inset + (Math.min(w, h) < 350 ? 45 : w < 560 ? 60 : 79),
       )
-      if (length < inset + (sand ? 5 : 15)) continue
+      if (length < inset + 15) continue
       paths.push({
-        from: room.id,
         key: JSON.stringify([room.id, id]),
         span: length - inset,
         x: x + length * u,
@@ -266,9 +262,9 @@ export function trails(sites: Site[]) {
 
 // A chart must stay inside its paper. Terrain can continue past the chart
 // edges, so the explored part can stay centered even near a boundary.
-export function frameDiscoveries(data: MapDataPayload, svg: SVGSVGElement, base: ViewBox, chart: boolean, sand = false) {
+export function frameDiscoveries(data: MapDataPayload, svg: SVGSVGElement, base: ViewBox, chart: boolean) {
   if (chart) return base
-  const floor = !sand && interiorView(data)
+  const floor = interiorView(data)
   if (floor) return floor
   const pins = mapSites(data, svg)
   if (!pins.length) return base
@@ -278,12 +274,6 @@ export function frameDiscoveries(data: MapDataPayload, svg: SVGSVGElement, base:
     y = Math.min(...ys)
   const dx = Math.max(...xs) - x,
     dy = Math.max(...ys) - y
-  if (sand) {
-    // Leave a rim around the discovered group. Use the very same camera
-    // for the pins, route geometry, fog and pointer hit targets.
-    const w = Math.min(1200, Math.max(600, dx / 0.55, dy / 0.35))
-    return { x: x + dx / 2 - w * 0.51, y: y + dy / 2 - w * 0.35, w, h: w * 0.75 }
-  }
   const w = Math.min(1200, Math.max(685, dx / 0.54, dy / 0.4))
   const h = w * 0.75
   return { x: x + dx / 2 - w * 0.47, y: y + dy / 2 - h * 0.465, w, h }
