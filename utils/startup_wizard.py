@@ -1274,7 +1274,7 @@ def _build_summary(blocks, rolled, creative):
     # The preview has no stored HP yet. Read movement for the living character
     # whose starting HP the card already shows.
     speed = movement(dict(preview, hitPoints=hp, maxHitPoints=hp)).speed
-    return creation_build.render_sheet_summary(dict(sheet, speed=speed), built, creative=creative, gear=gear), built
+    return creation_build.render_sheet_summary(dict(sheet, speed=speed), built, creative=creative, gear=gear), built, sheet
 
 
 def _last_summary(conversation):
@@ -1365,7 +1365,7 @@ def _sheet_preview(conversations, blocks, rolled, heard=None):
     shown = _summary_shown(last, blocks, rolled)
     if shown is not False or creation_blocks.needed(blocks):
         return False
-    summary, built = _build_summary(blocks, rolled, blocks["creative"])
+    summary, built, _ = _build_summary(blocks, rolled, blocks["creative"])
     record = {"task_purpose": SHEET_PREVIEW_PURPOSE,
               "startup_id": (_startup_progress(conversations[0]) or {}).get("startup_id"),
               "summary": summary, "untyped": built["untyped"],
@@ -1984,6 +1984,48 @@ def _said(message):
 KEPT_FACTS = ("startup_starting_gear", "startup_name_conflict")
 
 
+def _casting_note(scope, filled, sheet):
+    """Only the verified level-one, two-slot preview and at most one bound free use."""
+    from core.nql import resources
+
+    try:
+        cls, background = scope["class"], scope["background"]
+        slots = cls["spell_slots_at_level_1"]["level1"]
+        if (type(slots) is not int or slots != 2 or sheet["level"] != 1
+                or cls["class_key"] != filled["class_key"] or cls["name"] != sheet["class"]
+                or background["key"] != filled["background_key"] or not background["feat_ref"]["feat_key"]):
+            return None
+        casting = sheet["spellcasting"]
+        spells = casting["spells"]["level1"]
+        if not isinstance(spells, list) or not spells:
+            return None
+        count = {2: "two"}[slots]
+        picks = [v for k, v in filled.items() if k.startswith("feat.") and k.endswith(".level-1-spell")]
+        grants = [feat for feat in sheet["feats"] if "grantedSpells" in feat]
+        extra = ""
+        if picks or grants or "spell_list" in background["feat_ref"]:
+            if len(grants) != 1 or len(picks) != 1:
+                return None
+            feat = grants[0]
+            feature = feat["name"]
+            grant, = feat["grantedSpells"]
+            key = grant["spell"]
+            if (not feature or feature != background["feat"] or grant["resource"] != feature
+                    or picks != [[key]] or resources.SPELL_LEVELS.get(key) != 1
+                    or resources.feat_usage(feat) != {"current": 1, "max": 1, "refreshOn": "longRest"}):
+                return None
+            spell, = [name for name in spells if resources.SPELL_KEYS_BY_NAME.get(name) == key]
+            if spell not in casting["preparedSpells"]:
+                return None
+            extra = (f" {feature} also gives one free casting of {spell} per long rest without spending a slot."
+                     f" After that free casting, you can still cast {spell} by spending one of the same {count} slots.")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return (f"The listed level 1 spells share {count} slots. Each ordinary casting spends one slot.{extra}"
+            " Cantrips cost no slots. Tell the new player all of this briefly in your own words after the spell list,"
+            " without repeating the list. Then ask for approval.")
+
+
 def _author_request(context, module, turn, since, tail, *, carried_only=False):
     """Build the T092 request (#2090) from the turn's request base without changing the history.
     Its instructions, reference and conversation in words come before the note, which replaces every older one.
@@ -2015,12 +2057,17 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     if roll:
         note["ability_roll"] = {k: v for k, v in roll.items() if k not in ("task_purpose", "startup_id")}
     last = _last_summary(context)
-    if last and not creation_blocks.needed(turn["standing"]) and _summary_shown(
-            last, turn["standing"], roll["rolled"] if roll else None):
+    casting_note = None
+    blocks = turn["standing"]
+    preview = (_build_summary(blocks, roll["rolled"] if roll else None, blocks["creative"])
+               if last and not creation_blocks.needed(blocks) else None)
+    if preview and _engine_part(preview[0]) == _engine_part(last):
         note["sheet"] = _engine_part(last)
         fresh = [r for i, r in own if i >= since and r.get("task_purpose") == SHEET_PREVIEW_PURPOSE]
         if fresh and "changed" in fresh[-1]:  # creation speed 4: the rebuild this request answers
             note["sheet_changes"] = {k: fresh[-1][k] for k in ("changed", "no_longer")}
+        elif fresh and "facts" not in tail and not carried_only:
+            casting_note = _casting_note(current, tail["blocks"].get("filled"), preview[2])
     # What the last published reply lost may not have been told yet, so drops reach one published reply back; of this
     # turn's only the latest counts.
     drops = of("startup_choices_dropped", replies[-2] if len(replies) > 1 else -1)
@@ -2071,6 +2118,8 @@ def _author_request(context, module, turn, since, tail, *, carried_only=False):
     answers = _unwritten_told(own, replies, since) + answers
     if turn.get("hard_pick") and "facts" not in tail:
         answers.append(turn["hard_pick"])
+    if casting_note:
+        answers.append(casting_note)
     if answers:
         note["engine_answer"] = answers
     # Earlier asks give the guide context, not obligations. The player can defer any of them.

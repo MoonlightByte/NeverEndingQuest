@@ -1332,6 +1332,50 @@ def normalize_encounter_status(encounter_data):
     
     return encounter_data
 
+def _use_opening_roster_names(encounter, ordered, names):
+    """Use T040's roster labels in the private opening order, one whole group at a time."""
+    groups = {}
+    for index, name in enumerate(names):
+        if isinstance(name, str) and name.strip():
+            groups.setdefault(name, []).append(index)
+
+    roster = encounter["creatures"]
+    participants = encounter["sceneFacts"].get("participants", [])
+    if not all(isinstance(p, dict) for p in participants):
+        return
+    roster_ids = [c.get("combatantId") for c in roster]
+    roster_names = [c.get("name") for c in roster]
+    scene_ids = [p.get("combatantId") for p in participants]
+    displays = [p.get("displayName") for p in participants]
+    for display, indices in groups.items():
+        if len(indices) < 2:
+            continue
+        ids = [ordered[i].get("combatantId") for i in indices]
+        if any(not isinstance(cid, str) or not cid.strip() or ids.count(cid) != 1
+               or roster_ids.count(cid) != 1 or scene_ids.count(cid) != 1 for cid in ids):
+            continue
+
+        # A stale order can omit a member. Require the same active group on both sides.
+        active = []
+        for p in participants:
+            if (p.get("displayName") == display and p.get("participation") == "active"
+                    and p.get("initiativeEligible") is True):
+                cid = p.get("combatantId")
+                row = combatant_by_id(encounter, cid)
+                if not row or str(row.get("status")).lower() != "dead":
+                    active.append(cid)
+        if len(active) != len(ids) or any(cid not in active for cid in ids):
+            continue
+
+        labels = [ordered[i].get("name") for i in indices]
+        if any(not isinstance(label, str) or not label or label != label.strip()
+               or roster_names.count(label) != 1 or (label != display and label in displays)
+               for label in labels):
+            continue
+        for index, label in zip(indices, labels):
+            names[index] = label
+
+
 def get_initiative_order(encounter_data):
     """Generate initiative order string for combat validation context"""
     if not encounter_data or not isinstance(encounter_data, dict):
@@ -1362,13 +1406,17 @@ def get_initiative_order(encounter_data):
     else:
         sorted_creatures = sorted(active_creatures, key=lambda x: (-x.get("initiative", 0), x.get("name", "")))
     
-    order_parts = []
-    for creature in sorted_creatures:
-        name = combatant_presentation_name(
-            encounter_data,
-            creature.get("combatantId"),
-            creature.get("name", "Unknown"),
+    names = [
+        combatant_presentation_name(
+            encounter_data, c.get("combatantId"), c.get("name", "Unknown")
         )
+        for c in sorted_creatures
+    ]
+    if typed_order:
+        _use_opening_roster_names(encounter_data, sorted_creatures, names)
+
+    order_parts = []
+    for creature, name in zip(sorted_creatures, names):
         initiative = creature.get("initiative", 0)
         status = creature.get("status", "unknown")
         order_parts.append(f"{name} ({initiative}, {status})")
