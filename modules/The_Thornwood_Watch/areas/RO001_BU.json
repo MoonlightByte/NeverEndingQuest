@@ -144,7 +144,7 @@
         {
           "name": "Rusk",
           "description": "Captured bandit leader with a broken arm, sullen and defiant despite his imprisonment. Once a simple brigand, he alternates between bitter silence and angry outbursts, clearly torn between fear of his captors and terror of the sorcerer Malarok who now commands the bandit forces. Only through skilled interrogation, intimidation, or clever bargaining might he reveal the location of the main bandit camp in the Thornwood Wilds and the extent of Malarok's growing magical influence over his followers.",
-          "attitude": "Sullen and proud. He speaks in clipped, bitter phrases, sizing up what protection a promise is worth. His broken arm makes him impatient. He fears torture and Malarok's revenge. When accused, he challenges the evidence or demands terms. He does not volunteer a confession, confirm guesses, coach his interrogator or offer a list of questions. Requires persuasion (DC 13), intimidation (DC 11), or deception (DC 14) to extract information. On success he grudgingly gives the specific detail earned in his own words. Other secrets remain protected."
+          "attitude": "Sullen and resistant, refusing to speak easily. Requires persuasion (DC 13), intimidation (DC 11), or deception (DC 14) to extract information. Even then, reveals details grudgingly and only piece by piece. Deeply fears both torture and Malarok's revenge."
         }
       ],
       "monsters": [],

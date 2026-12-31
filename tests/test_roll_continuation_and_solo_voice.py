@@ -16603,3 +16603,95 @@ def test_restart_once_requires_failure_record(monkeypatch, broken):
     else:
         scope.provider_failed.is_set = Mock(return_value=None)
     assert not review.owned()
+
+
+def _mirror_forge_opening(*labels):
+    creatures = [dict(combatantId="actor-%d" % i, name=name, initiative=6 + i * 5, status="alive")
+                 for i, name in enumerate(labels)]
+    scene = [dict(combatantId=c["combatantId"], displayName="Glass Gull",
+                  participation="active", initiativeEligible=True) for c in creatures]
+    return dict(creatures=creatures, sceneFacts=dict(contractVersion="typed-agentic-v1", participants=scene),
+                combatState=dict(initiativeOrder=[c["combatantId"] for c in reversed(creatures)]))
+
+
+@pytest.mark.parametrize("labels", [
+    ("Glass Gull", "Glass Gull_2"),
+    ("Glass Gull", "Glass Gull_2", "Glass Gull_3"),
+    ("Glass Gull_8", "Glass Gull_8_2"),
+])
+def test_opening_order_uses_existing_names_in_committed_order(labels):
+    import json
+    from core.managers import combat_manager as combat
+    encounter = _mirror_forge_opening(*labels)
+    if labels[0].endswith("_8"):
+        for p in encounter["sceneFacts"]["participants"]:
+            p["displayName"] = labels[0]
+    saved = json.dumps(encounter)
+    expected = " -> ".join("%s (%d, alive)" % (labels[i], 6 + i * 5)
+                           for i in reversed(range(len(labels))))
+    assert combat.get_initiative_order(encounter) == expected
+    assert json.dumps(encounter) == saved
+    assert combat.get_initiative_order(json.loads(saved)) == expected
+    assert combat.combatant_by_id(encounter, "actor-0")["name"] == labels[0]
+
+
+@pytest.mark.parametrize("case", ["dead", "observer", "unique", "legacy"])
+def test_opening_order_keeps_release_membership_and_unique_labels(case):
+    from core.managers import combat_manager as combat
+    e = _mirror_forge_opening("Glass Gull", "Glass Gull_2")
+    if case == "dead":
+        e["creatures"][0]["status"] = "dead"
+    elif case == "observer":
+        e["combatState"]["initiativeOrder"].remove("actor-0")
+        e["sceneFacts"]["participants"][0].update(participation="observer", initiativeEligible=False)
+    elif case == "unique":
+        e["sceneFacts"]["participants"][0]["displayName"] = "Finch"
+        assert combat.get_initiative_order(e) == "Glass Gull (11, alive) -> Finch (6, alive)"
+        return
+    else:
+        del e["sceneFacts"]
+        assert combat.get_initiative_order(e) == "Glass Gull_2 (11, alive) -> Glass Gull (6, alive)"
+        return
+    assert combat.get_initiative_order(e) == "Glass Gull (11, alive)"
+
+
+@pytest.mark.parametrize("case", ["collision", "duplicate-name", "missing-name", "duplicate-scene",
+                                  "duplicate-roster", "missing-id", "stale-id", "duplicate-order"])
+def test_opening_order_uncertain_group_keeps_display_names(case):
+    from core.managers import combat_manager as combat
+    e = _mirror_forge_opening("Glass Gull", "Glass Gull_2", "Glass Gull_3")
+    scene = e["sceneFacts"]["participants"]
+    roster = e["creatures"]
+    expected = "Glass Gull (16, alive) -> Glass Gull (11, alive) -> Glass Gull (6, alive)"
+    if case == "collision":
+        scene[0]["displayName"] = "Glass Gull_2"
+        expected = expected.replace("Glass Gull (6,", "Glass Gull_2 (6,")
+    elif case == "duplicate-name":
+        roster[1]["name"] = roster[0]["name"]
+    elif case == "missing-name":
+        del roster[1]["name"]
+    elif case == "duplicate-scene":
+        scene.append(dict(scene[1]))
+    elif case == "duplicate-roster":
+        roster.append(dict(roster[1]))
+    elif case == "missing-id":
+        del roster[0]["combatantId"]
+        expected = expected.rsplit(" -> ", 1)[0]
+    elif case == "stale-id":
+        e["combatState"]["initiativeOrder"][-1] = "gone"
+        expected = expected.rsplit(" -> ", 1)[0]
+    else:
+        e["combatState"]["initiativeOrder"][-1] = "actor-1"
+        expected = expected.replace("(6,", "(11,")
+    assert combat.get_initiative_order(e) == expected
+
+
+def test_opening_order_is_only_built_in_the_fresh_branch():
+    from core.managers import combat_manager as combat
+    tree = ast.parse(Path(combat.__file__).read_text(encoding="utf-8"))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "get_initiative_order"]
+    assert len(calls) == 1
+    assert any(isinstance(node, ast.If) and ast.unparse(node.test) == "not is_resuming"
+               and any(calls[0] in ast.walk(stmt) for stmt in node.body)
+               for node in ast.walk(tree))
