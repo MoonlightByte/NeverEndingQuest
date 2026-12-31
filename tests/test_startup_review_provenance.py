@@ -3190,3 +3190,88 @@ def test_a_prepared_list_that_adds_nothing_changes_no_spell_row(authored, prepar
     rows = SRDContextMatcher().legal_spell_index([("A", book), ("B", book)])
     book["spellcasting"]["preparedSpells"] = prepared
     assert SRDContextMatcher().legal_spell_index([("A", book), ("B", book)]) == rows and len(rows) == 8
+
+
+def _tide_reader():
+    cls = {"class_key": "tide_reader", "name": "Tide Reader", "spell_slots_at_level_1": {"level1": 2}}
+    background = {"key": "mariner", "feat": "Tide Gift", "feat_ref": {"feat_key": "tide_gift"}}
+    scope = {"task_purpose": "startup_creation_scope", "class": cls, "background": background}
+    filled = {"class_key": "tide_reader", "background_key": "mariner"}
+    sheet = {"level": 1, "class": "Tide Reader", "feats": [{"name": "Tide Gift"}],
+             "spellcasting": {"spells": {"level1": ["Foam"], "cantrips": ["Ripple"]}, "preparedSpells": ["Foam"]}}
+    return scope, filled, sheet
+
+
+@pytest.mark.parametrize("case", ["plain", "grant", "two_grants", "no_slots", "half", "cantrips",
+                                  "one", "three", "float", "missing", "unknown_usage", "missing_pick",
+                                  "wrong_resource", "unprepared", "wrong_class", "missing_scope"])
+def test_casting_explanation_from_typed_preview(wizard, monkeypatch, case):
+    from core.nql import resources
+    scope, filled, sheet = _tide_reader()
+    cls = scope["class"]
+    if case in ("grant", "two_grants", "unknown_usage", "missing_pick", "wrong_resource", "unprepared"):
+        monkeypatch.setitem(resources.SPELL_KEYS_BY_NAME, "Foam", "foam")
+        monkeypatch.setitem(resources.SPELL_LEVELS, "foam", 1)
+        if case != "unknown_usage":
+            monkeypatch.setitem(resources.FEAT_USES, "tide gift", {"max": 1, "refreshOn": "longRest"})
+        if case != "missing_pick":
+            filled["feat.tide-gift.surf.level-1-spell"] = ["foam"]
+        sheet["feats"][0]["grantedSpells"] = [{"spell": "foam", "resource": "Tide Gift"}]
+        if case == "two_grants":
+            sheet["feats"][0]["grantedSpells"].append({"spell": "ebb", "resource": "Tide Gift"})
+        if case == "wrong_resource":
+            sheet["feats"][0]["grantedSpells"][0]["resource"] = "Other"
+        if case == "unprepared":
+            sheet["spellcasting"]["preparedSpells"] = []
+    elif case == "half":
+        cls["caster_kind"] = "half"
+        cls.pop("spell_slots_at_level_1")
+    elif case == "cantrips":
+        sheet["spellcasting"]["spells"]["level1"] = []
+    elif case == "missing":
+        cls["spell_slots_at_level_1"] = {}
+    elif case == "missing_scope":
+        scope = None
+    elif case == "wrong_class":
+        sheet["class"] = "Other"
+    elif case != "plain":
+        cls["spell_slots_at_level_1"]["level1"] = {"no_slots": 0, "one": 1, "three": 3, "float": 2.0}[case]
+    note = wizard._casting_note(scope, filled, sheet)
+    if case not in ("grant", "plain"):
+        assert note is None
+        return
+    extra = (" Tide Gift also gives one free casting of Foam per long rest without spending a slot."
+             " After that free casting, you can still cast Foam by spending one of the same two slots."
+             if case == "grant" else "")
+    assert note == ("The listed level 1 spells share two slots. Each ordinary casting spends one slot." + extra +
+                    " Cantrips cost no slots. Tell the new player all of this briefly in your own words after the spell"
+                    " list, without repeating the list. Then ask for approval.")
+
+
+@pytest.mark.parametrize("case", ["first", "resumed", "old_shown", "old_missing", "changed", "facts", "no_preview"])
+def test_casting_explanation_only_on_full_preview(scoped, monkeypatch, case):
+    scope, filled, sheet = _tide_reader()
+    if case == "old_missing":
+        scope["class"].pop("spell_slots_at_level_1")
+    preview = {"task_purpose": scoped.SHEET_PREVIEW_PURPOSE, "summary": "Card", "instruction": "Present."}
+    if case == "changed":
+        preview.update(changed=["New"], no_longer=["Old"])
+    context = [{"role": "system", "content": json.dumps(scope)}]
+    if case != "no_preview":
+        context.append({"role": "system", "content": json.dumps(preview)})
+    if case in ("resumed", "old_shown", "old_missing"):
+        context = json.loads(json.dumps(context))
+    before = copy.deepcopy(context)
+    monkeypatch.setattr(scoped, "_open_choices_listed", lambda blocks: [])
+    monkeypatch.setattr(scoped.creation_blocks, "needed", lambda blocks: [])
+    monkeypatch.setattr(scoped, "_build_summary", lambda *args: ("Card", {}, sheet))
+    tail = {"blocks": {"filled": filled, "needed": []}}
+    if case == "facts":
+        tail["facts"] = []
+    messages = scoped._author_request(context, {}, {"standing": {"creative": {}}},
+                                      len(context) if case == "old_shown" else 1, tail)
+    expected = [] if case in ("old_shown", "no_preview") else ["Present."]
+    if case in ("first", "resumed"):
+        expected.append(scoped._casting_note(scope, filled, sheet))
+    assert _engine_answers(messages) == expected
+    assert context == before
