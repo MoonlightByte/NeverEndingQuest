@@ -169,7 +169,7 @@ export function PartyStrip() {
           {companions.map(member => renderMember(member, false))}
         </HorizontalChipRail>
       </div>
-      {near && <DialogShell title="Nearby" className="mq-menu mq-nearby-sheet" onClose={() => setNear(false)}>
+      {near && <DialogShell title="Nearby" className="mq-nearby-sheet" onClose={() => setNear(false)}>
         <div className="mq-nearby-list">{locationNpcs.map(npc => renderMember(npc, true))}</div>
       </DialogShell>}
     </div> : <HorizontalChipRail label="Party members" itemCount={party.length + locationNpcs.length}>

@@ -2820,17 +2820,36 @@ body[data-phone] .ember-dialog-overlay:has(.mq-nearby-sheet) {
 body[data-phone] .ember-dialog-card.mq-nearby-sheet {
   height: auto;
   max-height: 78dvh;
-  background: #222123;
-  border: 1px solid #60584e;
-  border-radius: 0 0 18px 18px;
+  background: var(--sea);
+  border-block-end: 1px solid var(--hair);
+  box-shadow: 0 14px 26px #0004;
+}
+body[data-phone] .mq-nearby-sheet > .ember-dialog-heading {
+  background: none;
+  border: none;
+  min-height: 44px;
+  padding: 0 6px 0 18px;
+}
+body[data-phone] .mq-nearby-sheet h3 {
+  font: 500 16px var(--sans);
+  text-shadow: none;
+}
+body[data-phone] .mq-nearby-sheet .ember-dialog-heading + div {
+  padding: 4px 12px 22px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .mq-nearby-sheet { animation: mq-drop .22s ease-out }
 }
-.mq-nearby-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); gap: 18px 8px }
-.mq-nearby-list .mq-member { gap: 6px; font-size: 16px }
+.mq-nearby-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 22px 8px }
+.mq-nearby-list .mq-member {
+  flex: 0 1 clamp(126px, 42%, 170px);
+  justify-content: start;
+  gap: 8px;
+  font: 500 16px/1.25 var(--sans);
+}
+.mq-nearby-list .mq-member:focus-visible .mq-face { outline: 2px solid var(--metal); outline-offset: 3px }
 .mq-nearby-list .mq-member > span:last-child { white-space: normal; overflow-wrap: anywhere; max-width: 100% }
-.mq-nearby-list .mq-face { width: 92px; height: 92px; font-size: 26px }
+.mq-nearby-list .mq-face { width: clamp(84px, 26vw, 108px); height: auto; aspect-ratio: 1; font-size: 26px }
 body[data-phone] .neq-message-header:has(.mq-painting) { flex-wrap: wrap }
 body[data-phone] .neq-message-header .ember-message-action[aria-busy=true] {
   display: flex;

@@ -69,6 +69,19 @@ test('Party folds away and restores the roster without touching the draft', asyn
   await expect(draft(page)).toHaveValue('I wait for Kira.')
 })
 
+test('a moving throw settles before the result can be sent or rerolled', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await button(page, 'Dice').click()
+  await button(page, 'Roll 1d20').click()
+  const result = page.locator('.mq-score')
+  await expect(result).toContainText('Rolling')
+  await expect(button(page, 'Replace 1d20')).toBeDisabled()
+  await expect(button(page, 'Add to Story')).toBeDisabled()
+  await expect(result).toHaveText(/^d20 · ([1-9]|1\d|20)$/)
+  await expect(button(page, 'Add to Story')).toBeEnabled()
+  await expect(button(page, 'Replace 1d20')).toBeEnabled()
+})
+
 test('the tray fits above navigation even with twelve dice and browser chrome', async ({ page }) => {
   await button(page, 'Dice').click()
   await button(page, 'Roll 1d20').click()
@@ -509,6 +522,11 @@ test('Nearby drops over Story, shows large portraits and returns to the same dra
   const face = sheet.locator('.mq-face').first()
   await expect(face).toBeVisible()
   expect((await face.boundingBox())!.width).toBeGreaterThanOrEqual(80)
+  const portrait = sheet.locator('.mq-member').first()
+  await expect(portrait).toHaveCSS('border-top-width', '0px')
+  await expect(portrait).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(face).toHaveCSS('border-radius', '50%')
+  await expect(portrait.locator('span').last()).not.toHaveText('')
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
   await button(page, 'Map').click()

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { TrayDie } from './DiceStrip'
-import { paintCheck, paintRoll } from '../mobile/crystal'
+import { paintTable } from '../mobile/crystal'
+import { tableThrow } from '../mobile/tableRoll'
 
 export function Table({
   dice,
@@ -25,17 +26,15 @@ export function Table({
       if (animate) end.current?.()
       return
     }
-    const pool = (JSON.parse(signature) as TrayDie[]).map((d) => ({ s: d.sides, v: d.face || '✧' }))
-    const values = pool.map((d) => Number(d.v))
+    const pool = (JSON.parse(signature) as TrayDie[]).map((d) => ({ sides: d.sides, face: d.face || '✧' }))
     const skip = !animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    const variant = skip ? 0 : Math.random()
+    const pose = tableThrow(pool, canvas.width, canvas.height, check, skip ? 0 : Math.random(), !skip)
     const start = performance.now()
     let frame = 0
     function step(now: number) {
       if (!canvas) return
       const t = skip ? 1 : Math.min(1, Math.max(0, now - start) / 2450)
-      if (check) paintCheck(canvas, values, t, variant)
-      else paintRoll(canvas, pool, t, 0, variant)
+      paintTable(canvas, pose(t), t)
       if (t < 1) frame = requestAnimationFrame(step)
       else if (animate) end.current?.()
     }
