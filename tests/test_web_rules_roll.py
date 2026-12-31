@@ -11551,7 +11551,7 @@ def keyed_pair(door_pair):
     def offers():
         messages = check_doors.with_live_methods([])
         assert messages == check_doors.with_methods([], g.party())
-        return len(messages)
+        return len(messages) // 2
 
     def acquire(i):
         result = item_acquisition.execute_acquisition("Oda", None, 1, request_id="key", party_tracker=g.party(),
@@ -11812,7 +11812,7 @@ def test_door_turn_keeps_one_view_despite_mirror_errors(keyed_pair, door_mirror_
         assert json.loads(sent[0]["content"].split("\n", 1)[1])["doors"][0]["locked"] is locked
         assert reviewed["doors"][0]["locked"] is locked
         assert sent[len(attempt):] == check_doors.with_methods([], party, turn=turn)
-        assert len(sent) == len(attempt) + int(locked)
+        assert len(sent) == len(attempt) + 2 * int(locked)
     patch.undo()
     assert g.offers() == int(locked)
     assert g.bits() == [locked, locked]
@@ -11963,7 +11963,7 @@ def test_door_methods_far_side_success_survives_load(door_pair):
 
     g, saves = door_pair, SaveGameManager()
     g.tracker(currentLocationId="M02")
-    assert len(check_doors.with_live_methods([])) == 1
+    assert len(check_doors.with_live_methods([])) == 2
     assert g.asks(**g.pick)["pending"]
     g.answers("20")
     assert g.view() == [False, True, False]
@@ -12022,12 +12022,14 @@ def test_door_methods_last_in_draft_and_review(door_pair, monkeypatch):
     draft = json.dumps(dict(narration="Here.", actions=[]))
     normal = dict(candidate=draft, original_response=draft, fixed_response=draft, structure_message="")
     party = json.loads(Path("party_tracker.json").read_bytes())
+    from core.managers import check_doors
+    turn = check_doors.for_turn(party)
     with pytest.raises(Sent) as story:
-        main._get_live_ai_response(history, lead_note="Lead")
+        main._get_live_ai_response(history, lead_note="Lead", door_turn=turn)
     with pytest.raises(Sent) as review:
         main.validate_ai_response(draft, "Go on.", "Validate", [], party, normalization=normal,
                                   module_snapshot=dict(module_name=g.module, nodes={}),
-                                  campaign_end=False, lead_note="Lead")
+                                  campaign_end=False, lead_note="Lead", door_turn=turn)
     expected = dict(role="system", content=(
         '{"doorId":"crossing","name":"A","locked":true,"methods":['
         '{"methodId":"force","stat":"check:strength","dc":12},'
@@ -12038,7 +12040,7 @@ def test_door_methods_last_in_draft_and_review(door_pair, monkeypatch):
     for sent, task in ((story, "T067"), (review, "T065")):
         called, messages = sent.value.args
         assert called == task
-        assert messages[-1] == expected and messages.count(expected) == 1
+        assert messages[-2] == expected and messages.count(expected) == 1
     assert history == [dict(role="system", content="Rules"), dict(role="user", content="Go on.")]
 
 
@@ -12076,7 +12078,7 @@ def test_door_methods_result_and_retry_refresh_the_cached_room(door_pair, monkey
         assert sent[0]["content"] == expected == room()["content"] + "\n"
         assert sent[1:len(attempt)] == attempt[1:]
         assert sent[len(attempt):] == check_doors.with_methods([], party)
-        assert len(sent) == len(attempt) + int(locked)
+        assert len(sent) == len(attempt) + 2 * int(locked)
         assert history == before
 
 
@@ -12134,7 +12136,7 @@ def test_door_methods_two_locks_and_return(door_pair):
     g.install(g.pair, second)
 
     def offers():
-        return [json.loads(m["content"].splitlines()[0]) for m in check_doors.with_live_methods([])]
+        return [json.loads(m["content"].splitlines()[0]) for m in check_doors.with_live_methods([])[::2]]
 
     first, west = offers()
     assert first["name"] == "A" and west["name"] == "West"
@@ -12173,3 +12175,552 @@ def test_door_methods_in_both_roll_check_signatures():
         for ending, anchor in ((".txt", "Optional hazardId: string"), ("_compressed.txt", hazard)):
             text = (prompts / (stem + ending)).read_text(encoding="utf-8")
             assert text.count(anchor + suffix) == text.count(suffix) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "key", "bare", "pick", "force", "pick_key", "force_key", "open", "hidden", "trapped", "read_error",
+    "unpaired", "offsite", "unrelated", "load",
+])
+def test_door_ways_and_current_lead(door_pair, request, monkeypatch, case):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.managers import check_doors
+    from updates.save_game_manager import SaveGameManager
+    from utils import quest_leads as leads
+
+    g = request.getfixturevalue("keyed_pair") if case.endswith("key") else door_pair
+    if case in ("pick", "force", "pick_key", "force_key"):
+        case = case.split("_")[0]
+        face = g.pair["faces"][0]
+        face["methods"] = [m for m in face["methods"] if m["id"] == case]
+        g.install(g.pair)
+    elif case in ("hidden", "trapped"):
+        g.rooms[0]["doors"][0].update({"type": "hidden"} if case == "hidden" else {"trapped": True})
+        g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    elif case == "unpaired":
+        g.install()
+    elif case == "open":
+        assert g.asks(**g.force)["pending"]
+        g.answers("20")
+    elif case == "read_error":
+        read = check_doors._read
+
+        def denied(path):
+            if path.name == "module_declaration.json":
+                raise PermissionError
+            return read(path)
+
+        monkeypatch.setattr(check_doors, "_read", denied)
+
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    turn = check_doors.for_turn(party)
+    messages = [dict(role="user", content="Look around.")]
+    story = check_doors.with_live_methods(messages, turn=turn)
+    assert story == check_doors.with_methods(messages, party, turn=turn)
+    active = case not in ("open", "hidden", "trapped", "read_error", "unpaired")
+    if case in ("pick", "force"):
+        active = False
+        assert turn.destinations == () and len(story) == 2
+        assert story[0] is messages[0]
+        assert story[1] is turn.notes[0]
+        assert check_doors._ways({case}, bool(g.pair.get("keyCatalogIds"))) is None
+        method = ('{"methodId":"force","stat":"check:strength","dc":12}' if case == "force" else
+                  '{"methodId":"pick","stat":"skill:investigation","dc":15}')
+        assert story[1]["content"] == (
+            '{"doorId":"crossing","name":"A","locked":true,"methods":[' + method + ']}\n'
+            + check_doors._METHOD_RULE)
+    elif not active:
+        assert story is messages and turn.destinations == ()
+    else:
+        assert turn.destinations == ("M02",)
+        fact = json.loads(story[1]["content"].splitlines()[0])
+        assert fact["doorId"] == "crossing"
+        ways = "forced or picked by someone skilled with locks"
+        if case == "key":
+            ways += ", or opened with a matching key"
+        assert story[2:] == [dict(role="system", content=(
+            "Engine note: This locked door can be " + ways + ". When the party examines this locked door "
+            "or has just failed to open it, describe all these ways in the scene as clues from the door. "
+            "These clues are public and need no check. Leave the attempt to the player. "
+            + ("Do not identify the key, its whereabouts or its guards." if case == "key"
+               else "Mention only these methods.")))]
+        assert set(turn.view[0]["crossing"]) == {"doorId", "module", "faces", "generation"}
+    if case == "load":
+        saves = SaveGameManager()
+        assert saves.create_save_game("Before the attempt")[0]
+        assert g.asks(**g.force)["pending"]
+        g.answers("20")
+        assert not check_doors.for_turn(party).notes
+        assert saves.restore_save_game(saves.list_save_games()[0]["save_folder"])[0]
+        assert check_doors.with_live_methods(messages) == story
+
+    goal = "M03" if case == "offsite" else "M01"
+    way = dict(destinationLocationId=goal, label="Inspect the latch", recommendedLevel=4,
+               until=dict(visited=["M04" if case == "unrelated" else "M02"]))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w, **kw: ("Mill", ["Mill"], goal == "M01"))
+    monkeypatch.setattr(leads, "_rows", lambda *a: ([(None, {}, way)], [], atlas, 1, None))
+    monkeypatch.setattr(leads, "_untaken", lambda *a: "Other work")
+    args = (g.module, {}, party, {}, None, {}, ".")
+    before = leads._notes(*args)
+    assert leads._HARD_GO in before[0] and leads._HARD_TOLD in before[1]
+    expected = before
+    if active and case not in ("offsite", "unrelated"):
+        expected = before[0].replace(leads._HARD_GO, ""), before[1].replace(leads._HARD_TOLD, "")
+    assert leads._notes(*args, door_turn=turn) == expected
+
+
+@pytest.mark.parametrize("row", ["EXAMINE", "NOKEY"])
+def test_door_ways_replay395_nd_bytes(door_pair, request, monkeypatch, row):
+    """Digests from the two trailing messages of replay395 ND .body and .review,
+    and the exact first lead between '(1) ' and ' (2)' in EXAMINE T and ND."""
+    import hashlib
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from core.managers import check_doors
+    from utils import quest_leads as leads
+
+    keep = row == "EXAMINE"
+    g = request.getfixturevalue("keyed_pair") if keep else door_pair
+    g.pair["id"] = "d01" if keep else "iron"
+    g.pair["faces"][0]["methods"][1]["stat"] = "check:dexterity"
+    g.rooms[0]["doors"][0].update(name="Study Door" if keep else "Riveted door",
+                                 breakDC=20 if keep else 17, lockDC=16 if keep else 13)
+    g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+    if keep:
+        g.live.write_bytes(g.master.read_bytes())
+    g.install(g.pair)
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    turn = check_doors.for_turn(party)
+    expected = ("4cd4e429dedc54dead4f026a5a59d5551f9bdc97e86a02e6abd28f87af9d72eb" if keep else
+                "696bd15e024f426aa671b74ec806f52cae90dccd21ddd90d9270ca2b3f6a574e")
+    for tail in (check_doors.with_live_methods([], turn=turn), check_doors.with_methods([], party, turn=turn)):
+        wire = json.dumps(tail, ensure_ascii=False, separators=(",", ":")).encode()
+        assert hashlib.sha256(wire).hexdigest() == expected
+        assert hashlib.sha256(tail[-1]["content"].encode()).hexdigest() == (
+            "f4f8b0138f27fe8642450b20ecc444bd74984a519636ac67baf23620e4777fb5" if keep else
+            "dc6fbd568d8b12eb33b44f2d8eb649e71bd3d73170b961bbe2edaadef3ec43ae")
+
+    # The workshop fixture has no lead. The hall has an active lead and an unrelated side lead.
+    way = dict(label="Examine the door with the family crest", destinationLocationId="M01",
+               recommendedLevel=4, until=dict(visited=["M02"]))
+    atlas = SimpleNamespace(here="M01", waypoint=lambda w, **kw: ("Great Hall", [], True))
+    main = [(None, {}, way)] if keep else []
+    side = [(None, {}, dict(way, label="Other", recommendedLevel=1))] if keep else []
+    monkeypatch.setattr(leads, "_rows", lambda *a: (main, side, atlas, 2, None))
+    monkeypatch.setattr(leads, "_untaken", lambda *a: "Other work" if keep else None)
+    args = (g.module, {}, party, {}, None, {}, ".")
+    for snapshot, hashes in (
+        (None, ["8665a3576e07c65d28275d23f9c4382200f28acdef76056d93263ed493e0d802",
+                "3dde430a5515f62b146da21120ca6f4e0a2ff01ea62614c5f061b2d6f0517e01"]),
+        (turn, ["c07ad710c89269be0226a4fd22b908ef9605e3af30a044487205ca6521973477"] * 2),
+    ):
+        notes = leads._notes(*args, door_turn=snapshot)
+        if keep:
+            assert [hashlib.sha256(n.split("(1) ")[1].split(" (2)")[0].encode()).hexdigest()
+                    for n in notes] == hashes
+        else:
+            assert notes is None
+
+
+@pytest.mark.parametrize("case", ["roll", "end", "fight", "followup", "failed", "other_face", "two"])
+def test_door_ways_operation_and_redraft(door_pair, request, monkeypatch, case):
+    """Run the draft, refusal, correction and acceptance with one frozen door view."""
+    import hashlib
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    import main
+    from core.ai.rolling_turn_ids import accept_player_turn
+    from core.managers import check_doors, checks_runtime
+    from utils.capture import live_provider_call
+
+    bound = case in ("failed", "other_face", "two")
+    g = request.getfixturevalue("keyed_pair") if case == "failed" else door_pair
+    if case == "failed":
+        g.pair["id"] = "d01"
+        g.pair["faces"][0]["methods"][1]["stat"] = "check:dexterity"
+        g.rooms[0]["doors"][0].update(name="Study Door", breakDC=20, lockDC=16)
+        g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+        g.live.write_bytes(g.master.read_bytes())
+        g.install(g.pair)
+    if case == "two":
+        gate = dict(g.rooms[0]["doors"][0], name="West")
+        g.rooms[0]["doors"].append(gate)
+        g.rooms[0]["connectivity"].append("M03")
+        g.rooms.append(dict(locationId="M03", connectivity=["M01"], doors=[gate]))
+        second = dict(id="west", faces=[dict(f, locationId=a, to=b, doorIndex=i) for f, (a, b, i) in
+                      zip(g.pair["faces"], [("M01", "M03", 2), ("M03", "M01", 0)])])
+        g.master.write_text(json.dumps(dict(areaId="SM001", locations=g.rooms)))
+        g.install(g.pair, second)
+    if case == "fight":
+        g.tracker(activeCombatEncounter="battle")
+
+    scope = live_provider_call.LiveTurnScope()
+    monkeypatch.setattr(live_provider_call, "get_live_turn_scope", lambda: scope)
+    history = [dict(role="system", content="Rules")]
+    binding = None
+    if case == "roll" or bound:
+        params = dict(doorId=g.pair["id"], methodId="force", dc=g.rooms[0]["doors"][0]["breakDC"])
+        assert "pending" in g.asks(**(params if bound else {}))
+        settled = checks_runtime.settle_pending_rolls("3", history)["settlement"]
+        note = checks_runtime.check_results_note("test", settlement=settled)
+        history.append(dict(role="system", content=note))
+        binding = main._answered_check(settled, scope, None)
+        assert binding and not settled.score.success
+        if case == "other_face":
+            g.tracker(currentLocationId="M02")
+    party = json.loads(Path("party_tracker.json").read_bytes())
+    history.append(accept_player_turn("Look", "Look", scope))
+    end = case == "end"
+    scope.lead_notes = main._turn_lead_notes(party, settles_roll=bool(binding),
+                                             check_failed=bool(binding), campaign_end=end)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(main, "current_location_data", lambda *a, **kw: dict(g.rooms[0], description="A mill."))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    calls = []
+
+    def capture(task, *args, **kwargs):
+        calls.append((task, kwargs["messages"]))
+        if len(calls) == 1:
+            g.install()
+        reply = (dict(narration="Here.", actions=[]) if task == "T067" else
+                 dict(valid=len(calls) > 2, reason="Try again.", category="other"))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(reply)))])
+
+    monkeypatch.setattr(main, "capture_and_fanout", capture)
+    result = main._review_dm_candidate(
+        None, accepted_history=history, player_input="Look", party=party, validation_prompt="Validate",
+        npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None,
+        location_graph=None, module_snapshot=dict(module_name=g.module, nodes={}, edges={}, validation_errors=[],
+                                                 source_records=[], read_errors=[]),
+        campaign_end=end, turn_roster={}, player_turn=case != "followup", answered_check=binding)
+    assert result["status"] == "accepted"
+    assert [task for task, _ in calls] == ["T067", "T065"] * 2
+    for _, messages in calls:
+        if case == "failed":
+            # The two final messages of replay395 FAILEDND.body and FAILEDND.review.
+            tail = json.dumps(messages[-2:], ensure_ascii=False, separators=(",", ":")).encode()
+            assert hashlib.sha256(tail).hexdigest() == "4cd4e429dedc54dead4f026a5a59d5551f9bdc97e86a02e6abd28f87af9d72eb"
+        elif case == "two":
+            assert json.loads(messages[-3]["content"].splitlines()[0])["doorId"] == "crossing"
+            assert messages[-2]["content"] == check_doors._ways({"force", "pick"}, False)
+            assert json.loads(messages[-1]["content"].splitlines()[0])["doorId"] == "west"
+        else:
+            expected = ('{"doorId":"crossing","name":"A","locked":true,"methods":['
+                        '{"methodId":"force","stat":"check:strength","dc":12},'
+                        '{"methodId":"pick","stat":"skill:investigation","dc":15}]}')
+            if case == "other_face":
+                expected = expected.replace('"A"', '"C"')
+            assert messages[-1] == dict(role="system", content=expected + "\n" + check_doors._METHOD_RULE)
+            assert all(not m["content"].startswith("Engine note: This locked door") for m in messages)
+
+
+@pytest.mark.parametrize("worker,fault", [
+    ("T084", "healthy"), ("T084", "expired"),
+    *[(task, error) for task in ("T084", "T085") for error in ("400", "503", "timeout")],
+])
+def test_restart_once_uncacheable_summary(door_pair, monkeypatch, tmp_path, worker, fault):
+    """Count payloads received by real pipes, including compression workers."""
+    import json
+    import subprocess
+    import sys
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import main
+    from core.ai.rolling_turn_ids import accept_player_turn
+    from core.combat import invocation
+    from core.npc import voice_context
+    from utils.capture import live_provider_call as live, review_restart as rr, waiting_child
+    from utils.compression.conversation_compressor_parallel import ParallelConversationCompressor
+
+    # These mock pipe answers must never reach the suite's capture writer.
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_CONFIG", str(tmp_path / "capture.json"))
+    # The unchanged short summary is never cached. Every ordinary pass
+    # therefore dispatches T084 from the compressor's thread pool.
+    child = r"""
+import json, pickle, sys
+from pathlib import Path
+p = pickle.loads(sys.stdin.buffer.read())
+w = p["request_kwargs"]
+task = w["task_id"]
+i = int(sys.argv[1])
+Path(str(i)).write_text(json.dumps([task, p["messages"]]))
+if task == "T067":
+    answer = dict(narration="draft " + str(i), actions=[])
+elif task == "T065":
+    answer = dict(valid=i == 19, reason="why" + str(i), category="other")
+else:
+    answer = dict(text="The mill (R01) was quiet on our last visit.")
+e = dict(correlation=p["correlation"], kind="success", content=json.dumps(answer),
+    task_id=task, provider="openai", model="m", usage={}, response_id="abc",
+    usage_invocation_id=w.get("_usage_invocation_id"), finish_reason="stop", sent_messages=None)
+if i == int(sys.argv[3]) and sys.argv[2] in ("400", "503", "timeout"):
+    disposition, name, status = {
+        "400": ("deterministic", "BadRequestError", 400),
+        "503": ("retryable_http", "ServiceUnavailableError", 503),
+        "timeout": ("retryable_transport", "APITimeoutError", None),
+    }[sys.argv[2]]
+    e.update(kind="error", content=None, disposition=disposition, error_class=name, http_status=status)
+b = pickle.dumps(e)
+sys.stdout.buffer.write(("E %d\n" % len(b)).encode() + b)
+"""
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda *a: None)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    monkeypatch.setattr(main, "current_location_data",
+                        lambda *a, **kw: dict(door_pair.rooms[0], description="A mill."))
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **kw: None)
+    monkeypatch.setattr(waiting_child, "take", lambda *a: None)
+    monkeypatch.setattr(waiting_child, "prepare", lambda *a, **kw: None)
+    cycle = [worker, "T067"] + ([worker] if worker == "T085" else []) + ["T065"]
+    fail_at = 5 * len(cycle) - (2 if worker == "T084" else 1)
+    children, threads, reentered = [], [], []
+
+    def start(*args, **kwargs):
+        children.append(rr.active())
+        return subprocess.Popen([sys.executable, "-c", child, str(len(children)), fault, str(fail_at)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    monkeypatch.setattr(live, "_start_child", start)
+    launch = threading.Thread.start
+
+    def trace(thread, *args, **kwargs):
+        if rr.active():
+            threads.append(thread.name)
+        return launch(thread, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "start", trace)
+
+    def watch(obj, name):
+        original = getattr(obj, name)
+
+        def observed(*args, **kwargs):
+            if rr.active():
+                reentered.append(name)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(obj, name, observed)
+
+    watch(ParallelConversationCompressor, "process_conversation_history")
+    watch(voice_context, "inject_voice_context")
+    watch(waiting_child, "prepare")
+    begin = rr.ReviewRestart.begin
+
+    def at_boundary(review, stock):
+        started = begin(review, stock)
+        assert len(children) == 5 * len(cycle)
+        assert scope.provider_failed.is_set() == (fault in ("400", "503", "timeout"))
+        assert started == (fault in ("healthy", "expired"))
+        if fault == "expired":
+            review.deadline = 0
+        return started
+
+    monkeypatch.setattr(rr.ReviewRestart, "begin", at_boundary)
+    history = [dict(role="system", content="Rules\n=== LOCATION SUMMARY ===\n\n"
+                    "The mill (R01) was quiet on our last visit."), accept_player_turn("Look", "Look", scope)]
+    if worker == "T085":
+        # Keep the fixture at one request per pass despite the deliberately
+        # unusable location block. Dispatch through the real second pool path.
+        from functools import partial
+        from utils.compression import conversation_compressor_parallel as compression
+        monkeypatch.setattr(compression, "compress_location", partial(compression.compress_location, max_retries=0))
+        history[0] = dict(role="assistant", content='Current Location:\n{"locationId":"R01"}')
+    result = main._review_dm_candidate(
+        None, accepted_history=history, player_input="Look", party=json.loads(Path("party_tracker.json").read_bytes()),
+        validation_prompt="Validate", npc_voice_batch=SimpleNamespace(results=()),
+        invocation_claim=SimpleNamespace(logical_invocation_id="a"), live_turn_scope=scope,
+        path_manager=None, location_graph=None, module_snapshot=dict(module_name=door_pair.module, nodes={}, edges={},
+        validation_errors=[], source_records=[], read_errors=[]), campaign_end=False, turn_roster={},
+        player_turn=True, restart_allowed=True)
+    stopped = fault != "healthy"
+    sent = [json.loads(Path(str(i + 1)).read_bytes()) for i in range(len(children))]
+    assert [task for task, _ in sent] == cycle * 5 + ["T067", "T065"] * (0 if stopped else 2)
+    assert not (tmp_path / "capture").exists() and not (tmp_path / "capture.json").exists()
+    assert not reentered and not hasattr(scope, "restart_owner")
+    assert threads == ["live-provider-request", "live-provider-reader"] * (0 if stopped else 4)
+    assert result["status"] == ("review_exhausted" if stopped else "accepted")
+    if not stopped:
+        assert sent[15] == sent[1]
+        candidate = next(m for m in reversed(sent[16][1]) if m["role"] == "assistant")
+        assert json.loads(candidate["content"])["narration"] == "draft 16"
+        assert "why17" in str(sent[17]) and "why15" not in str(sent[17])
+
+
+@pytest.mark.parametrize("visited, expected", [
+    ("abc", " Places you know nearby: Tannery, North Landing."),
+    ("ab", " Places you know nearby: Tannery."),
+    ("a", ""),
+    ("", ""),
+    ("bc", " Places you know nearby: Tannery, North Landing."),
+    ("abcdef", " Places you know nearby: Tannery, North Landing, Old Kiln."),
+    ("bcdef", " Places you know nearby: Tannery, North Landing, Old Kiln, Market."),
+])
+def test_destination_fallback_offers_only_visited_neighbours(monkeypatch, visited, expected):
+    import json
+    import main
+    from core.nql import occupants
+
+    party = {"module": "Reed Isles", "worldConditions": {"currentLocationId": "a"}}
+    places = ["Fish Quay", "Tannery", "North Landing", "Old Kiln", "Market", "West Bank"]
+    snapshot = {"nodes": {k: {"location_name": v} for k, v in zip("abcdef", places)},
+                "edges": {"a": list("abbacdef")}}
+    live = {"map": {"visited": ["loc:Reed_Isles/" + k for k in visited]}}
+    monkeypatch.setattr(occupants, "_load", lambda _: live)
+    assert main._clarify_destination_candidate(party, snapshot) == json.dumps({
+        "narration": "Where exactly do you want to go?" + expected, "actions": []})
+
+
+def test_destination_fallback_without_map(monkeypatch):
+    import main
+    from core.nql import occupants
+
+    monkeypatch.setattr(occupants, "_load", Mock(side_effect=OSError))
+    assert main._clarify_destination_candidate({}, {}) == (
+        '{"narration": "Where exactly do you want to go?", "actions": []}')
+
+
+@pytest.mark.parametrize("case", [
+    "road", "side trimmed", "main trimmed", "side only", "here", "no road",
+    "ambiguous first", "ambiguous later", "ambiguous goal", "old save", "combat",
+    "changed stamp", "different module", "different origin", "missing current", "malformed",
+    "hidden first", "hidden middle", "hidden goal", "both disclosed", "reverse only",
+    "walked", "opened", "unreadable marks", "unreadable journal",
+])
+def test_destination_question_uses_only_the_frozen_public_road(case, monkeypatch):
+    import json
+    import main
+    from utils import quest_leads as leads, quest_record, quest_parts
+    from utils.capture import live_provider_call as live
+    from core.managers import check_doors
+
+    party = dict(module="Copper Hills", worldConditions=dict(currentLocationId="a"))
+    scope = live.LiveTurnScope()
+    scope.clarification_road = ("Copper_Hills", "a", "Stale", "Old")
+    monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+    monkeypatch.setattr(check_doors, "for_turn", lambda *a, **k: None)
+    monkeypatch.setattr(quest_record, "module_plot", lambda *a, **k: {})
+    monkeypatch.setattr(main, "_turn_ways", lambda *a, **k: None)
+    monkeypatch.setattr(leads, "who", lambda *a: None)
+    monkeypatch.setattr(quest_parts, "notes", lambda *a: None)
+    atlas = object.__new__(leads._Atlas)
+    atlas.here = "a"
+    atlas.module = "Copper_Hills"
+    atlas.nodes = {k: {"location_data": {}} for k in "abcd"}
+    atlas.snapshot = {"openDoorEdges": [["a", "b"]] if case == "opened" else []}
+    atlas.live = {}
+    marks = {"hidden first": [("a", "b")], "hidden middle": [("b", "d")],
+             "hidden goal": [("d", "c")], "reverse only": [("b", "a")],
+             "walked": [("a", "b")], "opened": [("a", "b")]}
+    if case == "walked":
+        atlas.live["journal"] = {"entries": [
+            dict(id="journal:Copper_Hills/1/" + kind, kind=kind, place="loc:Copper_Hills/" + room)
+            for kind, room in (("departure", "b"), ("arrival", "a"))]}
+    if case == "unreadable journal":
+        atlas.live["journal"] = {"entries": [{}]}
+    from utils import completed_scenes
+    records = [{"from": a, "to": b, "quiet": True} for a, b in marks.get(case, [])]
+    monkeypatch.setattr(completed_scenes, "authored_field",
+                        Mock(side_effect=OSError) if case == "unreadable marks" else lambda *a: records)
+    atlas.with_area = dict(a="Cooling Yard", b="Hammer Bridge", c="Upper Smithy", d="Market")
+    if case.startswith("ambiguous"):
+        del atlas.with_area[{"ambiguous first": "b", "ambiguous later": "d", "ambiguous goal": "c"}[case]]
+    way = dict(label="Follow the ore", destinationLocationId="a" if case == "here" else "c",
+               road=[] if case == "no road" else ["b", "d", "c"])
+    side = dict(label="Trade", destinationLocationId="d", road=["d"])
+    if case == "both disclosed":
+        way["road"] = ["b", "c"]
+    primary = [] if case == "side only" else [(None, {}, way)]
+    rows = (primary, [(None, {}, side)], atlas, 2, [])
+    monkeypatch.setattr(leads, "_rows", lambda *a: None if case == "old save" else rows)
+    monkeypatch.setattr(leads, "_untaken", lambda *a: None)
+    if case == "combat":
+        party["worldConditions"]["activeCombatEncounter"] = "fight"
+    if case == "main trimmed":
+        monkeypatch.setattr(leads, "MAX_NOTE", 1)
+    if case == "side trimmed":
+        side["label"] = "x" * leads.MAX_NOTE
+
+    def read(module, plot, root, build):
+        notes = build(module, plot, party, {}, None, {}, root)
+        return None if case == "changed stamp" else notes
+
+    monkeypatch.setattr(leads, "_read", read)
+    scope.lead_notes = main._turn_lead_notes(party, settles_roll=False, check_failed=False, campaign_end=False)
+    if case in ("road", "side trimmed", "hidden first", "hidden middle", "hidden goal",
+                "unreadable marks", "unreadable journal"):
+        assert all("The road from here: Hammer Bridge, then Market." in text for text in scope.lead_notes)
+    atlas.with_area.clear()
+    if case == "different module":
+        party["module"] = "Other"
+    if case == "different origin":
+        party["worldConditions"]["currentLocationId"] = "b"
+    if case == "malformed":
+        scope.clarification_road = ("Copper_Hills", "a", None, "Bad")
+    facts = dict(playerInput="I go through that arch toward the other smith.",
+                 currentPlace="" if case == "missing current" else "Cooling Yard", visitedNeighbours=["Kiln Steps"])
+    messages = main._destination_question_messages(facts, party, scope.clarification_road)
+    assert [m["role"] for m in messages] == ["system", "user", "system"]
+    assert messages[0]["content"].endswith('Return exactly this JSON object: {"narration":"<your question>","actions":[]}.')
+    assert messages[1]["content"] == json.dumps(facts)
+    expected = ("When asking where to go, name only the supplied places. "
+                "Say nothing about what lies beyond or between them.")
+    if case in ("road", "side trimmed", "both disclosed", "reverse only", "walked", "opened"):
+        expected = ("Engine note: The party knows the way toward Upper Smithy starts at Hammer Bridge. "
+                    "Offer that first stop by name in your question, not the current place. "
+                    "Do not assume the player has chosen it. If the player also asked a companion a question, "
+                    "let the companion answer briefly before you ask, without claiming to know what lies ahead. " + expected)
+    assert messages[2]["content"] == expected
+
+
+@SMITHS
+@pytest.mark.parametrize("case", ["accept", "ask", "wrong field", "action"])
+def test_destination_question_one_helper_no_action(bargain, monkeypatch, case):
+    import json
+    import main
+    from types import SimpleNamespace
+    from utils.capture.live_provider_call import LiveTurnScope
+    from utils.path_encounter_analyzer import build_active_module_snapshot
+
+    game = bargain
+    scope = LiveTurnScope()
+    scope.lead_notes = ("First", "Second")
+    scope.clarification_road = (game.party["module"].replace(" ", "_"),
+                                game.party["worldConditions"]["currentLocationId"], "Pier", "Beacon")
+    calls = []
+    monkeypatch.setattr(main, "_known_clarification_places", lambda *a: ("Yard", []))
+    monkeypatch.setattr(main, "_get_live_ai_response", lambda *a, **k: '{"narration":"Wait.","actions":[]}')
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_status", lambda *a, **k: None)
+
+    def answer(task, *args, **kw):
+        calls.append(task)
+        if task == "T065":
+            obj = dict(valid=case == "accept", category="none" if case == "accept" else "ungrounded_destination",
+                       reason="Test")
+        else:
+            assert task == "T132" and "toward Beacon starts at Pier." in kw["messages"][-1]["content"]
+            obj = dict(narration="Which way?", actions=[])
+            if case == "wrong field":
+                obj["question"] = obj.pop("narration")
+            if case == "action":
+                obj["actions"].append({"action": "transitionLocation"})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(obj)))])
+
+    monkeypatch.setattr(main, "capture_and_fanout", answer)
+    result = main._review_dm_candidate(
+        None, accepted_history=[], player_input="Onward.", party=game.party, validation_prompt="Validate",
+        npc_voice_batch=None, invocation_claim=None, live_turn_scope=scope, path_manager=None, location_graph=None,
+        campaign_end=False, player_turn=True, module_snapshot=build_active_module_snapshot(game.module, roster=False))
+    assert calls == (["T065"] if case == "accept" else ["T065", "T132"])
+    assert result["status"] == "accepted" and result["approved_transition_plan"] is None
+    expected = {"accept": "Wait.", "ask": "Which way?"}.get(case, "Where exactly do you want to go?")
+    assert json.loads(result["candidate"]) == {"narration": expected, "actions": []}

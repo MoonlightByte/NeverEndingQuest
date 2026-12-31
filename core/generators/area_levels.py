@@ -63,7 +63,17 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
 
     folder = Path(folder)
     try:
-        files = {path: json.loads(path.read_bytes()) for path in sorted((folder / "areas").glob("*.json"))}
+        try:
+            files = {path: json.loads(path.read_bytes()) for path in sorted((folder / "areas").glob("*.json"))}
+        except (OSError, ValueError, RecursionError):
+            # The ordinary area pass cannot run. Keep its early exit, but
+            # record the copy failure even when no slot can be read safely.
+            if location_declarations is not None:
+                path = folder / "validation_report.json"
+                report = json.loads(path.read_bytes()) if path.exists() else {}
+                report["doorAdvisories"] = [dict(code="roomCopyMismatch")]
+                _write_typed_loot({path: report}, folder, None)
+            raise
         # Both makers reach this pass even if no declaration was published.
         try:
             from core.generators.module_generator import trap_hazards
@@ -91,13 +101,35 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
             raise
         except Exception as exc:
             warning(f"MODULE_DECLARATION: optional finds unavailable ({type(exc).__name__})", category="module_creation")
+        issues = {}
+        if location_declarations is not None:
+            try:
+                from core.generators.module_generator import publish_door_pairs
+
+                publish_door_pairs(folder, module, issues)
+            except ReadOnlySaveStop:
+                raise
+            except Exception:
+                pass  # Unbound slots are reported below even when no answer was available.
         try:
             from core.generators.module_generator import item_discovery
 
             missing = list(item_discovery(folder))
         except Exception:
             missing = [dict(code="detectorFailed", detector="item_discovery")]
-        if notes or repeats or losses or missing:
+        try:
+            from core.generators.module_generator import uncovered_doors
+
+            doors = list(uncovered_doors(folder))
+            for door in doors:
+                issue = issues.get((door.get("locationId"), door.get("doorIndex")))
+                if issue:
+                    for reason in issue if isinstance(issue, tuple) else (issue,):
+                        if reason not in door["reasons"]:
+                            door["reasons"].append(reason)
+        except Exception:
+            doors = [dict(code="detectorFailed", detector="uncovered_doors")]
+        if notes or repeats or losses or missing or doors:
             try:
                 path = folder / "validation_report.json"
                 report = json.loads(path.read_bytes()) if path.exists() else {}
@@ -107,6 +139,8 @@ def write_area_levels(folder, module, identity_decisions=(), normalization=(), l
                     report["npcAdvisories"] = repeats
                 if losses:
                     report["puzzleAdvisories"] = losses
+                if doors:
+                    report["doorAdvisories"] = doors
                 if missing:
                     report["itemDiscoveryAdvisories"] = missing
                 _write_typed_loot({path: report}, folder, None)

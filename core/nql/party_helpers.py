@@ -383,6 +383,11 @@ def release(party, *, ident=None, reason=None):
     return result
 
 
+def has_departure_notes():
+    """True before the storyteller consumes this turn's one-use departure facts."""
+    return bool(_notes.get())
+
+
 def forget_notes():
     _notes.set(())
 

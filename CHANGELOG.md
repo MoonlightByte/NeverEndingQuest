@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.77] - 2026-12-30
+
+### Changed
+
+- When asking which way to go, the guide can suggest the first public stop toward your main quest.
+
+### Fixed
+
+- When the game asks where to go, its fallback list no longer suggests the current location.
+
+## [1.2.76] - 2026-12-30
+
+### Changed
+
+- Character creation starts by asking what you would enjoy doing. The guide lists choices when you ask for them (#2651).
+- If the storyteller's reply cannot be approved, the game may try your turn once more before asking you to send it again. This can add up to 30 seconds.
+- New adventures from the default adventure maker can link a locked door to the ways of opening it, where the adventure's own checks confirm the link.
+
+## [1.2.75] - 2026-12-29
+
+### Changed
+
+- Examining a declared locked door or failing to open it can reveal ways to try without giving away a key's location.
+- The skeletal archer in Keep of Doom has a new portrait animation.
+
 ## [1.2.74] - 2026-12-29
 
 ### Changed

@@ -1932,6 +1932,462 @@ def publish_search_finds(folder, module, sidecar, normalization):
         _write_typed_loot({path: candidate}, folder, path)
 
 
+# The optional T026 follow-up sees only final, numbered rooms. Its response
+# cannot edit the room writer's output, the catalog, routes or difficulty.
+_DOOR_SYSTEM = (
+    "Identify the two faces of each physical door from the supplied options only. "
+    "Choose the opposite face in both directions or none when uncertain. Adjacency or equal DCs alone do not identify a door. "
+    "For each offered method check both rooms, including dcChecks. Give the check reference when a row governs that method, otherwise none. "
+    "Choose the plain ability only for an ordinary check. A named skill, including Dexterity (Sleight of Hand), is skill even if its ability and DC match. "
+    "Use conditional for another requirement or cost, and unclear for doubt. Do not change the room or supply DCs."
+)
+_DOOR_STATS = {"force": "check:strength", "pick": "check:dexterity"}
+
+
+def _door_packet(rooms, hidden, items):
+    fields = ("locationId", "name", "connectivity", "description", "accessibility",
+              "dmInstructions", "features", "dcChecks")
+    labels = {}
+    for item in items:
+        for literal in (item["name"], "Key: " + item["name"]):
+            labels.setdefault(literal, []).append(item["itemKey"])
+    rows, refs, faces, roads = [], {}, {}, {}
+    for i, room in enumerate(rooms):
+        loc = room["locationId"]
+        roads[loc] = room["connectivity"]
+        row = {k: room[k] for k in fields if k in room}
+        row["doors"] = [dict(doorIndex=j, **door) for j, door in enumerate(room.get("doors", []))]
+        rows.append(row)
+        checks = room.get("dcChecks")
+        for j in range(len(checks) if isinstance(checks, list) else 0):
+            refs[f"R{i}_{j}"] = dict(locationId=loc, dcCheckIndex=j)
+        for door in row["doors"]:
+            if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
+                    or door.get("trapped") is not False or door.get("trap") != "" or not door["name"].strip()):
+                continue
+            keys = [None] if door["keyname"] == "" else labels.get(door["keyname"], [])
+            methods = [m for m, field in (("force", "breakDC"), ("pick", "lockDC"))
+                       if type(door[field]) is int and door[field] > 0]
+            if len(keys) == 1 and methods:
+                faces[f"F{len(faces)+1}"] = dict(locationId=loc, doorIndex=door["doorIndex"],
+                                                itemKey=keys[0], methods=methods)
+    secret = {(h["from"], h["to"]) for h in hidden}
+    options = {}
+    for ref, face in faces.items():
+        x = face["locationId"]
+        opposites = []
+        for other, candidate in faces.items():
+            y = candidate["locationId"]
+            if (x != y and face["itemKey"] == candidate["itemKey"]
+                    and roads[x].count(y) == roads[y].count(x) == 1
+                    and (x, y) not in secret and (y, x) not in secret):
+                opposites.append(other)
+        if opposites:
+            options[ref] = dict(face, opposites=opposites)
+    catalog = [{k: item[k] for k in ("itemKey", "name", "description")} for item in items]
+    return dict(rooms=rows, hiddenWays=hidden, catalog=catalog, checkRefs=refs, options=options)
+
+
+def _door_schema(packet):
+    def obj(fields):
+        return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
+
+    def enum(*choices):
+        return dict(type="string", enum=list(choices))
+
+    options = packet["options"]
+    if not options:
+        return obj({"result": enum("noEligibleFaces")})
+    fields = {}
+    for ref, face in options.items():
+        sites = {options[f]["locationId"] for f in [ref, *face["opposites"]]}
+        refs = [key for key, check in packet["checkRefs"].items() if check["locationId"] in sites]
+        choices = dict(opposite=enum("none", *face["opposites"]))
+        for method in face["methods"]:
+            choices[method] = obj(dict(checkRef=enum("none", *refs),
+                                       choice=enum(_DOOR_STATS[method], "skill", "conditional", "unclear")))
+        fields[ref] = obj(choices)
+    return obj(fields)
+
+
+def _ask_door_faces(packet, schema):
+    from model_config import resolve_callsite_config
+    from utils.build_inputs import build_provider
+    from utils.capture.live_provider_call import BuildProviderScope, get_live_provider_scope
+    from utils.openai_usage_tracker import provisional_module_request
+
+    provider = build_provider()
+    if provider != "openai":
+        return None
+    # Publication is serial. Do not attempt a claim at the build ceiling:
+    # even a refused claim there stops publication.
+    scope = get_live_provider_scope()
+    if isinstance(scope, BuildProviderScope) and scope.provider_generations >= scope.bound:
+        return None
+    messages = [dict(role="system", content=_DOOR_SYSTEM),
+                dict(role="user", content=json.dumps(packet, ensure_ascii=True, separators=(",", ":")))]
+    form = dict(type="json_schema", name="door_pairs", schema=schema, strict=True)
+    with provisional_module_request():
+        response = capture_and_fanout(
+            "T026", api_client.create_completion, messages=messages, response_format=form,
+            _request_provider=provider, _single_attempt=True, require_terminal=True, temperature=None,
+            **resolve_callsite_config("T026", provider))
+    if len(response.choices) != 1:
+        return None
+    choice = response.choices[0]
+    if (getattr(choice, "finish_reason", None) != "stop" or getattr(choice.message, "refusal", None)
+            or getattr(response, "incomplete_reason", None)):
+        return None
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate door answer key")
+        return result
+
+    return json.loads(choice.message.content, object_pairs_hook=unique)
+
+
+def _door_inventory(folder):
+    """Only the game's two direct area roots, including legacy duplicates."""
+    from core.managers import check_doors
+    from utils.completed_scenes import _direct
+    from utils.module_path_manager import ModulePathManager
+
+    # The private candidate has not been renamed into modules/<name> yet.
+    paths = ModulePathManager(folder.name)
+    paths.module_dir = str(folder)
+    areas = _direct(folder, "areas")
+    masters, playable = {}, {}
+    for parent in (areas, folder):
+        if not check_doors._present(parent):
+            continue
+        for path in sorted(parent.iterdir()):
+            if path.suffix.lower() != ".json":
+                continue
+            doc = check_doors._read(_direct(parent, path.name))
+            # Root metadata includes a module_context location dictionary.
+            # Only a room list can supply endpoints to either game reader.
+            if parent == folder and (not isinstance(doc, dict) or not isinstance(doc.get("locations"), list)):
+                continue
+            area = doc["areaId"]
+            rows = doc["locations"]
+            if not isinstance(area, str) or not area or not isinstance(rows, list):
+                raise ValueError("invalid area identity")
+            master = path.name.endswith("_BU.json")
+            if path.name != area + ("_BU.json" if master else ".json"):
+                raise ValueError("area filename disagreement")
+            if master and parent == folder and path.name.startswith(("module_", "map_", "party_")):
+                raise ValueError("not a door master")
+            files = masters if master else playable
+            alternate = folder if parent == areas else areas
+            if area in files or check_doors._present(_direct(alternate, path.name)):
+                raise ValueError("duplicate area file")
+            if not master and Path(paths.get_area_path(area)) != path:
+                raise ValueError("area resolution disagreement")
+            files[area] = rows
+
+    def index(files):
+        locations = {}
+        for area, rows in files.items():
+            for room in rows:
+                loc = room["locationId"]
+                if not isinstance(loc, str) or not loc or loc in locations:
+                    raise ValueError("ambiguous area endpoint")
+                locations[loc] = (area, room)
+        return locations
+
+    return masters, index(masters), index(playable)
+
+
+def _door_copy_blocks(folder, area, rows):
+    """Re-resolve both copies by area and location ID against the frozen packet."""
+    def signature(room):
+        # Preserve JSON types (true is not 1), field presence and slot order.
+        fields = ("doors", "dcChecks", "connectivity", "traps", "typedFacts")
+        return json.dumps({k: room[k] for k in fields if k in room}, sort_keys=True)
+
+    try:
+        _, masters, played = _door_inventory(folder)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {r["locationId"]: ("roomCopyMismatch",) for r in rows}
+
+    blocked = {}
+    for room in rows:
+        loc = room["locationId"]
+        copies = [index.get(loc) for index in (masters, played)]
+        if any(copy is None or copy[0] != area or signature(copy[1]) != signature(room) for copy in copies):
+            reasons = ["roomCopyMismatch"]
+            if room.get("dcChecks") != [] or any(copy and copy[1].get("dcChecks") != [] for copy in copies):
+                reasons.append("endpointDcChecks")
+            blocked[loc] = tuple(reasons)
+    return blocked
+
+
+def _door_blocks(packet, mismatches):
+    # A room check has no typed link to its door. Only an explicitly empty
+    # list rules out a governing skill, even when both votes say "none".
+    blocked = {r["locationId"]: ("endpointDcChecks",) for r in packet["rooms"] if r.get("dcChecks") != []}
+    blocked.update(mismatches)
+    return blocked
+
+
+def _door_reasons(blocked, sites):
+    reasons = sorted({reason for loc in sites for reason in blocked.get(loc, ())})
+    return reasons[0] if len(reasons) == 1 else tuple(reasons)
+
+
+def _door_call_needed(packet, issues, mismatches=()):
+    # Keep every option in a mixed area: the full vote detects competing locks.
+    options = packet["options"]
+    blocked = _door_blocks(packet, mismatches)
+    needed = False
+    for face in options.values():
+        loc = face["locationId"]
+        others = [options[other]["locationId"] for other in face["opposites"]]
+        if loc not in blocked and any(other not in blocked for other in others):
+            needed = True
+            continue
+        sites = [loc] if loc in blocked else others
+        issues[loc, face["doorIndex"]] = _door_reasons(blocked, sites)
+    return needed
+
+
+def _door_candidates(packet, schema, answer, area_index, catalog, issues, mismatches=()):
+    """Check the whole vote before dropping any method or counting usable edges."""
+    options = packet["options"]
+    if not options or not jsonschema.Draft7Validator(schema).is_valid(answer):
+        return []
+    # The engine remembers one state per road. Even a vote that later fails
+    # method checks claims its road. An unassigned lock has no typed road.
+    hidden_sites = {loc for way in packet["hiddenWays"] for loc in (way["from"], way["to"])}
+    unassigned = {(room["locationId"], door["doorIndex"])
+                  for room in packet["rooms"] for door in room["doors"]
+                  if door["locked"] is True and not (
+                      door["type"] in ("secret", "hidden") and room["locationId"] in hidden_sites)}
+    edges = Counter()
+    votes = []
+    for ref, face in options.items():
+        other = answer[ref]["opposite"]
+        if other == "none":
+            continue
+        if answer[other]["opposite"] != ref:
+            return []
+        unassigned.discard((face["locationId"], face["doorIndex"]))
+        if ref > other:
+            continue
+        edge = frozenset((face["locationId"], options[other]["locationId"]))
+        edges[edge] += 1
+        votes.append((ref, other, edge))
+
+    uncertain = {loc for loc, _ in unassigned}
+    blocked = _door_blocks(packet, mismatches)
+    positions = {room["locationId"]: i for i, room in enumerate(packet["rooms"])}
+    candidates = []
+    for ref, other, edge in votes:
+        faces = []
+        for side in (ref, other):
+            current = options[side]
+            vote = answer[side]
+            slot = current["locationId"], current["doorIndex"]
+            if edge & blocked.keys():
+                issues[slot] = _door_reasons(blocked, edge)
+                continue
+            if edges[edge] != 1 or edge & uncertain:
+                issues[slot] = "unresolvedLock"
+                continue
+            methods = []
+            for method in current["methods"]:
+                rec = vote[method]
+                stat = rec["choice"]
+                if stat != _DOOR_STATS[method]:
+                    issues[slot] = stat
+                    break
+                # Other possible opposites may still have offered check references.
+                if rec["checkRef"] != "none":
+                    issues[slot] = "unverifiedCheck"
+                    break
+                methods.append(dict(id=method, stat=stat))
+            if len(methods) == len(current["methods"]):
+                faces.append(dict(locationId=current["locationId"], doorIndex=current["doorIndex"],
+                                  to=options[vote["opposite"]]["locationId"], methods=methods))
+        if len(faces) != 2:
+            continue
+        faces.sort(key=lambda f: f["locationId"])
+        suffix = "_".join(f"{positions[f['locationId']]}.{f['doorIndex']}" for f in faces)
+        pair = dict(id=f"d{area_index}_{suffix}", generation=1, faces=faces)
+        key = options[ref]["itemKey"]
+        if key is not None:
+            pair["keyCatalogIds"] = [catalog[key]]
+        candidates.append(pair)
+    return candidates
+
+
+def publish_door_pairs(folder, module, issues):
+    """Both makers, after normalization. Never replace an existing door ledger."""
+    from core.nql import item_catalog
+    from core.validation.module_items import PACK_FILE
+    from utils.quest_leads import _secret_door
+
+    folder = folder.absolute()
+    path = folder / "module_declaration.json"
+    if not path.is_file() or folder.name != module or module.replace(" ", "_") != module:
+        return
+    doc = json.loads(path.read_bytes())
+    if "doorPairs" in doc or doc.get("module") != module:
+        return
+    try:
+        roster, rooms, _ = _door_inventory(folder)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return  # uncovered_doors reports an unreadable or ambiguous inventory.
+    hidden = doc.get("hiddenWays", [])
+    if not isinstance(hidden, list) or any(
+            not isinstance(edge.get(end), str) for edge in hidden for end in ("from", "to")):
+        return
+    # Match the atlas fallback without asserting that an undeclared edge is public.
+    uncertain = {loc for loc, (_, room) in rooms.items()
+                 if "hiddenWays" not in doc and _secret_door({"location_data": room})}
+    items, catalog = [], {}
+    pack_path = folder / PACK_FILE
+    if pack_path.exists():
+        pack = json.loads(pack_path.read_bytes())
+        result = item_catalog._module_entries(pack, str(pack_path), None)
+        if result[0] != "ok" or not _unique_find_namespace(folder, pack["namespace"]):
+            return
+        items = pack["items"]
+        catalog = {item["itemKey"]: item["id"] for item in result[2]}
+        if len(catalog) != len(items):
+            return
+    answers = []
+    for number, (area, rows) in enumerate(roster.items()):
+        try:
+            packet = _door_packet(rows, hidden, items)
+            if not packet["options"]:
+                continue
+            mismatches = _door_copy_blocks(folder, area, rows)
+            if not _door_call_needed(packet, issues, mismatches):
+                continue
+            schema = _door_schema(packet)
+            answer = _ask_door_faces(packet, schema)
+            answers.append((number, area, packet, schema, answer, mismatches))
+        except Exception:
+            continue
+
+    # Recheck after the last provider call, including the earliest area.
+    accepted = []
+    for number, area, packet, schema, answer, mismatches in answers:
+        try:
+            rows = roster[area]
+            # A later read can veto another site, never clear an earlier disagreement.
+            mismatches.update(_door_copy_blocks(folder, area, rows))
+            proposals = _door_candidates(packet, schema, answer, number, catalog, issues, mismatches)
+        except Exception:
+            continue
+        for pair in proposals:
+            if any(face["locationId"] in uncertain for face in pair["faces"]):
+                continue
+            try:
+                slots, invalid = _door_coverage(folder, rooms, dict(doc, doorPairs=[pair]))
+                if invalid or len(slots) != 2:
+                    continue
+                accepted.append(pair)
+            except (KeyError, TypeError, ValueError, IndexError, OSError):
+                continue
+    if accepted:
+        candidate = dict(doc, doorPairs=accepted)
+        slots, invalid = _door_coverage(folder, rooms, candidate)
+        if not invalid and len(slots) == 2 * len(accepted):
+            _write_typed_loot({path: candidate}, folder, path)
+
+
+def _door_coverage(folder, rooms, doc):
+    """Only count a usable declaration. The game rejects the whole list on a bad pair."""
+    from core.managers.check_doors import _face
+    from core.validation.module_hazards import _validators
+
+    if not doc.get("doorPairs"):
+        return set(), None
+    if not _validators("doorPairs")[0].is_valid({k: doc.get(k) for k in ("format", "version", "doorPairs")}):
+        return set(), "invalidDeclaration"
+    hidden = {(r["from"], r["to"]) for r in doc.get("hiddenWays", [])}
+    ids, edges, slots, covered = set(), set(), set(), set()
+    catalog = None
+    for pair in doc["doorPairs"]:
+        a, b = pair["faces"]
+        x, y = a["locationId"], b["locationId"]
+        if (x == y or a["to"] != y or b["to"] != x or pair["id"] in ids
+                or x not in rooms or y not in rooms or rooms[x][0] != rooms[y][0]):
+            return set(), "invalidPair"
+        ids.add(pair["id"])
+        keys = pair.get("keyCatalogIds", [])
+        if keys:
+            from core.nql import item_catalog
+            from core.validation.module_items import PACK_FILE
+
+            if catalog is None:
+                path = folder / PACK_FILE
+                if not path.is_file():
+                    return set(), "unknownKey"
+                pack = json.loads(path.read_bytes())
+                result = item_catalog._module_entries(pack, str(path), None)
+                if result[0] != "ok" or not _unique_find_namespace(folder, pack["namespace"]):
+                    return set(), "unknownKey"
+                catalog = {r["id"] for r in result[2]}
+            if not set(keys) <= catalog:
+                return set(), "unknownKey"
+        shown = True
+        current = set()
+        for face in (a, b):
+            loc, index = face["locationId"], face["doorIndex"]
+            edge = (loc, face["to"])
+            if edge in hidden or edge in edges or (loc, index) in slots:
+                return set(), "hiddenOrRepeatedFace"
+            edges.add(edge)
+            slots.add((loc, index))
+            current.add((loc, index))
+            room = rooms[loc][1]
+            try:
+                _face(face, room)
+            except (KeyError, IndexError, TypeError, ValueError):
+                return set(), "invalidFace"
+            door = room["doors"][index]
+            if not door.get("name", "").strip() or (not keys and door.get("keyname") != ""):
+                shown = False
+        if shown:
+            covered.update(current)
+    return covered, None
+
+
+def uncovered_doors(folder):
+    """Report final authored slots only. No inference from names, prose or adjacency."""
+    try:
+        _, rooms, playable = _door_inventory(folder.absolute())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        yield dict(code="roomCopyMismatch")
+        return
+    path = folder / "module_declaration.json"
+    doc = json.loads(path.read_bytes()) if path.exists() else {}
+    covered, invalid = _door_coverage(folder, rooms, doc)
+    for loc, (area, room) in {**playable, **rooms}.items():
+        for index, door in enumerate(room.get("doors", [])):
+            if (door.get("type") not in ("regular", "heavy") or door.get("locked") is not True
+                    or door.get("trapped") is not False or (loc, index) in covered):
+                continue
+            reasons = []
+            if loc not in rooms or loc not in playable or rooms[loc][0] != playable[loc][0]:
+                reasons.append("roomCopyMismatch")
+            if invalid:
+                reasons.append(invalid)
+            if not door.get("name", "").strip():
+                reasons.append("missingLabel")
+            if door.get("keyname") != "":
+                reasons.append("namedAlternative")
+            if not any(type(dc) is int and dc > 0 for dc in (door.get("lockDC"), door.get("breakDC"))):
+                reasons.append("noPositiveDC")
+            yield dict(code="uncoveredDoor", areaId=area, locationId=loc, doorIndex=index,
+                       reasons=reasons or ["noUsablePair"])
+
+
 def item_discovery(folder):
     """The advisory remains independent of optional placement evidence."""
     for place, key, uses in _stock_without_discovery(folder):
