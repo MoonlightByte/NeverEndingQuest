@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from web import map_art
-from web.map_projection import derive_revealed, project_map_payload
+from web.map_projection import derive_revealed, fallback_visibility, project_map_payload
 
 
 class LocalRoomMap(unittest.TestCase):
@@ -37,6 +37,69 @@ class LocalRoomMap(unittest.TestCase):
         self.assertEqual(vault, dict(id="A03", coordinates=None, connections=[]))
         self.assertEqual(result["undiscoveredCount"], 2)
         self.assertEqual(json.dumps(self.area), before)
+
+    def test_secret_at_either_end_even_with_only_a_reverse_edge(self):
+        for kind in ("secret", "hidden"):
+            for end in (0, 1):
+                for reverse_only in (True, False):
+                    with self.subTest(kind=kind, end=end, reverse_only=reverse_only):
+                        self.locations[0]["connectivity"] = [] if reverse_only else ["A02"]
+                        self.locations[1 - end]["doors"] = []
+                        self.locations[end]["doors"] = [dict(type=kind)]
+                        yard, kiln, _ = self.project()["map"]["rooms"]
+                        self.assertEqual(yard["connections"], [])
+                        self.assertEqual(kiln, dict(id="A02", coordinates=None, connections=[]))
+
+    def test_directed_mark_blocks_both_directions_until_walked(self):
+        self.area["map"] = None
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root) / "modules" / "Hill"
+            base.mkdir(parents=True)
+            live = Path(root) / "live_state.json"
+            declaration = base / "module_declaration.json"
+            self.locations[0]["connectivity"].append("A03")
+
+            def drawing():
+                return project_map_payload(self.area, {"A01"}, "A01",
+                                           visibility=fallback_visibility("Hill", root=root))["map"]["rooms"]
+
+            for src, dst in (("A01", "A02"), ("A02", "A01")):
+                for quiet in (True, False):
+                    declaration.write_text(json.dumps({"hiddenWays": [{"from": src, "to": dst, "quiet": quiet}]}))
+                    yard, kiln, vault = drawing()
+                    self.assertEqual(yard["connections"], ["A03"])
+                    self.assertIsNone(kiln["coordinates"])
+                    self.assertEqual(kiln["connections"], [])
+                    self.assertEqual(vault["coordinates"], "X3Y1")
+            entries = [dict(id="journal:Hill/4/" + kind, kind=kind, place="loc:Hill/" + place)
+                       for kind, place in (("departure", "A02"), ("arrival", "A01"))]
+            live.write_text(json.dumps({"journal": {"entries": entries[:1]}}))
+            self.assertIsNone(drawing()[1]["coordinates"])
+            live.write_text(json.dumps({"journal": {"entries": entries}}))
+            self.assertEqual(drawing()[1]["coordinates"], "X2Y1")
+            live.write_text("{}")
+            self.assertIsNone(drawing()[1]["coordinates"])
+            declaration.write_text("{")
+            self.assertEqual(drawing()[0]["connections"], [])
+
+    def test_only_an_open_door_record_discloses_the_link(self):
+        self.locations[0]["doors"] = [dict(type="secret")]
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "modules" / "Hill").mkdir(parents=True)
+            for opened in (False, True):
+                with patch("core.managers.check_doors.roads", return_value={("A02", "A01"): opened}):
+                    result = project_map_payload(self.area, {"A01"}, "A01",
+                                                 visibility=fallback_visibility("Hill", root=root))
+                self.assertEqual(result["map"]["rooms"][1]["coordinates"], "X2Y1" if opened else None)
+
+    def test_bad_visited_labels_omit_the_room_and_its_edges(self):
+        self.locations[1]["explorationState"] = {"status": "visited"}
+        for field, value in (("name", {"bad": 1}), ("type", ["room"])):
+            with self.subTest(field=field), patch.dict(self.locations[1], {field: value}):
+                result = self.project()
+                self.assertEqual(result["revealed"], ["A01"])
+                self.assertEqual([r["id"] for r in result["map"]["rooms"]], ["A01", "A03"])
+                self.assertEqual(result["map"]["rooms"][0]["connections"], [])
 
     def test_no_coordinates(self):
         for loc in self.locations:
