@@ -12,7 +12,94 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from web import map_art
-from web.map_projection import project_map_payload
+from web.map_projection import derive_revealed, project_map_payload
+
+
+class LocalRoomMap(unittest.TestCase):
+    def setUp(self):
+        self.locations = [
+            dict(locationId="A01", name="Yard", type="square", coordinates="X1Y1", connectivity=["A02"]),
+            dict(locationId="A02", name="Kiln", type="room", coordinates="X2Y1", connectivity=["A01", "A03"]),
+            dict(locationId="A03", name="Vault", type="cellar", coordinates="X3Y1", connectivity=["A02"],
+                 dmInstructions="Private", lootItems=[{"itemKey": "private_key"}]),
+        ]
+        self.area = dict(areaId="A001", areaName="Hill", locations=self.locations)
+
+    def project(self, here="A01"):
+        return project_map_payload(self.area, derive_revealed(self.area, here), here)
+
+    def test_frontier_is_unnamed_and_distant_room_unplaced(self):
+        before = json.dumps(self.area)
+        result = self.project()
+        yard, kiln, vault = result["map"]["rooms"]
+        self.assertEqual((yard["name"], yard["connections"]), ("Yard", ["A02"]))
+        self.assertEqual(kiln, dict(id="A02", coordinates="X2Y1", connections=["A01"]))
+        self.assertEqual(vault, dict(id="A03", coordinates=None, connections=[]))
+        self.assertEqual(result["undiscoveredCount"], 2)
+        self.assertEqual(json.dumps(self.area), before)
+
+    def test_no_coordinates(self):
+        for loc in self.locations:
+            del loc["coordinates"]
+        result = self.project()
+        self.assertEqual(result["map"]["rooms"], [])
+        self.assertNotIn("grid", result["map"])
+
+    def test_partial_coordinates_never_bridge_a_gap(self):
+        for value in (None, "1,2", "X1Y1!", {}, "X-1Y1"):
+            with self.subTest(value=value):
+                self.locations[1]["coordinates"] = value
+                rooms = self.project()["map"]["rooms"]
+                self.assertEqual([r["id"] for r in rooms], ["A01", "A03"])
+                self.assertFalse(any(r["connections"] for r in rooms))
+
+    def test_only_local_edges_and_only_once(self):
+        self.locations[0].update(connectivity=["A02", "A02", "Z06", "A01", {}], areaConnectivityId=["A03"])
+        self.locations[1]["connectivity"] = []
+        rooms = self.project()["map"]["rooms"]
+        self.assertEqual([r["connections"] for r in rooms], [["A02"], ["A01"], []])
+
+    def test_duplicate_id_has_no_winner_even_without_coordinates(self):
+        self.locations.append(dict(locationId="A02", name="Other"))
+        rooms = self.project()["map"]["rooms"]
+        self.assertEqual([r["id"] for r in rooms], ["A01", "A03"])
+        self.assertEqual(rooms[0]["connections"], [])
+
+    def test_invalid_identity_and_ambiguous_cell_are_skipped(self):
+        self.locations[1]["coordinates"] = "X03Y01"
+        self.locations.extend([dict(locationId=key, coordinates="X4Y1") for key in ([], "", "A01 ")])
+        self.assertEqual([r["id"] for r in self.project()["map"]["rooms"]], ["A01"])
+
+    def test_embedded_map_is_authoritative(self):
+        self.area["map"] = dict(rooms=[dict(id="A01", coordinates="X8Y7", connections=[])])
+        before = self.project()
+        self.assertEqual(before["map"]["rooms"][0]["coordinates"], "X8Y7")
+        del self.locations[0]["coordinates"]
+        self.locations[0]["connectivity"] = []
+        self.assertEqual(json.dumps(self.project()), json.dumps(before))
+        self.area["map"]["rooms"] = []
+        self.assertEqual(self.project()["map"]["rooms"], [])
+
+    def test_separate_map_is_never_loaded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "areas" / "A001.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(self.area))
+            sidecar = Path(folder) / "map_A001.json"
+            for present in (False, True):
+                if present:
+                    sidecar.write_text("unreadable map")
+                area = json.loads(path.read_text())
+                with patch("builtins.open", side_effect=AssertionError), patch.object(Path, "open", side_effect=AssertionError):
+                    self.assertEqual(project_map_payload(area, {"A01"}, "A01"), self.project())
+
+    def test_old_save_uses_visit_evidence_without_exposing_it(self):
+        self.locations[0]["adventureSummary"] = "Private summary"
+        result = self.project("A02")
+        self.assertEqual(result["revealed"], ["A01", "A02"])
+        self.assertEqual([r.get("name") for r in result["map"]["rooms"]], ["Yard", "Kiln", None])
+        self.assertNotIn("Private", str(result))
+        self.assertNotIn("private_key", str(result))
 
 
 class BuildChoice(unittest.TestCase):

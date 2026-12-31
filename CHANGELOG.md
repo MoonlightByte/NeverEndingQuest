@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Areas saved without an embedded map now show the rooms you have explored and the paths leading out of them.
+
 ## [1.2.78] - 2026-12-30
 
 ### Changed
