@@ -45,12 +45,10 @@ export interface MapTabCache {
   viewBox: ViewBox
   userTouched: boolean
   location: string | null
-  sand: boolean
   chart: boolean
 }
 export const mapTabCache: MapTabCache = {
   location: null,
-  sand: true,
   chart: false,
   key: '',
   revealed: [],
@@ -61,7 +59,6 @@ export const mapTabCache: MapTabCache = {
 /** Test-only: `mapTabCache` is a module singleton, so tests must reset it between cases to stay isolated. */
 export function resetMapTabCacheForTests(): void {
   mapTabCache.location = null
-  mapTabCache.sand = true
   mapTabCache.chart = false
   mapTabCache.key = ''
   mapTabCache.revealed = []

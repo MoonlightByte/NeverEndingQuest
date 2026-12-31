@@ -17,7 +17,6 @@ import { ExplorationFog } from './ExplorationFog'
 import { clampViewBox, FULL_VB, zoomPercent, type ViewBox } from './useMapPanZoom'
 import { shippedSite, shippedTerrain } from './shippedArt'
 import './MapTab.css'
-import { SandPlace, SandWind } from './SandPlace'
 import { InteriorMap } from './InteriorMap'
 
 function MapArt({ file, bundled }: { file?: string; bundled?: string }) {
@@ -132,19 +131,15 @@ type SurfaceProps = {
   expanded?: boolean
   chart: boolean
   onChart: (show: boolean) => void
-  sand: boolean
-  onSand: (show: boolean) => void
 }
 
 function PaintedWorld({
-  sand,
   data,
   svg,
   view,
   onSelect,
   focused,
 }: {
-  sand: boolean
   data: MapDataPayload
   svg: SVGSVGElement
   view: ViewBox
@@ -175,14 +170,14 @@ function PaintedWorld({
   const across = h < 400 || w < 340 || sites.length > 3
   const visible = pins.filter(({ x, y }) => x >= 0 && x <= w && y >= 0 && y <= h)
   const scale = Math.min(1.45, Math.sqrt(FULL_VB.w / view.w))
-  const radius = sand ? Math.max(23, Math.min(118, Math.min(h, w) * (sites.length > 3 ? 0.118 : 0.15) * scale)) : Math.max(
+  const radius = Math.max(
     22,
     Math.min(sites.length > 3 ? 53 : 78, Math.min(h, w) * (sites.length > 3 ? 0.088 : 0.108) * scale),
   )
   const party = visible.find((s) => s.room.id === data.currentLocationId)
   const labels = new Map<string, { left: number; top: number; width: number; above: boolean }>()
   const bounds = visible.map(({ x, y }) => ({ x, y, w: radius * 1.55, h: radius * 1.48 }))
-  const branches = trailheads(frontier, visible, view, w, h, radius, data.currentLocationId, sand)
+  const branches = trailheads(frontier, visible, view, w, h, radius, data.currentLocationId)
   for (const { x, y, startX, startY } of branches) {
     bounds.push({ x, y, w: 25, h: 25 })
     bounds.push({ x: (x + startX) / 2, y: (y + startY) / 2, w: 12, h: 12 })
@@ -196,7 +191,6 @@ function PaintedWorld({
   // full, operable names in Notes even where a caption won't fit.
   const priority = (id: string) => (id === focused ? 2 : id === data.currentLocationId ? 1 : 0)
   for (const { x, y, room } of [...visible].sort((a, b) => priority(b.room.id) - priority(a.room.id))) {
-    if (sand) break
     const current = room.id === data.currentLocationId
     const preferredWidth = Math.min(
       w * 0.54,
@@ -283,14 +277,13 @@ function PaintedWorld({
     <div
       ref={el}
       className="atlas-paint"
-      data-sand={sand}
       data-terrain={surface}
       data-framed={framed}
       data-across={across}
       data-move-compass={moveCompass}
       data-lower-tools={lowerTools}
     >
-      {sand ? <div className="sand-case"><SandWind /></div> : <div
+      <div
         className="atlas-ground"
         style={{
           width: (100 * (FULL_VB.w + 2 * paddingX)) / view.w + '%',
@@ -300,7 +293,7 @@ function PaintedWorld({
         }}
       >
         <MapArt file={data.area.art} bundled={shippedTerrain(data, surface)} />
-      </div>}
+      </div>
       {!complete && (
         <ExplorationFog
           sites={sites}
@@ -323,7 +316,7 @@ function PaintedWorld({
         {branches.map(({ key, x, y, startX, startY, span }) => (
           <g key={key} className="atlas-frontier">
             {Array.from({ length: Math.max(1, Math.round((span - 10) / 8)) }, (_, i) => {
-              const t = Math.min(0.85, ((i + 0.5) * 8) / span)
+              const t = ((i + 0.5) * 8) / span
               return (
                 <circle
                   key={i}
@@ -334,37 +327,22 @@ function PaintedWorld({
                 />
               )
             })}
-            {sand ? (
-              <path transform={`translate(${x} ${y})`} style={{ fill: '#fff9c5' }}
-                d="M0 -11L2 -2L10 0L2 2L0 11L-2 2L-10 0L-2 -2Z" />
-            ) : (
-              <>
-                <circle cx={x} cy={y} r="10" fill="#061922" stroke="#f8cf7c" strokeWidth="1.25" />
-                <text x={x} y={y + 5} textAnchor="middle">?</text>
-              </>
-            )}
+            <circle cx={x} cy={y} r="10" fill="#061922" stroke="#f8cf7c" strokeWidth="1.25" />
+            <text x={x} y={y + 5} textAnchor="middle">
+              ?
+            </text>
           </g>
         ))}
       </svg>
       {visible.map((site) => {
         const { room, x, y } = site
         const current = site === party
-        // Constrain the caption independently of its pin. In a narrow
-        // sidebar a centered label can extend past the edge of the case.
-        const labelInset = Math.min(w * .21, 105) + 6
-        const labelOffset = Math.max(labelInset, Math.min(x, w - labelInset)) - x
-        const caption = !sand && labels.get(room.id)
+        const caption = labels.get(room.id)
         const nearest = visible.reduce(
           (d, n) => (n === site ? d : Math.min(d, Math.hypot(x - n.x, y - n.y))),
           Infinity,
         )
-        // Leave room for short exit stubs and the raised lower lip of the case.
-        const exitSpace = sand ? Math.min(...branches.filter(b => b.from === room.id)
-          .map(b => Math.hypot(b.x - x, b.y - y))) : Infinity
-        const span = sand
-          ? Math.max(44, Math.min(radius * 2, nearest * 0.85, exitSpace * 1.42,
-              2.15 * Math.max(0, Math.min(y - h * 0.08, h * 0.828 - y))))
-          : Math.max(44, Math.min(radius * 2, nearest * 0.78))
+        const span = Math.max(44, Math.min(radius * 2, nearest * 0.78))
         return (
           <button
             type="button"
@@ -377,12 +355,7 @@ function PaintedWorld({
             style={{ left: x - span / 2, top: y - span / 2, width: span, height: span }}
             onClick={() => onSelect(room.id)}
           >
-            {sand ? <SandPlace room={room} /> : !current && <Landmark room={room} area={data} />}
-            {current && <span className="atlas-beacon" />}
-            {sand && (
-              <span className="sand-name" data-above={y > h * .6}
-                style={{ left: span / 2 + labelOffset }}>{room.name}</span>
-            )}
+            {current ? <span className="atlas-beacon" /> : <Landmark room={room} area={data} />}
             {caption && (
               <span
                 className="atlas-caption"
@@ -400,7 +373,7 @@ function PaintedWorld({
           </button>
         )
       })}
-      {!sand && <Compass />}
+      <Compass />
     </div>
   )
 }
@@ -421,10 +394,8 @@ export function MapSurface({
   expanded,
   chart,
   onChart,
-  sand,
-  onSand,
 }: SurfaceProps) {
-  const floor = useMemo(() => (data && !chart && !sand ? interiorPlan(data) : null), [data, chart, sand])
+  const floor = useMemo(() => (data && !chart ? interiorPlan(data) : null), [data, chart])
   const chartMap = useMemo(() => (chart && data && svg ? mapGeometry(data, svg) : null), [chart, data, svg])
   const setTheme = useSettings((s) => s.setMapTheme)
   const [header, setHeader] = useState<HTMLElement | null>(null)
@@ -508,14 +479,6 @@ export function MapSurface({
             <MapIcon icon={chart ? 'art' : 'chart'} />
             {chart ? 'Illustrated' : 'Chart'}
           </button>
-          {!chart && <button
-            title={sand ? 'Show landscape and floor plans' : 'Show sand compass'}
-            aria-label={sand ? 'Show landscape and floor plans' : 'Show sand compass'}
-            aria-pressed={sand}
-            onClick={() => { onSand(!sand); showOptions(false) }}
-          >
-            <MapIcon icon={sand ? 'art' : 'locate'} />
-          </button>}
           <span className="atlas-zoom">{zoomPercent(view)}%</span>
           {!header && reset}
           <button
@@ -590,7 +553,6 @@ export function MapSurface({
                 />
               ) : (
                 <PaintedWorld
-                  sand={sand}
                   key={data.areaId}
                   data={data}
                   svg={svg}

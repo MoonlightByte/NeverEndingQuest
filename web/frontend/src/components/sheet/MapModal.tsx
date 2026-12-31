@@ -38,22 +38,19 @@ import {
 export interface MapModalProps {
   mapData: MapDataPayload
   theme: MapTheme
-  initialSand?: boolean
   initialChart?: boolean
   warning?: string | null
   onClose: () => void
 }
 
-export function MapModal({ mapData, theme, onClose, initialChart = false, initialSand = true, warning }: MapModalProps) {
+export function MapModal({ mapData, theme, onClose, initialChart = false, warning }: MapModalProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<MapperHandle | null>(null)
   const keyRef = useRef('')
   const panZoomCleanupRef = useRef<(() => void) | null>(null)
   const [drawing, setDrawing] = useState<SVGSVGElement | null>(null)
-  const [sand, setSand] = useState(initialSand)
   const [chart, setChart] = useState(initialChart)
   const locationRef = useRef(mapData.currentLocationId)
-  const lastSand = useRef(sand)
   const lastChart = useRef(chart)
   const [camera, setCamera] = useState(FULL_VB)
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null)
@@ -69,10 +66,10 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, initia
     setFocusedRowId(null)
     const svg = handleRef.current?.svg
     if (!svg) return
-    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart, sand)
+    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart)
     setViewBox(svg, fit)
     setCamera(fit)
-  }, [mapData, chart, sand])
+  }, [mapData, chart])
 
   // DialogShell owns nested inertness, focus and scroll locking.
 
@@ -129,9 +126,8 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, initia
       const lost = handle.revealed().some((id) => !mapData.revealed.includes(id))
       handle.setRevealed(mapData.revealed)
       applyCurrentMarker(handle.svg, currentIsRevealed ? mapData.currentLocationId : null)
-      if (relocated || lost || lastChart.current !== chart || lastSand.current !== sand) handleFit()
+      if (relocated || lost || lastChart.current !== chart) handleFit()
     }
-    lastSand.current = sand
     lastChart.current = chart
 
     // Wired once against a getter, so it survives the rebuilds above and is
@@ -143,7 +139,7 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, initia
         (vb: ViewBox) => setCamera(vb),
       )
     }
-  }, [mapData, theme, chart, sand, currentIsRevealed, handleFit])
+  }, [mapData, theme, chart, currentIsRevealed, handleFit])
 
   // StrictMode-safe teardown: removes the pan/zoom listeners and destroys the
   // rendered SVG once, on unmount. The effect above then rebuilds on a
@@ -168,7 +164,7 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, initia
   function handleRowClick(roomId: string) {
     setFocusedRowId(roomId)
     const svg = handleRef.current?.svg
-    const floor = !sand && !chart && interiorView(mapData, roomId)
+    const floor = !chart && interiorView(mapData, roomId)
     if (floor) view(floor)
     else if (svg) focusRoom(svg, roomId, (vb) => setCamera(vb))
   }
@@ -198,8 +194,6 @@ export function MapModal({ mapData, theme, onClose, initialChart = false, initia
           theme={theme}
           chart={chart}
           onChart={setChart}
-          sand={sand}
-          onSand={setSand}
           warning={warning}
           expanded
         />
