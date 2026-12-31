@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- The combat narrator and reviewer now use the same roster names to distinguish creatures with identical display names in the opening initiative order.
+## [1.2.78] - 2026-12-30
 
 ### Changed
 
 - At character approval, the guide explains how two shared spell slots work and when a free casting is available.
+- Phone play has larger reading text, direct Map access, a Party drawer and a portrait list of who is nearby.
+- Dice tumble, collide and rebound with the throw. Roll results and controls are unchanged.
+
+### Fixed
+
+- The combat narrator and reviewer now use the same roster names to distinguish creatures with identical display names in the opening initiative order.
 
 ## [1.2.77] - 2026-12-30
 
