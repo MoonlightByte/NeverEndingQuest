@@ -5749,6 +5749,33 @@ def _block_bytes(messages, labelled, headers=None):
     return sizes
 
 
+def _review_voice(messages, batch, role):
+    """Reuse the one private insertion, before the last user message."""
+    from utils.capture.review_restart import current, StopRestart
+    from core.npc.voice_context import inject_voice_context
+
+    review = current.get()
+    if not review:
+        return inject_voice_context(messages, batch)
+    review.check()
+    if review.blocked:
+        return inject_voice_context(messages, batch)
+    index = next((i for i in reversed(range(len(messages)))
+                  if messages[i].get("role") == "user"), len(messages))
+    if review.stock:
+        if role not in review.voices:
+            raise StopRestart()
+        return messages[:index] + copy.deepcopy(review.voices[role]) + messages[index:]
+    try:
+        result = inject_voice_context(messages, batch)
+        if role not in review.voices:
+            review.voices[role] = copy.deepcopy(result[index:index + len(result) - len(messages)])
+        return result
+    except Exception:
+        review.blocked = True
+        raise
+
+
 def _assemble_validation_messages(
     validation_prefix,
     raw_user_input,
@@ -5778,9 +5805,7 @@ def _assemble_validation_messages(
     ]
     if npc_voice_batch is not None:
         try:
-            from core.npc.voice_context import inject_voice_context
-
-            messages = inject_voice_context(messages, npc_voice_batch)
+            messages = _review_voice(messages, npc_voice_batch, "T065")
         except Exception as voice_error:
             debug(
                 f"T105 validator guidance skipped: {type(voice_error).__name__}",
@@ -5965,7 +5990,9 @@ def validate_ai_response(
     if detached_status:
         detached_status("The DM is reviewing the scene...")
     elif not detached_context:
-        status_validating()
+        from utils.capture.review_restart import active
+        if not active():
+            status_validating()
 
     response_to_validate = normalization["candidate"]
     from core.nql.event_xp import problem
@@ -6164,7 +6191,11 @@ def validate_ai_response(
     
     # Apply compression to validation messages if enabled
     from model_config import COMPRESSION_ENABLED
-    if COMPRESSION_ENABLED:
+    from utils.capture.review_restart import current
+    review = current.get()
+    if review and review.stock:
+        validation_messages_to_send = review.reuse("T065", validation_conversation)
+    elif COMPRESSION_ENABLED:
         temp_file = None
         try:
             # Use the ParallelConversationCompressor to compress validation messages
@@ -6209,6 +6240,9 @@ def validate_ai_response(
                     )
     else:
         validation_messages_to_send = validation_conversation
+
+    if review:
+        review.remember("T065", validation_conversation, validation_messages_to_send)
 
     # Supply committed hub facts independently of sanitized/compressed history.
     # A read must not construct CampaignManager or trigger its recovery path.
@@ -6777,6 +6811,8 @@ def validate_ai_response(
             if (isinstance(provider_error, LiveProviderCompletedError)
                     and not classify_provider_error(provider_error)["retryable"]):
                 raise
+            from utils.capture.live_provider_call import get_live_provider_scope, record_provider_failure
+            record_provider_failure(detached_scope or get_live_provider_scope())
             warning(
                 f"VALIDATION: T065 provider attempt {attempt} failed: "
                 f"{provider_error}",
@@ -10686,16 +10722,17 @@ def _get_ai_response_impl(
     # interruptible.
     from core.ai.conversation_utils import refresh_stale_context
     from core.managers.campaign_manager import TransitionFenceBusy as _FenceBusy, visible_waits
+    from utils.capture.review_restart import active
     with (nullcontext() if detached_context else visible_waits("ask_dm")):
         if prepare_history:
             prepare_conversation_for_ai_request(conversation_history)
-        refresh_stale_context(conversation_history, busy_raises=_FenceBusy if detached_context else None)
+        refresh_stale_context(conversation_history, busy_raises=_FenceBusy if detached_context or active() else None)
     conversation_history = party_helpers.private_history(conversation_history)
     if detached_context:
         detached_status = detached_context.get("status")
         if detached_status is not None:
             detached_status(_RECALLING_STATUS)
-    else:
+    elif not active():
         status_processing_ai()
     
     # Import action predictor and config
@@ -10727,6 +10764,10 @@ def _get_ai_response_impl(
         # is switched on.
         prediction = {"requires_actions": True, "reason": "routing off (D-COST-1)"}
     elif validation_retry_count == 0 and not has_module_creation_prompt:
+        from utils.capture.review_restart import current
+        if current.get() is not None:
+            # A fresh prediction would be a separate, unbounded call.
+            current.get().blocked = True
         prediction = predict_actions_required(user_input)
     elif has_module_creation_prompt:
         # Force full model when module creation prompt is present
@@ -10799,9 +10840,13 @@ def _get_ai_response_impl(
     
     # Check if compression is enabled and apply if needed
     temp_file = None
+    from utils.capture.review_restart import current, StopRestart
+    review = current.get()
     try:
         from model_config import COMPRESSION_ENABLED
-        if COMPRESSION_ENABLED:
+        if review and review.stock:
+            messages_to_send = review.reuse("T067", conversation_history)
+        elif COMPRESSION_ENABLED:
             # Use our parallel compressor with caching
             from utils.compression.conversation_compressor_parallel import ParallelConversationCompressor
             import json
@@ -10832,6 +10877,8 @@ def _get_ai_response_impl(
         else:
             messages_to_send = conversation_history
     except Exception as e:
+        if review and review.stock:
+            raise StopRestart() from e
         # If compression fails, use original history
         print(f"WARNING: Compression failed: {e}")
         status_manager.emit_compression_event('compression_error', {'error': str(e)})
@@ -10842,6 +10889,8 @@ def _get_ai_response_impl(
                 temp_file.unlink()
             except OSError as cleanup_error:
                 print(f"WARNING: Could not remove compression input: {cleanup_error}")
+    if review:
+        review.remember("T067", conversation_history, messages_to_send)
     messages_to_send = _with_boss_location_counts(messages_to_send)
     if resume_request:
         messages_to_send = _with_return_combat_state(messages_to_send, repair=validation_retry_count > 0)
@@ -10850,14 +10899,9 @@ def _get_ai_response_impl(
     messages_for_diagnostics = messages_to_send
     if npc_voice_batch is not None:
         try:
-            from core.npc.voice_context import (
-                inject_voice_context,
-                redact_voice_context,
-            )
+            from core.npc.voice_context import redact_voice_context
 
-            messages_to_send = inject_voice_context(
-                messages_to_send, npc_voice_batch
-            )
+            messages_to_send = _review_voice(messages_to_send, npc_voice_batch, "T067")
             messages_for_diagnostics = redact_voice_context(messages_to_send)
         except Exception as voice_error:
             debug(
@@ -14359,7 +14403,8 @@ def _main_game_loop(startup_authority, turn_authority):
         # #1122: a quest update the engine refused during the last travel, once; the DM decides.
         from core.managers.checks_runtime import quest_notes_note
 
-        dm_note += quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        quest_note = quest_notes_note(sum(1 for m in conversation_history if isinstance(m, dict) and m.get("role") == "assistant"))
+        dm_note += quest_note
 
         # The player's own words, never annotated with guessed items or a
         # word-matched SRD block (D-KW-5): the DM already sees every item and
@@ -14504,8 +14549,17 @@ def _main_game_loop(startup_authority, turn_authority):
                 live_turn_scope.languages_note = _turn_languages_note(
                     party_tracker_data, campaign_end=bool(module_creation_prompt or should_inject_creation_prompt),
                 )
+                from utils.capture.review_restart import eligible
                 review_result = _review_dm_candidate(
                     None, **_snapshot_review_history(conversation_history, main_rulebook),
+                    restart_allowed=(
+                        _lost_words_offer_due("review_exhausted", turn_message.get(hm.PLAYER_INPUT_FIELD),
+                                              last_offered_words)
+                        and eligible(roll_settle, kept=kept_result, continuation=check_continuation,
+                                     check_note=check_note, failed=check_failed, quest_note=quest_note,
+                                     campaign=module_creation_prompt or should_inject_creation_prompt,
+                                     combat=(party_tracker_data.get("worldConditions") or {}).get("activeCombatEncounter"))
+                    ),
                     answered_check=_answered_check(roll_settle.get("settlement"), live_turn_scope, t067_claim),
                     player_input=user_input_text, party=party_tracker_data,
                     validation_prompt=validation_prompt_text,
@@ -16105,14 +16159,39 @@ def _tell_search(found, history, party, claim):
     )
 
 
-def _review_dm_candidate(initial_candidate, **kwargs):
+def _review_dm_candidate(initial_candidate, *, restart_allowed=False, **kwargs):
     """The shared review (_review_dm_candidate_body). #2065: on a hosted world
     an accepted result whose drafts had a build request removed carries
     "dropped_hosted": True (the turn's note and the rows read it)."""
     hosted_drops = {"removed": 0, "redrafted": False}
-    result = _review_dm_candidate_body(
-        initial_candidate, hosted_drops=hosted_drops, **kwargs
-    )
+    from utils.capture import review_restart
+    from utils.capture.live_provider_call import LiveTurnScope, game_epoch
+    from core.managers.campaign_manager import TransitionFenceBusy
+    scope = kwargs.get("live_turn_scope")
+    restart = None
+    if (restart_allowed and initial_candidate is None and kwargs.get("player_turn")
+            and isinstance(scope, LiveTurnScope) and kwargs.get("invocation_claim") is not None
+            and not party_helpers.has_departure_notes()
+            and not any(kwargs.get(k) for k in ("campaign_end", "resume_request", "detached_context",
+                                                "answered_check", "correction_reason", "review_feedback"))):
+        restart = review_restart.ReviewRestart(scope, game_epoch())
+    token = review_restart.current.set(restart)
+    try:
+        result = _review_dm_candidate_body(
+            initial_candidate, hosted_drops=hosted_drops, **kwargs
+        )
+        if restart and restart.stock:
+            restart.check()
+            if not restart.drafts or result.get("status") != "accepted":
+                result = restart.stock
+    except (review_restart.StopRestart, TransitionFenceBusy):
+        if not restart or not restart.stock:
+            raise
+        result = restart.stock
+    finally:
+        if restart and restart.stock:
+            del scope.restart_owner
+        review_restart.current.reset(token)
     if (
         hosted_drops["removed"]
         and isinstance(result, dict)
@@ -16148,6 +16227,9 @@ def _review_dm_candidate_body(
     from core.managers.campaign_manager import TransitionFenceBusy
     from utils.capture.live_provider_call import LiveProviderSuperseded, LiveTurnScope
     from utils.transient_filesystem import ReadOnlySaveStop
+
+    from utils.capture import review_restart
+    restart = review_restart.current.get()
 
     # Keep the extracted travel/validation contracts on their existing names.
     party_tracker_data = party
@@ -16190,6 +16272,8 @@ def _review_dm_candidate_body(
             raise LiveProviderSuperseded("candidate review superseded")
         if invocation_claim is not None:
             require_current_invocation(invocation_claim)
+        if restart:
+            restart.check()
 
     def review_status(message):
         if detached_status:
@@ -16200,7 +16284,7 @@ def _review_dm_candidate_body(
     def review_retry_status(attempt):
         if detached_status:
             detached_status("The DM is revising the scene...")
-        else:
+        elif not review_restart.active():
             status_retrying(attempt)
 
     def content_unavailable():
@@ -16278,7 +16362,10 @@ def _review_dm_candidate_body(
         except (LiveProviderSuperseded, InvocationSupersededError, ReadOnlySaveStop):
             raise
         except Exception:  # noqa: BLE001 - the advisory is optional
-            pass
+            if restart:
+                restart.blocked = True
+    if restart and (reward_note_keys or getattr(event_origin, "reward_note", None) or retry_note):
+        restart.blocked = True
     check_receipt = _review_check_receipt(
         answered_check, accepted_history, scope, invocation_claim, retry=initial_candidate is not None,
     )
@@ -16346,6 +16433,8 @@ def _review_dm_candidate_body(
                 rejected_drafts += 1
             counted_retry_count = retry_count
             counted_provider_failures = provider_failures
+        if restart and restart.stock and rejected_drafts >= 2:
+            return restart.stock
         if (
             rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT
             or unusable_guardian_verdicts >= _GUARDIAN_UNUSABLE_LIMIT
@@ -16354,7 +16443,8 @@ def _review_dm_candidate_body(
             # refusal is travel; a T065 rejection gives its own category).
             last_category = {"route": "travel", "validator": last_verdict_category}.get(retry_stage, retry_stage)
             from core.managers.check_damage import live_packet
-            if live_packet():
+            damage_pending = live_packet()
+            if damage_pending:
                 warning("The draft was not applied.", category="ai_validation")
             else:
                 warning(
@@ -16378,11 +16468,32 @@ def _review_dm_candidate_body(
             if refusal_line:
                 return {"status": "review_exhausted", "player_message": refusal_line,
                         "refusal_line": refusal_line}
-            return {
+            stock = {
                 "status": "review_exhausted",
                 "generic_rejection": True,
                 "player_message": _dm_fail_forward_line(last_category),
             }
+            # Only an ordinary five-draft loss. No reset of the scope, receipts,
+            # host filtering, route memory, dice, or any generation budget.
+            if (not restart or rejected_drafts != _DM_REVIEW_REJECTION_LIMIT
+                    or unusable_guardian_verdicts or provider_failures or damage_pending
+                    or item_scores or spent_checks_told or next_job_move_told or eligibility_sent
+                    or eligibility_repair or refused_reads or pass_refusal is not None
+                    or not restart.begin(stock)):
+                return stock
+            status_manager.update_status("The DM is revising the scene...", True, owner_scope=scope)
+            retry_count = counted_retry_count = rejected_drafts = 0
+            previous_semantic_rejection = last_verdict_category = None
+            consecutive_semantic_rejections = 0
+            retry_stage = "structure"
+            retry_correction = guardian_redraft_reason = rejected_candidate = None
+            ai_response_content = normalization = planner_projection = roster_proposal = None
+            first_semantic_repair = order_repair = sent_retry_note = False
+            ids_written = {}
+            review_feedback.clear()
+            roster_feedback_indexes.clear()
+            needs_generation = True
+            continue
         approved_transition_plan = None
         pass_refusal = None
         goal_filled = moved_on = False
@@ -16725,6 +16836,10 @@ def _review_dm_candidate_body(
                 # the storyteller narrates the engine's amount.
                 item_correction = None
                 if transition_check_passed:
+                    if restart and restart.stock and any(
+                        isinstance(a, dict) and a.get("action") == action_handler.ACTION_USE_ITEM for a in actions
+                    ):
+                        raise review_restart.StopRestart()
                     item_correction, item_changed = _item_use_check(
                         actions, item_scores, rejected_drafts >= _DM_REVIEW_REJECTION_LIMIT - 1)
                     if item_changed:
@@ -17413,6 +17528,8 @@ def _review_dm_candidate_body(
             if words_unread and provider == "lmstudio":
                 left_note = None if read_before else _left_behind(ai_response_content, party)
             elif words_unread and move_read not in refused_reads:
+                if review_restart.active():
+                    raise review_restart.StopRestart()
                 along = _ask_who_comes_along(ai_response_content, party, own_people, scope, provider,
                                              planner_projection.get("destination_location_name"))
             validation_result = refused_reads.get(move_read) or validate_ai_response(
@@ -17582,6 +17699,8 @@ def _review_dm_candidate_body(
             # S8 R7: a busy fence in the review ends the turn (class 2).
             raise
         except Exception as response_error:
+            if restart and restart.stock:
+                return restart.stock
             classification = classify_provider_error(response_error)
             if _is_local_review_fault(response_error, classification):
                 # #950 (owner D-950-1): a bug or local I/O error cannot heal on

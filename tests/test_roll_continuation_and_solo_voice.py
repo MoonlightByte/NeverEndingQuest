@@ -15834,3 +15834,772 @@ def test_search_here_discard_failure_does_not_refuse_load(quay, monkeypatch):
     checks_state.discard_search_work.assert_called_once()
     assert q.s.turn(q.party) is None and not q.s.acknowledgments_due()
     assert q.start() is False and not q.read(q.sheet)["equipment"]
+
+
+@pytest.mark.parametrize("case", ["ordinary", "named", "zero", "pair", "badIndex", "hidden", "key", "badSecond", "exception"])
+def test_uncovered_door_report_only(tmp_path, monkeypatch, case):
+    import json
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    master = folder / "areas/R001_BU.json"
+    doc = json.loads(master.read_bytes())
+    faces = []
+    for room, other in zip(doc["locations"], ["A02", "A01"]):
+        d = dict(name="Grate", type="regular", trapped=False, locked=True, lockDC=0 if case == "zero" else 13,
+                 breakDC=0, keyname="Latch" if case == "named" else "")
+        room.update(doors=[dict(d, locked=False), dict(d, type="secret"), dict(d, trapped=True), d],
+                    connectivity=[other])
+        faces.append(dict(locationId=room["locationId"], to=other, doorIndex=3,
+                          methods=[dict(id="pick", stat="check:dexterity")]))
+    master.write_text(json.dumps(doc))
+    path = folder / "module_declaration.json"
+    decl = json.loads(path.read_bytes())
+    pair = dict(id="gate", faces=faces)
+    if case in ("pair", "badIndex", "hidden", "key", "badSecond"):
+        decl["doorPairs"] = [pair]
+    if case == "badIndex":
+        faces[1]["doorIndex"] = 99
+    if case == "hidden":
+        decl["hiddenWays"] = [{"from": "A02", "to": "A01"}]
+    if case == "badSecond":
+        decl["doorPairs"].append(pair)
+    if case == "key":
+        pair["keyCatalogIds"] = ["itemdef:module/fake/latch"]
+    if case == "exception":
+        monkeypatch.setattr(maker, "uncovered_doors", lambda *_: 1/0)
+    path.write_text(json.dumps(decl))
+    before = master.read_bytes(), path.read_bytes()
+    write_area_levels(folder, name)
+    assert before == (master.read_bytes(), path.read_bytes())
+    report = folder / "validation_report.json"
+    rows = json.loads(report.read_bytes()).get("doorAdvisories", []) if report.exists() else []
+    if case == "pair":
+        assert rows == []
+    elif case == "exception":
+        assert rows == [dict(code="detectorFailed", detector="uncovered_doors")]
+    else:
+        reason = dict(named="namedAlternative", zero="noPositiveDC", ordinary="noUsablePair", key="unknownKey",
+                      hidden="hiddenOrRepeatedFace", badSecond="invalidPair", badIndex="invalidFace")[case]
+        assert rows == [dict(code="uncoveredDoor", areaId="R001", locationId=x, doorIndex=3, reasons=[reason])
+                        for x in ("A01", "A02")]
+
+
+@pytest.mark.parametrize("case", [
+    "both", "single", "key", "unknownKey", "ambiguousKey", "unequalKeys", "oneWay", "repeatRoad",
+    "hidden", "secret", "trapped", "trapRecord", "unlocked", "missingDC", "nameless", "stale",
+    "skill", "conditional", "unclear", "badStat", "badRef", "notReciprocal", "missing", "malformed",
+    "partial", "providerFailure", "ceiling", "otherProvider", "duplicateEdge", "preexisting",
+    "citedSkill", "filteredSecond", "conflictingVotes", "unassigned", "unoffered", "duplicateJson",
+    "nestedDuplicate", "mixedRefusal", "incomplete", "complete", "unknownLock",
+    "omittedSkill", "farCheck", "missingChecks", "nullChecks", "malformedChecks",
+    "masterCheck", "playCheck", "playNull", "playMissing", "differentChecks", "playLock", "playBit",
+    "playType", "missingRoom", "duringCall",
+])
+def test_generated_door_binding(tmp_path, monkeypatch, case):
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+    from core.managers import check_doors
+    from utils import build_inputs
+    from utils.capture import live_provider_call as live
+    from utils.openai_usage_tracker import module_build_usage_scope
+
+    monkeypatch.chdir(tmp_path)
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    (tmp_path / "party_tracker.json").write_text(json.dumps(dict(module=name, partyMembers=["Alix"], partyNPCs=[])))
+    (tmp_path / "characters").mkdir(exist_ok=True)
+    (tmp_path / "characters/alix.json").write_text('{"name":"Alix","equipment":[]}')
+    path = folder / "module_declaration.json"
+    decl = json.loads(path.read_bytes())
+    if case == "hidden":
+        decl["hiddenWays"] = [{"from": "A02", "to": "A01"}]
+    if case == "preexisting":
+        decl["doorPairs"] = []
+    path.write_text(json.dumps(decl))
+    pack = maker.item_pack(name)
+    pack["items"] = [dict(itemKey="iron_ring", name="Iron Ring", description="A flat iron ring.",
+                          kind="miscellaneous", magical=False, consumable=False, equipment=None, heal=None)]
+    if case == "ambiguousKey":
+        pack["items"].append(dict(pack["items"][0], itemKey="other_ring"))
+    (folder / "module_items.json").write_text(json.dumps(pack))
+    area = json.loads((folder / "areas/R001_BU.json").read_bytes())
+    for place in area["locations"]:
+        place.setdefault("connectivity", [])
+    a, b = area["locations"][:2]
+    for i, (room, dest) in enumerate(((a, "A02"), (b, "A01"))):
+        door = dict(name=("Copper Grate", "Bolted Screen")[i], type="regular", locked=True,
+                    trapped=False, trap="", keyname="", lockDC=12+i, breakDC=16+i)
+        if case in ("key", "ambiguousKey", "unequalKeys"):
+            door["keyname"] = ("Iron Ring", "Key: Iron Ring")[i]
+        if case == "unknownKey":
+            door["keyname"] = "iron ring"
+        if case == "single" and i == 0:
+            door["lockDC"] = 0
+        room.update(doors=[dict(door, locked=False), door], connectivity=[dest], dcChecks=[])
+        if case in ("duplicateEdge", "filteredSecond", "conflictingVotes", "unassigned"):
+            room["doors"].append(dict(door))
+    if case == "farCheck":
+        b["dcChecks"] = ["An unrelated check."]
+    if case == "missingChecks":
+        del a["dcChecks"]
+    if case == "nullChecks":
+        b["dcChecks"] = None
+    if case == "malformedChecks":
+        a["dcChecks"] = {}
+    if case in ("citedSkill", "omittedSkill"):
+        a["dcChecks"] = ["Dexterity (Sleight of Hand) DC 12 to pick the grate."]
+    if case == "unknownLock":
+        a["doors"][0].update(locked=True, type="barred")
+    if case == "unoffered":
+        a["doors"][0].update(locked=True, keyname="Unlisted")
+    if case == "oneWay":
+        b["connectivity"] = []
+    if case == "repeatRoad":
+        b["connectivity"] *= 2
+    if case == "secret":
+        b["doors"][0]["type"] = "hidden"
+    b["doors"][1].update({
+        "trapped": dict(trapped=True), "trapRecord": dict(trap="Wire"), "unlocked": dict(locked=False),
+        "missingDC": dict(lockDC=0, breakDC=0), "nameless": dict(name=""), "unequalKeys": dict(keyname=""),
+    }.get(case, {}))
+    skill = "Dexterity (Sleight of Hand) DC 13 to pick the screen."
+    if case in ("masterCheck", "differentChecks"):
+        b["dcChecks"] = [skill]
+    (folder / "areas/R001_BU.json").write_text(json.dumps(area))
+    if case == "playCheck":
+        b["dcChecks"] = [skill]
+    if case == "playNull":
+        b["dcChecks"] = None
+    if case == "playMissing":
+        del b["dcChecks"]
+    if case == "masterCheck":
+        b["dcChecks"] = []
+    if case == "differentChecks":
+        b["dcChecks"] = ["A different check."]
+    if case == "playLock":
+        b["typedFacts"] = dict(version=1, locks=[dict(name="Screen", lockDC=13)])
+    if case == "playBit":
+        b["doors"][1]["locked"] = False
+    if case == "playType":
+        b["doors"][1]["locked"] = 1
+    if case == "missingRoom":
+        area["locations"].remove(b)
+    if case == "stale":
+        b["doors"][1]["lockDC"] += 1
+    (folder / "areas/R001.json").write_text(json.dumps(area))
+    before = {f: f.read_bytes() for f in folder.rglob("*.json")}
+    calls = []
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "gemini" if case == "otherProvider" else "openai")
+    if case == "ceiling":
+        scope = live.BuildProviderScope(ceiling=0)
+        monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+
+    def answer(task, client, **kw):
+        calls.append((task, kw))
+        if case == "duringCall":
+            b["dcChecks"] = [skill]
+            played = folder / "areas/R001.json"
+            played.write_text(json.dumps(area))
+            before[played] = played.read_bytes()
+        if case == "providerFailure":
+            usage.connection.record_failure("no_answer", "openai", reissued=True)
+            raise TimeoutError
+        if case == "missing":
+            return None
+        options = json.loads(kw["messages"][1]["content"])["options"]
+        votes = {}
+        for ref, offer in options.items():
+            votes[ref] = dict(opposite=offer["opposites"][int(ref[1:]) % 2] if case == "duplicateEdge"
+                              else offer["opposites"][0])
+            for method in offer["methods"]:
+                votes[ref][method] = dict(checkRef="none", choice=maker._DOOR_STATS[method])
+        if case == "citedSkill":
+            votes["F1"]["pick"]["checkRef"] = "R0_0"
+        if case in ("filteredSecond", "conflictingVotes", "unassigned"):
+            for vote, other in zip(votes.values(), ("F3", "F4", "F1", "F2")):
+                vote["opposite"] = other
+            if case == "filteredSecond":
+                votes["F1"]["pick"]["choice"] = "skill"
+            if case == "conflictingVotes":
+                votes["F1"]["opposite"] = "F4"
+            if case == "unassigned":
+                votes["F1"]["opposite"] = votes["F3"]["opposite"] = "none"
+        if case in ("skill", "conditional", "unclear", "badStat"):
+            votes["F2"]["pick"]["choice"] = case
+        if case == "badRef":
+            votes["F2"]["force"]["checkRef"] = "R7_0"
+        if case == "notReciprocal":
+            votes["F2"]["opposite"] = "none"
+        if case == "partial":
+            del votes["F1"]["force"]
+        text = "{" if case == "malformed" else json.dumps(votes)
+        if case == "duplicateJson":
+            text = '{"F1":null,' + text[1:]
+        if case == "nestedDuplicate":
+            text = text.replace('"opposite":', '"opposite":"none","opposite":', 1)
+        if case in ("mixedRefusal", "incomplete", "complete"):
+            events = [SimpleNamespace(type="response.output_text.delta", delta=text, output_index=0)]
+            if case == "mixedRefusal":
+                events.append(SimpleNamespace(type="response.refusal.delta", delta="refused", output_index=1))
+            status = "incomplete" if case == "incomplete" else "completed"
+            terminal = SimpleNamespace(status=status, incomplete_details=SimpleNamespace(reason="content_filter")
+                                       if status == "incomplete" else None)
+            events.append(SimpleNamespace(type="response." + status, response=terminal))
+            responses = SimpleNamespace(create=lambda **kwargs: events)
+            return maker.api_client._responses_stream_completion(
+                SimpleNamespace(responses=responses), kw["messages"], kw["model"], None, True,
+                kw["response_format"], None, require_terminal=kw.get("require_terminal", False))
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=text))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", answer)
+    with module_build_usage_scope() as usage:
+        usage.connection.armed = True
+        write_area_levels(folder, name, location_declarations={})
+        assert usage.connection.stopped_class is None
+    if case == "ceiling":
+        assert scope.end_reason is None
+    expected_call = case in {"both", "single", "key", "secret", "duringCall", "skill", "conditional", "unclear",
+                             "badStat", "badRef", "notReciprocal", "missing", "malformed", "partial",
+                             "providerFailure", "duplicateEdge", "filteredSecond", "conflictingVotes",
+                             "unassigned", "unoffered", "duplicateJson", "nestedDuplicate", "mixedRefusal",
+                             "incomplete", "complete", "unknownLock"}
+    assert len(calls) == int(expected_call)
+    if calls:
+        assert calls[0][0] == "T026" and calls[0][1]["_single_attempt"] is True
+    assert all(p.read_bytes() == raw for p, raw in before.items() if p != path)
+    if case not in ("both", "single", "key", "complete"):
+        assert path.read_bytes() == before[path]
+        assert not check_doors.pairs(name)
+        issues = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
+        assert any(r.get("locationId") == "A01" and r["doorIndex"] == 1 for r in issues)
+        differing_checks = {"masterCheck", "playCheck", "playNull", "playMissing", "differentChecks", "duringCall"}
+        if case in differing_checks or case in ("stale", "playLock", "playBit", "playType", "missingRoom"):
+            assert {r["locationId"] for r in issues if "roomCopyMismatch" in r["reasons"]} == {"A01", "A02"}
+        if case in differing_checks or case in ("omittedSkill", "citedSkill", "farCheck", "missingChecks",
+                                               "nullChecks", "malformedChecks"):
+            assert {r["locationId"] for r in issues if "endpointDcChecks" in r["reasons"]} == {"A01", "A02"}
+            assert not check_doors.for_turn(dict(module=name, worldConditions=dict(currentLocationId="A01"))).notes
+        return
+    result = json.loads(path.read_bytes())
+    pair, = result.pop("doorPairs")
+    assert result == decl
+    assert pair.get("keyCatalogIds", []) == (["itemdef:module/" + pack["namespace"] + "/iron_ring"] if case == "key" else [])
+    assert not list(maker.uncovered_doors(folder))
+    faces = check_doors.pairs(name)[pair["id"]]["faces"]
+    for i, here in enumerate(("A01", "A02")):
+        face = faces[here]
+        assert face["doorIndex"] == 1 and face["methods"]["force"] == dict(stat="check:strength", dc=16+i)
+        both = i == 1 or case != "single"
+        if both:
+            assert face["methods"]["pick"] == dict(stat="check:dexterity", dc=12+i)
+        turn = check_doors.for_turn(dict(module=name, worldConditions=dict(currentLocationId=here)))
+        assert len(turn.notes) == 1 + int(both)
+        if both:
+            assert turn.notes[1]["content"] == check_doors._ways(face["methods"], case == "key")
+
+
+def test_generated_door_binding_keeps_independent_pair():
+    from core.generators import module_generator as maker
+
+    rooms = []
+    door = dict(type="heavy", name="Gate", locked=True, trapped=False, trap="", keyname="", breakDC=12, lockDC=14)
+    for loc, roads in (("A", ["B"]), ("B", ["A", "C"]), ("C", ["B"])):
+        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=[], doors=[door] * len(roads)))
+    packet = maker._door_packet(rooms, [], [])
+    votes = {ref: dict(opposite=opposite, force=dict(choice="check:strength", checkRef="none"),
+                       pick=dict(choice="check:dexterity", checkRef="none"))
+             for ref, opposite in zip(packet["options"], ["F2", "F1", "F4", "F3"])}
+    schema = maker._door_schema(packet)
+    assert not maker._door_candidates(packet, schema, dict(list(votes.items())[:2]), 1, {}, {})
+    for fault in ("skill", "conditional", "malformed", "checkedEndpoint", "wrongSite"):
+        votes["F3"]["pick"] = dict(choice=fault, checkRef="none")
+        if fault == "checkedEndpoint":
+            rooms[2]["dcChecks"] = ["Dexterity (Sleight of Hand) DC 14 to pick the gate."]
+            packet = maker._door_packet(rooms, [], [])
+            schema = maker._door_schema(packet)
+            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="none")
+        if fault == "wrongSite":
+            # A check on another possible opposite cannot govern the B-C lock.
+            rooms[2]["dcChecks"] = []
+            rooms[1]["connectivity"].append("D")
+            rooms.append(dict(locationId="D", connectivity=["B"], dcChecks=["A check"], doors=[door]))
+            packet = maker._door_packet(rooms, [], [])
+            schema = maker._door_schema(packet)
+            votes["F5"] = dict(votes["F1"], opposite="none")
+            votes["F3"]["pick"] = dict(choice="check:dexterity", checkRef="R3_0")
+        if fault == "malformed":
+            assert not maker._door_candidates(packet, schema, votes, 1, {}, {})
+            continue
+        pair, = maker._door_candidates(packet, schema, votes, 1, {}, {})
+        assert [f["locationId"] for f in pair["faces"]] == ["A", "B"]
+
+
+@pytest.mark.parametrize("checked", ["middle", "end", "mixedCopies"])
+def test_door_call_keeps_whole_mixed_area_or_skips_all(tmp_path, monkeypatch, checked):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from utils import build_inputs
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    name = "River_Orchard"
+    folder = tmp_path / "modules" / name
+    (folder / "areas").mkdir(parents=True)
+    rooms = []
+    door = dict(type="heavy", name="Gate", locked=True, trapped=False, trap="", keyname="", breakDC=12, lockDC=14)
+    for loc, roads in (("A01", ["A02"]), ("A02", ["A01", "A03"]), ("A03", ["A02"])):
+        rooms.append(dict(locationId=loc, connectivity=roads, dcChecks=[], doors=[door] * len(roads)))
+    rooms[1 if checked == "middle" else 2]["dcChecks"] = ["Dexterity (Sleight of Hand) DC 14 to pick the gate."]
+    (folder / "areas/R001_BU.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    if checked == "mixedCopies":
+        rooms[2]["dcChecks"] = []
+    (folder / "areas/R001.json").write_text(json.dumps(dict(areaId="R001", locations=rooms)))
+    path = folder / "module_declaration.json"
+    path.write_text(json.dumps(dict(format="neq-module-declaration", version=1, module=name)))
+    before = path.read_bytes()
+    requests = []
+
+    def reply(task, client, **kw):
+        requests.append([kw["messages"], kw["response_format"]])
+        votes = {ref: dict(opposite=other, force=dict(choice="check:strength", checkRef="none"),
+                           pick=dict(choice="check:dexterity", checkRef="none"))
+                 for ref, other in zip(["F1", "F2", "F3", "F4"], ["F2", "F1", "F4", "F3"])}
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(votes)))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", reply)
+    issues = {}
+    maker.publish_door_pairs(folder, name, issues)
+    if checked == "middle":
+        assert not requests and path.read_bytes() == before
+        assert issues == {slot: "endpointDcChecks" for slot in [("A01", 0), ("A02", 0), ("A02", 1), ("A03", 0)]}
+        return
+    request, = requests
+    # Frozen messages and strict schema for this mixed area on bb2c92c1.
+    raw = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(raw).hexdigest() == "413a129ade7594f92f0a93115cb0591527b26ba74bbb97256b1ed9aa9d62630a"
+    pair, = json.loads(path.read_bytes())["doorPairs"]
+    assert [f["locationId"] for f in pair["faces"]] == ["A01", "A02"]
+    reason = ("endpointDcChecks", "roomCopyMismatch") if checked == "mixedCopies" else "endpointDcChecks"
+    assert issues == {("A02", 1): reason, ("A03", 0): reason}
+
+
+@pytest.mark.parametrize("case", [
+    "renameMaster", "renamePlayable", "wrongMasterId", "wrongPlayableId", "noMaster", "noPlayable",
+    "duplicateMaster", "duplicatePlayable", "extraMasterRoom", "extraPlayableRoom", "crossArea",
+    "badMaster", "badPlayable", "legacyPlayable", "renameAfterSend", "duplicateAfterSend",
+])
+def test_generated_door_resolves_exact_room_copies(tmp_path, monkeypatch, case):
+    import json
+    from types import SimpleNamespace
+    from core.generators import module_generator as maker
+    from core.generators.area_levels import write_area_levels
+    from core.managers import check_doors, current_location
+    from utils import build_inputs
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_inputs, "build_provider", lambda: "openai")
+    folder, name = _levelled_forges(tmp_path, levels=(1, 1))
+    master = folder / "areas/R001_BU.json"
+    playable = folder / "areas/R001.json"
+    for meta in ("module_context.json", "module_context_BU.json"):
+        (folder / meta).write_text(json.dumps(dict(locations={"A01": {}, "A02": {}})))
+    declaration = folder / "module_declaration.json"
+    before = declaration.read_bytes()
+    area = json.loads(master.read_bytes())
+    door = dict(name="Screen", type="regular", trapped=False, trap="", locked=True,
+                keyname="", lockDC=13, breakDC=17)
+    for room in area["locations"]:
+        room.setdefault("connectivity", [])
+    for room, dest in zip(area["locations"], ["A02", "A01"]):
+        room.update(doors=[door], connectivity=[dest], dcChecks=[])
+    skill = "Dexterity (Sleight of Hand) DC 13 to pick the screen."
+    for path, side in ((master, "Master"), (playable, "Playable")):
+        doc = dict(area, areaId="R002" if case == "wrong" + side + "Id" else "R001")
+        doc = json.loads(json.dumps(doc))
+        if (case, side) in (("renameMaster", "Playable"), ("renamePlayable", "Master")):
+            doc["locations"][1]["dcChecks"] = [skill]
+        if case == "extra" + side + "Room":
+            doc["locations"].append(doc["locations"][1])
+        path.write_text("{" if case == "bad" + side else json.dumps(doc))
+        if case == "rename" + side:
+            path.rename(path.with_name(path.name.replace("R001", "R002")))
+        elif case == "no" + side:
+            path.unlink()
+        elif case == "duplicate" + side:
+            (folder / path.name).write_bytes(path.read_bytes())
+    if case == "crossArea":
+        playable.rename(folder / "areas/R002.json")
+        (folder / "areas/R002.json").write_text(json.dumps(dict(area, areaId="R002")))
+    if case == "legacyPlayable":
+        playable.rename(folder / playable.name)
+
+    calls = []
+
+    def answer(task, client, **kw):
+        calls.append(task)
+        if case == "renameAfterSend":
+            master.rename(master.with_name("R002_BU.json"))
+        if case == "duplicateAfterSend":
+            (folder / playable.name).write_bytes(playable.read_bytes())
+        votes = {ref: dict(opposite=other, force=dict(choice="check:strength", checkRef="none"),
+                           pick=dict(choice="check:dexterity", checkRef="none"))
+                 for ref, other in (("F1", "F2"), ("F2", "F1"))}
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(votes)))])
+
+    monkeypatch.setattr(maker, "capture_and_fanout", answer)
+    write_area_levels(folder, name, location_declarations={})
+    assert calls == (["T026"] if case in ("legacyPlayable", "renameAfterSend", "duplicateAfterSend") else [])
+    party = dict(module=name, worldConditions=dict(currentAreaId="R001", currentLocationId="A02"))
+    if case == "legacyPlayable":
+        assert current_location.read_current_location(party).status == "ok"
+        assert len(check_doors.for_turn(party).notes) == 2
+        return
+    if case == "renameMaster":
+        assert current_location.read_current_location(party).location["dcChecks"] == [skill]
+    assert declaration.read_bytes() == before
+    assert not check_doors.for_turn(party).notes
+    rows = json.loads((folder / "validation_report.json").read_bytes())["doorAdvisories"]
+    assert any(r["code"] == "roomCopyMismatch" or "roomCopyMismatch" in r.get("reasons", []) for r in rows)
+
+
+@pytest.mark.parametrize("reason", [
+    "kept", "continuation", "check_note", "failed", "campaign", "quest_note", "combat",
+    "pending", "settled", "settlement", "readerUnavailable", "providerError", "unknown",
+])
+def test_restart_once_input_gate(reason):
+    from utils.capture.review_restart import eligible
+
+    roll = dict(pending=False, settled=False)
+    facts = dict(kept=False, continuation=False, check_note="", failed=False, campaign=False,
+                 quest_note="", combat="")
+    assert eligible(roll, **facts)
+    if reason == "unknown":
+        roll.clear()
+    else:
+        (facts if reason in facts else roll)[reason] = True
+    assert not eligible(roll, **facts)
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("first", 6), ("second", 7), ("stock", 7), ("accepted", 1), ("budget", 5),
+    ("one_pair", 6), ("before", 5), ("during", 6), ("late_review", 6), ("changed", 5),
+    ("load", 6), ("reset", 6), ("quit", 6), ("save", 6), ("guardian", 1),
+    ("provider", 5), ("transport", 5), ("transaction", 5), ("campaign_end", 5),
+    ("followup", 5), ("resume_request", 5), ("answered_check", 5), ("repeat", 5),
+    ("reward", 5), ("uncertain", 5), ("read_error", 5), ("helper", 5),
+    ("damaged", 5), ("pending_check", 5), ("pending_rest", 5), ("pending_delivery", 5),
+    ("item_score", 5), ("live_damage", 5), ("retry_note", 5), ("early_commit", 5),
+    ("departures", 5), ("unknown_wire", 5), ("restart_provider_error", 6), ("restart_helper", 6), ("epoch", 6),
+])
+def test_restart_once_review(monkeypatch, tmp_path, case, expected):
+    """Five real semantic rejections. The seam substitutes only the transport and world."""
+    import json
+    from types import SimpleNamespace
+    import main
+    from core.combat import invocation
+    from core.npc import party_guardian
+    from core.nql import event_xp, puzzle_rewards
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.chdir(tmp_path)
+    saved = []
+    scope = live.LiveTurnScope()
+    scope.ceiling = {"budget": 11, "one_pair": 12}.get(case, 24)
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda _: None)
+    monkeypatch.setattr(main, "_dm_fail_forward_line", lambda *a: "stock")
+    monkeypatch.setattr(main, "_review_check_receipt", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_build_dm_review_request", lambda h, draft, feedback, *a, **kw:
+                        h + [dict(draft=draft, feedback=list(feedback))])
+    monkeypatch.setattr(main, "status_retrying", lambda *a: None)
+    monkeypatch.setattr(main.status_manager, "update_progress", lambda *a: None)
+    if case == "damaged":
+        monkeypatch.setattr(checks_state, "search_state", Mock(side_effect=OSError))
+    if case in ("pending_rest", "pending_check"):
+        data = {"pending": [1], "results": []} if case == "pending_check" else {
+            "pending": [], "results": [], "pendingRest": {}}
+        monkeypatch.setattr(checks_state, "search_state", lambda: data)
+    if case == "pending_delivery":
+        from core.managers import search_here
+        monkeypatch.setattr(search_here, "acknowledgments_due", lambda: True)
+    if case == "retry_note":
+        monkeypatch.setattr(main, "_turn_retry_note", lambda *a: "already helped")
+    if case == "departures":
+        monkeypatch.setattr(main.party_helpers, "has_departure_notes", lambda: True)
+    if case == "early_commit":
+        scope.reply_shown = True
+    if case == "live_damage":
+        monkeypatch.setattr(live, "get_live_turn_scope", lambda: scope)
+        scope.check_damage_packet = {"told": True}
+    if case == "item_score":
+        def score(actions, scores, last):
+            scores["x"] = 1
+            return None, False
+        monkeypatch.setattr(main, "_item_use_check", score)
+    if case == "transaction":
+        monkeypatch.setattr(main, "_refusal_line", lambda *a: "specific")
+    if case == "guardian":
+        monkeypatch.setattr(party_guardian, "review_party_membership", Mock(return_value=None))
+    event = None
+    if case in ("reward", "uncertain", "read_error"):
+        from dataclasses import make_dataclass
+        event = make_dataclass("Event", [("reward_note", str)], namespace={"puzzles": True, "eligible": ()})("")
+        monkeypatch.setattr(puzzle_rewards, "turn_note", Mock(
+            return_value=("reward", ["id"]), side_effect=OSError if case == "read_error" else None))
+        ack = Mock(return_value=case == "reward")
+        monkeypatch.setattr(puzzle_rewards, "acknowledge_delivery", ack)
+        monkeypatch.setattr(event_xp, "settled_before_travel", lambda *a: 0)
+        monkeypatch.setattr(main, "_foes_still_here", lambda *a: None)
+    monkeypatch.setattr(event_xp, "freeze", lambda *a, **kw: event)
+    line = "I look around."
+    wires = []
+    calls = []
+
+    def dispatch(task, messages):
+        gate = rr.current.get()
+        if gate and case != "unknown_wire":
+            if task == "T067" and gate.stock and case == "before":
+                gate.deadline = 0
+            messages, _ = gate.packet(task, scope, messages, dict(_usage_invocation_id=str(len(calls))))
+        assert scope.claim_provider_generation()
+        calls.append(task)
+        return json.dumps(messages)
+
+    def tell(history, **kw):
+        if case == "changed" and len(wires) == 5:
+            history = history + [dict(changed=True)]
+        wires.append(dispatch("T067", history))
+        if len(wires) == 6:
+            if case in ("load", "reset", "quit"):
+                scope.request_supersession("restore" if case == "load" else case)
+            if case == "epoch":
+                monkeypatch.setattr(live, "game_epoch", lambda: -1)
+            if case == "restart_provider_error":
+                raise OSError()
+            if case == "restart_helper":
+                dispatch("T114", [])
+            if case == "during":
+                rr.current.get().deadline = 0
+            if case == "save":
+                live.queue_live_save(lambda: "saved", saved.append, scope=scope)
+        return json.dumps(dict(narration="Draft %d" % len(wires), actions=[]))
+
+    def review(text, *args, **kw):
+        dispatch("T065", [text])
+        if case == "provider":
+            scope.shared_quiet_retry_used = True
+        if case == "transport":
+            scope.turn_resends = 1
+        if case == "helper" and rr.current.get():
+            rr.current.get().packet("T114", scope, [], {})
+        if case == "late_review" and len(wires) == 6:
+            rr.current.get().deadline = 0
+        if len(wires) == {"accepted": 1, "second": 7, "stock": 8, "one_pair": 7}.get(case, 6):
+            return True, text
+        return False, "Correction %d" % len(wires), "other"
+
+    monkeypatch.setattr(main, "_get_live_ai_response", tell)
+    monkeypatch.setattr(main, "validate_ai_response", review)
+    party = dict(module="Old_World", partyMembers=[], partyNPCs=[],
+                 worldConditions=dict(currentAreaId="R", currentLocationId="R01"))
+    args = dict(accepted_history=[dict(role="user", content=line)], player_input=line, party=party,
+                validation_prompt="V", npc_voice_batch=None, invocation_claim=SimpleNamespace(logical_invocation_id="a"),
+                live_turn_scope=scope, path_manager=None, location_graph=None,
+                module_snapshot=dict(module_name="Old_World", nodes={}, edges={}, read_errors=[]),
+                campaign_end=case == "campaign_end", turn_roster={}, player_turn=case != "followup",
+                resume_request=case == "resume_request", answered_check=case == "answered_check",
+                restart_allowed=main._lost_words_offer_due("review_exhausted", line, line if case == "repeat" else None))
+    if case in ("load", "reset", "quit"):
+        with pytest.raises(live.LiveProviderSuperseded):
+            main._review_dm_candidate(None, **args)
+    else:
+        result = main._review_dm_candidate(None, **args)
+        if case in ("accepted", "first", "second", "save"):
+            assert result["status"] == "accepted"
+            assert json.loads(result["candidate"])["narration"] == "Draft %d" % expected
+            assert len(result["review_feedback"]) == int(case == "second")
+        elif case == "transaction":
+            assert result["player_message"] == "specific"
+        else:
+            assert result == dict(status="review_exhausted", generic_rejection=True, player_message="stock")
+            assert main._lost_words_offer_due(result["status"], line, None)
+            assert not main._lost_words_offer_due(result["status"], line, line)
+    if event:
+        assert ack.call_count == int(case != "read_error")
+    if case == "save":
+        assert not saved and live.drain_live_saves(scope)
+        assert saved == ["saved"]
+    assert rr.current.get() is None
+    assert len(wires) == expected
+    assert len(calls) <= 14 and scope.provider_generations == len(calls)
+    if expected >= 6:
+        assert wires[0] == wires[5]
+    if expected == 7:
+        assert "Correction 6" in wires[6] and "Correction 5" not in wires[6]
+
+    if expected <= 5:
+        # Same dispatch sequence, review result and acknowledgment count with
+        # the restart disabled. No clock, state, journal or history application.
+        original = (wires[:], calls[:], result, args["accepted_history"][:])
+        wires.clear()
+        calls.clear()
+        scope = args["live_turn_scope"] = live.LiveTurnScope()
+        if event:
+            ack.reset_mock()
+        args["restart_allowed"] = False
+        plain = main._review_dm_candidate(None, **args)
+        assert (wires, calls, plain, args["accepted_history"]) == original
+        if event:
+            assert ack.call_count == int(case != "read_error")
+
+
+@pytest.mark.parametrize("category", ["travel", "action_order"])
+def test_restart_once_travel_exit(reviewed, monkeypatch, category):
+    from utils.capture import live_provider_call as live, review_restart as rr
+    from core.combat import invocation
+
+    game = reviewed
+    original = game.main._review_dm_candidate
+    drafts = [_saying("Try %d." % i, game.move("TW01"), game.clock) for i in range(5)]
+    reference = game.run(live.LiveTurnScope(), drafts, [False] * 5, category=category)
+    monkeypatch.setattr(invocation, "require_current_invocation", lambda claim: None)
+    begin = Mock(side_effect=AssertionError("a specific exit never starts another chain"))
+    monkeypatch.setattr(rr.ReviewRestart, "begin", begin)
+
+    def enabled(*args, **kw):
+        kw.update(invocation_claim=object(), restart_allowed=True)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(game.main, "_review_dm_candidate", enabled)
+    assert game.run(live.LiveTurnScope(), drafts, [False] * 5, category=category) == reference
+    begin.assert_not_called()
+
+
+def test_restart_once_transport_deadline_and_send_limit(tmp_path, monkeypatch):
+    from utils.capture import live_provider_call as live, review_restart as rr
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.chdir(tmp_path)
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    now = [2]
+    monkeypatch.setattr(rr, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    gate = rr.ReviewRestart(scope, live.game_epoch())
+    original = [{"role": "user", "content": "Go."}]
+    gate.packet("T067", scope, original, {})
+    assert gate.begin({"status": "review_exhausted"})
+    assert not gate.begin({"status": "review_exhausted"})
+    assert gate.packet("T067", scope, original, {})[0] is not original
+    now[0] = 31
+    for task in ("T065", "T067", "T065"):
+        gate.packet(task, scope, [], {})
+    with pytest.raises(rr.StopRestart):
+        gate.packet("T065", scope, [], {})
+    assert gate.deadline == 32 and gate.sends == 4
+    now[0] = 32
+    with pytest.raises(rr.StopRestart):
+        gate.check()
+
+
+def test_restart_once_worker_without_context_and_late_writer(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    monkeypatch.setattr(live, "_start_child", Mock(side_effect=AssertionError))
+    scope.restart_owner = threading.get_ident()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for task in ("T084", "T085", "T067", "T065"):
+            future = pool.submit(live.call_live_provider, task, [], {}, policy=live.live_provider_policy(task))
+            with pytest.raises(live.LiveProviderSuperseded):
+                future.result()
+        # A writer started in budget but scheduled after expiry must send no payload.
+        writer = Mock()
+        gate = rr.ReviewRestart(scope, live.game_epoch())
+        gate.deadline = 0
+        pool.submit(live._feed_request, writer, b"late", gate).result()
+        writer.write.assert_not_called()
+        writer.close.assert_called_once()
+    live._start_child.assert_not_called()
+    assert scope.provider_generations == 0
+
+
+@pytest.mark.parametrize("task", ["T084", "T085", "T105", "T112", "T114", "T132", "T133", "T135"])
+def test_restart_once_no_helper_or_shadow_send(monkeypatch, task, tmp_path):
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    monkeypatch.chdir(tmp_path)
+    from utils.capture import live_provider_call as live, multi_model_capture as capture, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    review = rr.ReviewRestart(scope, live.game_epoch())
+    review.packet("T067", scope, [], {})
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("NEQ_MODEL_CAPTURE_CONFIG", str(tmp_path / "capture.json"))
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "1")
+    assert not review.begin({"status": "review_exhausted"})
+    monkeypatch.setenv("NEQ_MULTI_MODEL_CAPTURE", "0")
+    token = rr.current.set(review)
+    try:
+        assert review.begin({"status": "review_exhausted"})
+        primary = Mock()
+        with pytest.raises(rr.StopRestart):
+            capture.capture_and_fanout(task, primary, [], _live_selected=True)
+        primary.assert_not_called()
+        assert not review.sends
+    finally:
+        rr.current.reset(token)
+
+
+@pytest.mark.parametrize("task", ["T105", "T112", "T135"])
+@pytest.mark.parametrize("error", [400, 503, "timeout"])
+def test_restart_once_advisory_failure_follows_dispatch_owner(task, error, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    owner, other = live.LiveTurnScope(), live.LiveTurnScope()
+    child = live.AdvisoryProviderScope(owner, task)
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: other)
+
+    def fail(t, messages, kwargs, *, scope, **options):
+        assert rr.current.get() is None and scope is child and t == task
+        if error == "timeout":
+            raise TimeoutError()
+        raise live.LiveProviderUnavailable(t, {"http_status": error})
+
+    monkeypatch.setattr(live, "_call_live_provider", fail)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        attempt = pool.submit(live.call_live_provider, task, [], {}, scope=child, policy="advisory")
+        with pytest.raises(TimeoutError if error == "timeout" else live.LiveProviderUnavailable):
+            attempt.result()
+    assert owner.provider_failed.is_set() and not other.provider_failed.is_set()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: owner)
+    review = rr.ReviewRestart(owner, live.game_epoch())
+    assert not review.owned()
+
+
+@pytest.mark.parametrize("broken", ["missing", "unreadable", "uncertain"])
+def test_restart_once_requires_failure_record(monkeypatch, broken):
+    from utils.capture import live_provider_call as live, review_restart as rr
+
+    scope = live.LiveTurnScope()
+    monkeypatch.setattr(live, "get_live_provider_scope", lambda: scope)
+    review = rr.ReviewRestart(scope, live.game_epoch())
+    assert review.owned()
+    if broken == "missing":
+        del scope.provider_failed
+    elif broken == "unreadable":
+        scope.provider_failed.is_set = Mock(side_effect=ValueError)
+    else:
+        scope.provider_failed.is_set = Mock(return_value=None)
+    assert not review.owned()

@@ -1158,6 +1158,11 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
     _raise_if_build_stopped()
     from model_registry import CREATOR_MARK_TASK, CREATOR_MARK_PROVIDERS
 
+    from utils.capture.review_restart import active, StopRestart
+    if active() and (task_id not in ("T067", "T065") or not kwargs.get("_live_selected")
+                     or _capture_enabled()):
+        raise StopRestart()
+
     creator_check = task_id == CREATOR_MARK_TASK
     creator_deadline = kwargs.pop("_creator_deadline", None)
     live_selected = kwargs.pop("_live_selected", None)
@@ -1310,7 +1315,7 @@ def capture_and_fanout(task_id, primary_fn, messages, **kwargs):
         capture_messages = copy.deepcopy(sent_messages)
 
     # If capture disabled, return immediately - zero overhead
-    if not _capture_enabled():
+    if active() or not _capture_enabled():
         return response
 
     # All capture logic is wrapped - errors never surface to the game
