@@ -38,6 +38,29 @@ class LocalRoomMap(unittest.TestCase):
         self.assertEqual(result["undiscoveredCount"], 2)
         self.assertEqual(json.dumps(self.area), before)
 
+    def test_fallback_frontier_only_follows_outgoing_links(self):
+        for left, right in ((False, True), (True, False), (True, True)):
+            self.locations[0]["connectivity"] = ["A02"] if left else []
+            self.locations[1]["connectivity"] = ["A01"] if right else []
+            for origin, outward in ((0, left), (1, right)):
+                with self.subTest(left=left, right=right, origin=origin):
+                    here, other = self.locations[origin], self.locations[1 - origin]
+                    rooms = self.project(here["locationId"])["map"]["rooms"]
+                    self.assertEqual(rooms[origin]["connections"], [other["locationId"]] if outward else [])
+                    frontier = rooms[1 - origin]
+                    self.assertEqual(frontier["coordinates"], other["coordinates"] if outward else None)
+                    self.assertEqual(frontier["connections"], [here["locationId"]] if outward else [])
+                    self.assertNotIn("name", frontier)
+
+    def test_public_frontier_does_not_give_another_visited_room_a_false_exit(self):
+        self.locations[0].update(connectivity=[], explorationState={"status": "visited"})
+        # The unseen kiln leads to the visited yard. Only the vault leads to the kiln.
+        yard, kiln, vault = self.project("A03")["map"]["rooms"]
+        self.assertEqual(yard["connections"], [])
+        self.assertEqual(kiln["coordinates"], "X2Y1")
+        self.assertEqual(kiln["connections"], ["A03"])
+        self.assertEqual(vault["connections"], ["A02"])
+
     def test_secret_at_either_end_even_with_only_a_reverse_edge(self):
         for kind in ("secret", "hidden"):
             for end in (0, 1):

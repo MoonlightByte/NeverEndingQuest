@@ -141,7 +141,7 @@ def fallback_visibility(module, *, root="."):
     return marks, walked | opened
 
 
-def _local_rooms(locations, visibility):
+def _local_rooms(locations, visibility, revealed_set):
     """Reconstruct only the drawing inputs from an area's own location records."""
     from utils.quest_leads import _secret
 
@@ -184,7 +184,9 @@ def _local_rooms(locations, visibility):
 
     rooms = []
     for key, loc in local.items():
-        edges = loc.get("connectivity")
+        # Local connectivity is directed. Only revealed origins can offer
+        # exits before the drawing pass adds reverse links for rendering.
+        edges = loc.get("connectivity") if key in revealed_set else []
         if not isinstance(edges, list):
             edges = []
         adjacent = [end for end in edges
@@ -207,7 +209,7 @@ def project_map_payload(area_json, revealed_set, current_loc, *, visibility=(Non
     """
     embedded = area_json.get("map")
     if embedded is None:
-        rooms_source = _local_rooms(area_json.get("locations") or [], visibility)
+        rooms_source = _local_rooms(area_json.get("locations") or [], visibility, revealed_set)
     else:
         rooms_source = (embedded or {}).get("rooms") or []
     # Only truthy ids, as the projection loop below keeps (#1707).
