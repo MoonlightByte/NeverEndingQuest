@@ -25,12 +25,12 @@
   font-display: swap;
 }
 body[data-phone] {
-  --sea: #031620;
-  --paper: #fff0d8;
-  --metal: #ffd174;
-  --hair: #34464b;
-  --rim: #857049;
-  --faded: #c6c1b3;
+  --sea: #191819;
+  --paper: #f5eee6;
+  --metal: #edbf82;
+  --hair: #464345;
+  --rim: #615852;
+  --faded: #c6c0be;
   --sans: MQText, system-ui, sans-serif;
   --book: MQSerif, Georgia, serif;
   --font-log: var(--sans);
@@ -179,7 +179,7 @@ body[data-phone] .mq-banner {
   gap: 4px;
   padding: 3px 3px;
   background:
-    linear-gradient(90deg, #031620 1%, #031620cf 34%, transparent 66%, var(--banner-shade, transparent) 84%),
+    linear-gradient(90deg, #191819 1%, #191819b8 40%, transparent 78%, #171518ab),
     var(--area-scenery, url('../assets/mobile/moon.webp')) 69% 36% / cover;
   border-bottom: 1px solid var(--rim);
 }
@@ -197,26 +197,6 @@ body[data-phone] .mq-banner {
   color: var(--metal);
   margin: auto;
 }
-.mq-banner:has(.mq-party-toggle) {
-  --banner-shade: #031620cf;
-}
-.mq-banner .mq-party-toggle {
-  display: grid;
-  place-content: center;
-  gap: 1px;
-  font: 600 12px/1 var(--sans);
-  text-shadow: 0 1px 4px #000;
-}
-.mq-party-toggle[aria-expanded='true'] {
-  color: var(--metal);
-}
-.mq-party-toggle[aria-expanded='false'] svg {
-  color: var(--paper);
-}
-.mq-party-toggle svg {
-  width: 21px;
-  filter: drop-shadow(0 1px 3px #000);
-}
 .mq-title {
   flex: 1;
   min-width: 0;
@@ -230,7 +210,7 @@ body[data-phone] .mq-banner {
   white-space: nowrap;
 }
 .mq-title small {
-  font: 600 10px var(--book);
+  font: 600 10px var(--sans);
   color: var(--metal);
   letter-spacing: 1.7px;
   text-transform: uppercase;
@@ -262,8 +242,7 @@ body[data-phone] .mq-start button {
   color: var(--paper);
   padding: 6px 0 8px;
   text-align: center;
-  font: 600 clamp(9px, 2.8vw, 12px) var(--book);
-  text-transform: uppercase;
+  font: 500 clamp(11px, 3.1vw, 14px) var(--sans);
   position: relative;
   min-height: 55px;
 }
@@ -274,15 +253,7 @@ body[data-phone] .mq-start button {
 .mq-tabs button[aria-current] {
   color: var(--metal);
 }
-.mq-tabs button[aria-current]:after {
-  content: '';
-  position: absolute;
-  bottom: 2px;
-  left: 19%;
-  width: 62%;
-  height: 2px;
-  background: currentColor;
-}
+
 .mq-list,
 .mq-menu {
   overflow-wrap: anywhere;
@@ -700,7 +671,7 @@ body[data-phone] .neq-game-log {
 }
 body[data-phone] .neq-message {
   display: block;
-  margin: 10px 0 8px;
+  margin: 15px 0 12px;
   padding: 0;
   background: none;
   box-shadow: none;
@@ -715,12 +686,12 @@ body[data-phone] .neq-message-text {
   overflow-wrap: anywhere;
 }
 body[data-phone] .neq-message-user .neq-message-text {
-  background: #10393f;
+  background: linear-gradient(135deg, #373537, #302f32);
   padding: 8px 13px;
   margin-left: auto;
   width: fit-content;
   max-width: 93%;
-  border-radius: 14px 14px 4px 14px;
+  border-radius: 15px;
 }
 body[data-phone] .neq-message-header {
   min-height: 32px;
@@ -838,8 +809,8 @@ body[data-phone] .neq-input-container {
   padding: 6px 10px 8px;
 }
 body[data-phone] .neq-input-container > div.flex {
-  border: 1px solid #b7a784;
-  background: #061923;
+  border: 1px solid #716d6c;
+  background: #252426;
   border-radius: 11px;
   min-height: 49px;
   padding: 2px 3px 2px 0;
@@ -857,7 +828,7 @@ body[data-phone] .neq-input-container textarea[aria-label] {
   outline: 0;
   background: none;
   padding: 7px 12px;
-  font: 16px/1.4 var(--sans);
+  font: max(16px, var(--mq-text))/1.4 var(--sans);
   color: var(--paper);
 }
 body[data-phone] .neq-input-container > div.flex:focus-within {
@@ -866,14 +837,14 @@ body[data-phone] .neq-input-container > div.flex:focus-within {
 body[data-phone] .neq-input-container .neq-send-button {
   display: grid;
   place-items: center;
-  border-radius: 0;
-  border-left: 1px solid var(--rim);
-  width: 46px;
-  min-width: 46px;
+  border-radius: 50%;
+  border: 0;
+  min-width: 44px;
   height: 44px;
   padding: 0;
-  background: none;
-  color: var(--metal);
+  background: radial-gradient(circle, #ede2d5 0 53%, transparent 55%);
+  color: #302b27;
+  touch-action: manipulation;
 }
 body[data-phone] .mq-log-host {
   display: flex;
@@ -881,7 +852,7 @@ body[data-phone] .mq-log-host {
   overflow: hidden;
 }
 body[data-phone] .neq-send-button svg {
-  width: 25px;
+  width: 20px;
 }
 body[data-phone] .ember-welcome-banner {
   font: 14px/1.3 var(--sans);
@@ -903,7 +874,7 @@ body[data-phone] .ember-welcome-banner button {
   flex: none;
   max-height: 44dvh;
   overflow: auto;
-  background: linear-gradient(108deg, #1c2224, #091c23);
+  background: radial-gradient(ellipse at 18% 94%, #1b3847, transparent 40%), #201f22;
   color: var(--paper);
 }
 body[data-phone] .mq-check .mq-request {
@@ -918,8 +889,8 @@ body[data-phone] .mq-check .mq-request {
   overflow-wrap: anywhere;
 }
 .mq-request canvas {
-  width: 75px;
-  margin-inline: -14px;
+  width: 90px;
+  margin-inline: -16px;
   flex: none;
 }
 .mq-result {
@@ -2768,4 +2739,127 @@ body[data-phone] .neq-update-content-parity .neq-reset-warning-box-parity strong
     min-height: 108px;
     background-position: 74% 52%;
   }
+}
+
+/* Reading view and roster */
+body[data-phone] [data-page='story'] .mq-banner {
+  position: relative;
+  isolation: isolate;
+  background: var(--sea);
+}
+body[data-phone] [data-page='story'] .mq-banner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg,#191819 0%,#191819c7 35%,#19181930 78%,#19181999),
+    var(--area-scenery, url('../assets/mobile/moon.webp')) 70% 43% / cover;
+  filter: grayscale(.58) sepia(.46);
+}
+@media (min-height: 680px) {
+  body[data-phone] [data-page='story'] .mq-banner { min-height: 68px }
+}
+body[data-phone] .mq-banner svg,
+body[data-phone] .neq-message-header .ember-message-action { color: #ddd7d1 }
+body[data-phone] .neq-message-author { font-size: 13px }
+body[data-phone] .mq-talk { margin: 15px 0; gap: 13px }
+body[data-phone] .mq-talk > span:last-child { border: none; padding: 0 }
+body[data-phone] .mq-talk b {
+  color: var(--paper);
+  font: 600 1.03em/1.25 var(--sans);
+  text-transform: none;
+  letter-spacing: normal;
+}
+body[data-phone] .mq-face:not(.mq-token .mq-face) {
+  border-color: #a5988666;
+  background: linear-gradient(145deg, #575350, #343235);
+  color: var(--paper);
+}
+body[data-phone] .mq-talk .mq-face { width: clamp(44px, 13vw, 58px); height: auto; aspect-ratio: 1 }
+body[data-phone] .mq-activity summary span:first-child { color: var(--faded); text-shadow: none }
+body[data-phone] .mq-roster { width: 100%; border-bottom: 1px solid #ffffff30 }
+.mq-roster-line { display: flex; align-items: center; min-height: 44px; padding-inline: 9px }
+body[data-phone] .mq-roster-line .mq-member {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: start;
+  flex-direction: row;
+  font-weight: 500;
+  gap: 8px;
+}
+body[data-phone] .mq-roster-line .mq-member > span:last-child { max-width: 100% }
+body[data-phone] .mq-roster-line :is(.mq-pull,.mq-near) {
+  min-height: 44px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  justify-content: center;
+  flex: none;
+  border: 0;
+  padding: 0 9px;
+  color: var(--paper);
+  background: none;
+  font: 400 14px/1.2 var(--sans);
+}
+body[data-phone] .mq-roster-line .mq-near:before { content: ''; height: 19px; border-left: 1px solid #ffffff40; margin-right: 5px }
+.mq-roster-line .mq-pull { touch-action: pan-x }
+.mq-roster-line :is(.mq-pull,.mq-near) span {
+  height: 8px;
+  width: 8px;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.mq-roster-line button[aria-expanded=true] span { transform: translateY(2px) rotate(225deg) }
+body[data-phone] .ember-dialog-overlay:has(.mq-nearby-sheet) {
+  align-items: start;
+  padding: min(115px, 18dvh) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: #0c0b0b99 !important;
+}
+body[data-phone] .ember-dialog-card.mq-nearby-sheet {
+  height: auto;
+  max-height: 78dvh;
+  background: var(--sea);
+  border-block-end: 1px solid var(--hair);
+  box-shadow: 0 14px 26px #0004;
+}
+body[data-phone] .mq-nearby-sheet > .ember-dialog-heading {
+  background: none;
+  border: none;
+  min-height: 44px;
+  padding: 0 6px 0 18px;
+}
+body[data-phone] .mq-nearby-sheet h3 {
+  font: 500 16px var(--sans);
+  text-shadow: none;
+}
+body[data-phone] .mq-nearby-sheet .ember-dialog-heading + div {
+  padding: 4px 12px 22px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mq-nearby-sheet { animation: mq-drop .22s ease-out }
+}
+.mq-nearby-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 22px 8px }
+.mq-nearby-list .mq-member {
+  flex: 0 1 clamp(126px, 42%, 170px);
+  justify-content: start;
+  gap: 8px;
+  font: 500 16px/1.25 var(--sans);
+}
+.mq-nearby-list .mq-member:focus-visible .mq-face { outline: 2px solid var(--metal); outline-offset: 3px }
+.mq-nearby-list .mq-member > span:last-child { white-space: normal; overflow-wrap: anywhere; max-width: 100% }
+.mq-nearby-list .mq-face { width: clamp(84px, 26vw, 108px); height: auto; aspect-ratio: 1; font-size: 26px }
+body[data-phone] .neq-message-header:has(.mq-painting) { flex-wrap: wrap }
+body[data-phone] .neq-message-header .ember-message-action[aria-busy=true] {
+  display: flex;
+  align-items: center;
+  width: auto;
+  color: var(--metal);
+  opacity: 1;
+  gap: 6px;
+}
+.mq-painting { font: 500 13px/1.2 var(--sans) }
+@media (prefers-reduced-motion: no-preference) {
+  .ember-message-action[aria-busy=true] svg { animation: mq-pulse 1s ease-in-out infinite alternate }
 }

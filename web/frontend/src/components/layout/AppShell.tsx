@@ -86,7 +86,6 @@ function CenterColumn({ focused, onToggleFocus, tray, setTray }: { tray: boolean
   const ember = useEmberDesktop()
   const phone = usePhone()
   const mobile = phone?.active
-  const inCombat = useWorld(state => state.initiative.active)
   const location = useWorld(state => state.location)
   const starting = useSession(s => s.mode === 'starting' && s.startupStatus !== 'failed')
   const locationError = useWorld(s => s.locationError)
@@ -108,8 +107,7 @@ function CenterColumn({ focused, onToggleFocus, tray, setTray }: { tray: boolean
       {!ember && <><div className="neq-game-panel-header flex shrink-0 items-center">
         {!mobile && awaitingInitiative && <span className="neq-panel-header-label">Game Output</span>}
         {!mobile && <AdventureBox />}
-        <div className="neq-party-scroller min-w-0 flex-1" id={mobile ? 'mq-party-tray' : undefined}
-          hidden={mobile && !inCombat && !phone.partyOpen}>
+        <div className="neq-party-scroller min-w-0 flex-1">
           {/* Self-gating pair: PartyStrip out of combat, InitiativeTracker in. */}
           <PartyStrip />
           <InitiativeTracker />

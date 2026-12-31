@@ -69,6 +69,16 @@ describe('shared illustrated map', () => {
     data.revealed = []
     expect(unexploredExits(data).size).toBe(0)
   })
+  it('keeps a short sand trail visible without drawing the hidden room', () => {
+    const svg = chart()
+    const frontier = mapGeometry(fixture, svg)
+    const pins = screenSites(frontier.sites, FULL_VB, 320, 330)
+    const stubs = trailheads(frontier, pins, FULL_VB, 320, 330, 48, 'A02', true)
+    expect(stubs.map(s => s.from)).toEqual(['A01'])
+    expect(stubs[0].x).toBeGreaterThan(610 * 320 / 1200)
+    expect(stubs[0].x).toBeLessThan(720 * 320 / 1200)
+    expect(pins.map(p => p.room.id)).not.toContain('A04')
+  })
   it('keeps the chart frame and centers discovered places on different aspect ratios', () => {
     const svg = chart()
     expect(frameDiscoveries(fixture, svg, FULL_VB, true)).toBe(FULL_VB)

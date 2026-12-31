@@ -49,6 +49,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
   // apart from a structural one (animate the newly revealed rooms).
   const prevThemeRef = useRef(mapTheme)
   const [drawing, setDrawing] = useState<SVGSVGElement | null>(null)
+  const [sand, setSand] = useState(cache.sand)
   const [chart, setChart] = useState(cache.chart)
   const [camera, setCamera] = useState(cache.viewBox)
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null)
@@ -198,8 +199,9 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
 
     const relocated = cache.location !== mapData.currentLocationId
     cache.location = mapData.currentLocationId
-    if (relocated || cache.chart !== chart) setFocusedRowId(null)
-    if (cache.chart !== chart || relocated) {
+    if (relocated || cache.chart !== chart || cache.sand !== sand) setFocusedRowId(null)
+    if (cache.chart !== chart || cache.sand !== sand || relocated) {
+      cache.sand = sand
       cache.chart = chart
       cache.userTouched = userTouchedRef.current = false
     }
@@ -209,6 +211,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
         handle.svg,
         computeAutoFitViewBox(handle.svg, mapData.revealed),
         chart,
+        sand,
       )
       cache.viewBox = fit
       setViewBox(handle.svg, fit)
@@ -226,7 +229,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
         markTouched,
       )
     }
-  }, [mapData, mapTheme, chart, currentIsRevealed])
+  }, [mapData, mapTheme, chart, sand, currentIsRevealed])
 
   // StrictMode-safe unmount: tears down pan/zoom listeners and the rendered
   // SVG so a remount never finds a dangling handle from a prior mount. Does
@@ -251,7 +254,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
     // reflects whatever was revealed the last time auto-fit ran -- stale if
     // the party explored more rooms while the user had manually panned/
     // zoomed (auto-fit is skipped while userTouchedRef is true).
-    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart)
+    const fit = frameDiscoveries(mapData, svg, computeAutoFitViewBox(svg, mapData.revealed), chart, sand)
     cache.viewBox = fit
     userTouchedRef.current = false
     cache.userTouched = false
@@ -279,7 +282,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
     const svg = handleRef.current?.svg
     if (!svg) return
     setFocusedRowId(roomId)
-    const floor = !chart && mapData && interiorView(mapData, roomId)
+    const floor = !sand && !chart && mapData && interiorView(mapData, roomId)
     if (floor) {
       setViewBox(svg, floor)
       markTouched(floor)
@@ -306,6 +309,8 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
         theme={mapTheme}
         chart={chart}
         onChart={setChart}
+        sand={sand}
+        onSand={setSand}
       />
       {mapData && (
         <ExplorerNotes
@@ -322,6 +327,7 @@ export function MapTab({ desktop = false }: { desktop?: boolean } = {}) {
         <MapModal
           mapData={mapData}
           initialChart={chart}
+          initialSand={sand}
           warning={warning}
           theme={mapTheme}
           onClose={() => setExpanded(false)}
