@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A trip could stall when its travel time was mistaken for a second charge.
+
 ## [1.2.78] - 2026-12-30
 
 ### Changed

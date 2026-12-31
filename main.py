@@ -4778,6 +4778,20 @@ _FIRST_STEP_REMINDER = (
     "If travel comes first, move with the current party and required escorts and defer later requests."
 )
 
+
+def _with_projected_time(messages, facts):
+    """Only the provisional engine clock in this review or its correction (replay 425)."""
+    if not isinstance(facts, dict) or facts.get("provisional_until_semantic_validation") is not True:
+        return messages
+    travel_time = facts.get("travel_time")
+    if not isinstance(travel_time, dict) or travel_time.get("owner") != "engine":
+        return messages
+    return [*messages, {"role": "system", "content": (
+        "Engine note: The travel time shown here is a projection. "
+        "The engine has not charged it yet. Keep one updateTime for the journey."
+    )}]
+
+
 # The reviewer's note on a stop that does not lie on the way to the draft's own goal (#2577):
 # only the player's line tells a stop they asked for from a wrong guess at the way.
 _BESIDE_THE_WAY = (
@@ -6769,6 +6783,11 @@ def validate_ai_response(
             tail = 0
         validation_messages_to_send.insert(len(validation_messages_to_send) - tail,
                                            {"role": "system", "content": _FIRST_STEP_REMINDER})
+    # Preserve the shared packet on a local template retry unless the appeal really differs.
+    timed = _with_projected_time(validation_messages_to_send, transition_facts)
+    appeal_messages = (timed if appeal_messages is validation_messages_to_send
+                       else _with_projected_time(appeal_messages, transition_facts))
+    validation_messages_to_send = timed
     attempt = 0
     while True:
         attempt += 1
@@ -10703,6 +10722,7 @@ def _get_ai_response_impl(
     door_turn=None,
     retry_note=None,
     order_repair=False,
+    travel_projection=None,
 ):
     global should_inject_creation_prompt
     # This is the centralized terminal/web provider boundary. A transition
@@ -11038,6 +11058,7 @@ def _get_ai_response_impl(
         messages_to_send = [*messages_to_send, {"role": "system", "content": retry_note}]
     if order_repair:
         messages_to_send = [*messages_to_send, {"role": "system", "content": _FIRST_STEP_REMINDER}]
+    messages_to_send = _with_projected_time(messages_to_send, travel_projection)
     response = capture_and_fanout("T067", api_client.create_completion,
         _request_provider=MODEL_PROVIDER,
         _live_selected=live_selected,
@@ -11537,6 +11558,7 @@ def _get_live_ai_response(
     door_turn=None,
     retry_note=None,
     order_repair=False,
+    travel_projection=None,
 ):
     """Send an already-prepared, detached outer-turn T067 request."""
     return _get_ai_response_impl(
@@ -11551,6 +11573,7 @@ def _get_live_ai_response(
         **({"lead_note": lead_note} if lead_note else {}),
         **({"search": search} if search is not None else {}),
         door_turn=door_turn,
+        travel_projection=travel_projection,
         **({"retry_note": retry_note} if retry_note else {}),
         **({"order_repair": True} if order_repair else {}),
     )
@@ -16591,6 +16614,7 @@ def _review_dm_candidate_body(
                     **({"search": search} if search is not None else {}),
                     **({"retry_note": retry_note} if retry_note else {}),
                     **({"order_repair": True} if order_repair else {}),
+                    **({"travel_projection": planner_projection} if planner_projection else {}),
                 )
                 # Evidence belongs to this draft, never the scope or a later follow-up.
                 sent_retry_note = bool(retry_note)
