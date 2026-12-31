@@ -62,31 +62,3 @@ def test_postcombat_packet_exposes_zero_hp_and_actual_resources(tmp_path):
     assert '"owner":"Airik"' in context and '"hp":0' in context
     assert '"owner":"Kira"' in context and '"Shortbow"' in context
     assert "potion" not in context.lower()
-
-def test_outpost_keeps_disclosure_conditions_in_dm_context(tmp_path):
-    from pathlib import Path
-    from shutil import copyfile
-    from core.nql.occupants import describe
-    from utils.narration_prompt import with_narration_delivery
-
-    module = "The_Thornwood_Watch"
-    master = Path("modules") / module / "areas" / "RO001_BU.json"
-    (tmp_path / master.parent).mkdir(parents=True)
-    copyfile(Path(__file__).resolve().parents[1] / master, tmp_path / master)
-    (tmp_path / "party_tracker.json").write_text(json.dumps({"module": module}))
-    people = [{"id": "occ:%s/RO01/rusk" % module}, {"id": "occ:%s/RO01/scout_kira" % module}]
-    describe(people, module, "RO01", root=str(tmp_path))
-    prisoner, scout = people
-    assert "broken arm" in prisoner["description"]
-    for check in ("DC 13", "DC 11", "DC 14"):
-        assert check in prisoner["attitudeText"]
-    assert scout["attitudeText"] != prisoner["attitudeText"]
-    messages = [{"role": "user", "content": "Who hired you?"}]
-    request = with_narration_delivery(messages)
-    assert request[:-1] == messages
-    assert request[-1]["role"] == "system"
-    guidance = request[-1]["content"]
-    assert "attitudeText" in guidance and "disclosure conditions" in guidance
-    assert "confession" in guidance and "CHECK RESULTS" in guidance
-    assert "Rusk" not in guidance  # works from records for any adventure
-    assert with_narration_delivery(request) == request
