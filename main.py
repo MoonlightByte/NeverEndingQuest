@@ -15881,12 +15881,37 @@ def _known_clarification_places(party_tracker_data, module_snapshot):
 
 
 def _clarify_destination_candidate(party_tracker_data, module_snapshot):
-    current_place, neighbours = _known_clarification_places(party_tracker_data, module_snapshot)
-    names = ([current_place] if current_place else []) + neighbours
+    _, names = _known_clarification_places(party_tracker_data, module_snapshot)
     question = "Where exactly do you want to go?"
     if names:
         question += " Places you know nearby: %s." % ", ".join(names[:_CLARIFY_PLACE_LIMIT])
     return json.dumps({"narration": question, "actions": []})
+
+
+def _destination_question_messages(facts, party, road):
+    boundary = ("When asking where to go, name only the supplied places. "
+                "Say nothing about what lies beyond or between them.")
+    here = facts["currentPlace"]
+    if (here and isinstance(road, tuple) and len(road) == 4
+            and all(isinstance(value, str) and value.strip() for value in road)
+            and road[0] == str(party.get("module") or "").replace(" ", "_")
+            and road[1] == (party.get("worldConditions") or {}).get("currentLocationId")
+            and here not in road[2:]):
+        boundary = (
+            f"Engine note: The party knows the way toward {road[3]} starts at {road[2]}. "
+            "Offer that first stop by name in your question, not the current place. "
+            "Do not assume the player has chosen it. If the player also asked a companion a question, "
+            "let the companion answer briefly before you ask, without claiming to know what lies ahead. "
+            + boundary)
+    return [
+        {"role": "system", "content": (
+            "Ask the player one short question in the Dungeon Master's voice to clarify "
+            "where they want to go. Use only the supplied player-known places when "
+            "offering choices. Leave the party where it is. "
+            'Return exactly this JSON object: {"narration":"<your question>","actions":[]}.')},
+        {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
+        {"role": "system", "content": boundary},
+    ]
 
 
 def _advance_retry(previous, party, roll, has_results):
@@ -15923,9 +15948,14 @@ def _turn_lead_notes(party, *, settles_roll, check_failed, campaign_end):
     door_turn = check_doors.for_turn(
         party, scope, ordinary=not campaign_end, settling=settles_roll) if scope else None
     # S8 R7: the read is bounded; a busy fence means no note, not a longer turn.
+    forward = []
     leads = None if settles_roll or campaign_end else _optional_turn_note("Lead notes", lambda: quest_leads.notes(
         module, quest_record.module_plot(module, busy_raises=TransitionFenceBusy),
+        **({"forward": forward} if scope else {}),
         **({"door_turn": door_turn} if door_turn and door_turn.destinations else {})))
+    if scope:
+        # A changed read stamp discards the notes and their road together.
+        scope.clarification_road = forward[0] if leads and len(forward) == 1 else None
     listed = _turn_ways(party, check_failed=check_failed, campaign_end=campaign_end)
     told = quest_leads.with_ways(
         leads, listed, listed and _optional_turn_note("Trip", lambda: quest_leads.trip(module)))
@@ -16246,6 +16276,8 @@ def _review_dm_candidate_body(
         party, live_turn_scope if player_turn and isinstance(live_turn_scope, LiveTurnScope) else None,
         ordinary=player_turn and not campaign_end, settling=bool(answered_check))
     storyteller_leads, reviewer_leads = (player_turn and getattr(live_turn_scope, "lead_notes", None)) or (None, None)
+    clarification_road = (getattr(live_turn_scope, "clarification_road", None)
+                          if storyteller_leads and reviewer_leads else None)
     storyteller_morning, reviewer_morning = (
         player_turn and getattr(live_turn_scope, "morning_notes", None)) or (None, None)
     reviewer_languages = getattr(live_turn_scope, "languages_note", None) if player_turn else None
@@ -16298,7 +16330,7 @@ def _review_dm_candidate_body(
             ),
         }
 
-    def travel_review_narration(instruction, facts):
+    def travel_review_narration(facts):
         """Ask for words only, without reopening review or staging actions."""
         from model_config import get_provider, resolve_callsite_config
 
@@ -16310,10 +16342,7 @@ def _review_dm_candidate_body(
                 "T132", api_client.create_completion, _request_provider=provider,
                 _live_selected="advisory", _detached_scope=scope, _detached_status=detached_status,
                 _single_attempt=True,
-                messages=[
-                    {"role": "system", "content": instruction},
-                    {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
-                ],
+                messages=_destination_question_messages(facts, party, clarification_road),
                 temperature=TEMPERATURE, **options,
             )
             reply = json.loads(response.choices[0].message.content)
@@ -17569,10 +17598,6 @@ def _review_dm_candidate_body(
                 if not is_valid and validation_result[2:] == ("ungrounded_destination",):
                     current_place, neighbours = _known_clarification_places(party_tracker_data, module_snapshot)
                     narration = travel_review_narration(
-                        "Ask the player one short question in the Dungeon Master's voice to clarify "
-                        "where they want to go. Use only the supplied player-known places when "
-                        "offering choices. Leave the party where it is. Return one JSON object "
-                        "with the question in narration and an empty actions list.",
                         {"playerInput": player_input, "currentPlace": current_place, "visitedNeighbours": neighbours},
                     )
                     return destination_question(narration)

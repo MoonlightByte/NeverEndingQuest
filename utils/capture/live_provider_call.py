@@ -582,6 +582,7 @@ class LiveTurnScope:
     # #2577: (the storyteller's note, its reviewer's note) with this player turn's
     # leads, frozen before the first draft so every retry tells the same, or None.
     lead_notes: tuple = None
+    clarification_road: tuple = field(default=None, init=False, repr=False, compare=False)
     # #2577: the same pair with the minutes until morning, frozen with them, or None.
     morning_notes: tuple = None
     # #2577: the languages of the creatures here, for the reviewer alone, frozen with them, or None.
