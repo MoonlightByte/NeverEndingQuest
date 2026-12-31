@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.77] - 2026-12-30
+
 ### Changed
 
 - When asking which way to go, the guide can suggest the first public stop toward your main quest.
