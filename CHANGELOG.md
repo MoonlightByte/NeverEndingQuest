@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The combat narrator and reviewer now use the same roster names to distinguish creatures with identical display names in the opening initiative order.
+
 ### Changed
 
 - At character approval, the guide explains how two shared spell slots work and when a free casting is available.
