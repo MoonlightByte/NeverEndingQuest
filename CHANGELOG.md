@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Asking to do something at a stop before continuing could take you past that stop.
+
 ## [1.2.79] - 2027-01-01
 
 ### Fixed

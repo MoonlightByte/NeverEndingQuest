@@ -4832,6 +4832,22 @@ def _move_steps(actions):
     return tuple(sorted(map(step, actions)))
 
 
+def _with_first_stop(messages, facts):
+    """The reviewer judges the requested stop, including drafts without a later goal."""
+    if (not isinstance(facts, dict)
+            or facts.get("provisional_until_semantic_validation") is not True
+            or facts.get("authority") != "engine"
+            or facts.get("narrationStage") != "after_commit"
+            or facts.get("trip_stop")):
+        return messages
+    return [*messages, {"role": "system", "content": (
+        "If the player wants to do something at a stop before going farther, "
+        "that stop is this trip's destination even when they name a later place, "
+        "so accept newLocation at that stop without toward and reject toward to the later place "
+        "because it can carry them past the stop."
+    )}]
+
+
 def _outside_move_scope(category, facts):
     """On this projection missing bookkeeping is travel, never missing_action.
 
@@ -6788,6 +6804,10 @@ def validate_ai_response(
     appeal_messages = (timed if appeal_messages is validation_messages_to_send
                        else _with_projected_time(appeal_messages, transition_facts))
     validation_messages_to_send = timed
+    reviewed = _with_first_stop(validation_messages_to_send, transition_facts)
+    appeal_messages = (reviewed if appeal_messages is validation_messages_to_send
+                       else _with_first_stop(appeal_messages, transition_facts))
+    validation_messages_to_send = reviewed
     attempt = 0
     while True:
         attempt += 1
