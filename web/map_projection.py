@@ -25,6 +25,7 @@ dmInstructions, doors, traps, loot, adventureSummary, or explorationState to
 the returned payload.
 """
 
+from collections import Counter
 import os
 import re
 
@@ -54,7 +55,7 @@ def derive_revealed(area_json, current_loc):
         state = derive_location_exploration_state(loc)
         if state.get("status") == "visited":
             location_id = loc.get("locationId")
-            if location_id:
+            if isinstance(location_id, str) and location_id:
                 visited_ids.add(location_id)
 
     revealed = visited_ids | ({current_loc} if current_loc else set())
@@ -111,7 +112,91 @@ def _parse_coordinates(value):
     return int(match.group(1)), int(match.group(2))
 
 
-def project_map_payload(area_json, revealed_set, current_loc):
+def fallback_visibility(module, *, root="."):
+    """Read the same directed marks and crossing evidence used by the signpost.
+    None means the declaration could not be trusted. Draw no edges in that case.
+    """
+    from core.managers import check_doors
+    from utils import quest_leads, quest_record
+
+    try:
+        folder = quest_leads._plain_folder(root, module)
+        try:
+            marks = quest_leads._hidden_ways(module, root, strict=True)
+        except FileNotFoundError:
+            # Old modules can have no declaration at all. A missing dependency
+            # of an existing declaration is not evidence that a way is public.
+            if (folder / "module_declaration.json").exists():
+                return None
+            marks = None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return None
+
+    try:
+        walked = quest_leads._walked(module, quest_record.load(os.path.join(root, "live_state.json")))
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        walked = set()
+    # A closed pair also appears in roads(). Only a confirmed opening counts.
+    opened = {frozenset(edge) for edge, known in check_doors.roads(module, root).items() if known}
+    return marks, walked | opened
+
+
+def _local_rooms(locations, visibility, revealed_set):
+    """Reconstruct only the drawing inputs from an area's own location records."""
+    from utils.quest_leads import _secret
+
+    ids = Counter()
+    cells = Counter()
+    placed = []
+    for loc in locations:
+        if not isinstance(loc, dict):
+            continue
+        key = loc.get("locationId")
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Z]{1,3}[0-9]{2}", key):
+            continue
+        ids[key] += 1
+        if any(field in loc and not isinstance(loc[field], str) for field in ("name", "type")):
+            continue
+        point = loc.get("coordinates")
+        if not isinstance(point, str) or not point.isascii():
+            continue
+        try:
+            cell = _parse_coordinates(point)
+        except ValueError:
+            continue
+        if cell is not None:
+            cells[cell] += 1
+            placed.append((key, cell, loc))
+
+    # Never pick a winner for an ambiguous ID or grid cell. A missing
+    # intermediate room must not create a shortcut between its neighbours.
+    local = {key: loc for key, cell, loc in placed if ids[key] == cells[cell] == 1}
+    nodes = {key: {"location_data": loc} for key, loc in local.items()}
+
+    def visible(start, end):
+        if visibility is None:
+            return False
+        marks, discovered = visibility
+        # This drawing is undirected. Either direction could otherwise put
+        # a concealed neighbour on the frontier and restore the reverse edge.
+        return not (_secret(nodes, marks, discovered, start, end)
+                    or _secret(nodes, marks, discovered, end, start))
+
+    rooms = []
+    for key, loc in local.items():
+        # Local connectivity is directed. Only revealed origins can offer
+        # exits before the drawing pass adds reverse links for rendering.
+        edges = loc.get("connectivity") if key in revealed_set else []
+        if not isinstance(edges, list):
+            edges = []
+        adjacent = [end for end in edges
+                    if isinstance(end, str) and end != key and end in local and visible(key, end)]
+        rooms.append({"id": key, "coordinates": loc["coordinates"],
+                      "connections": list(dict.fromkeys(adjacent))})
+    return rooms
+
+
+def project_map_payload(area_json, revealed_set, current_loc, *, visibility=(None, frozenset())):
     """Build the spoiler-safe map payload for the given area.
 
     Only fields explicitly listed below are ever emitted. Rooms not in
@@ -122,7 +207,11 @@ def project_map_payload(area_json, revealed_set, current_loc):
     rooms are revealed. Revealed rooms take their name/type from the matching
     ``locations[]`` entry (the map rooms may carry placeholder names).
     """
-    rooms_source = ((area_json.get("map") or {}).get("rooms")) or []
+    embedded = area_json.get("map")
+    if embedded is None:
+        rooms_source = _local_rooms(area_json.get("locations") or [], visibility, revealed_set)
+    else:
+        rooms_source = (embedded or {}).get("rooms") or []
     # Only truthy ids, as the projection loop below keeps (#1707).
     known_room_ids = {room.get("id") for room in rooms_source
                       if isinstance(room, dict) and room.get("id")}
@@ -130,7 +219,7 @@ def project_map_payload(area_json, revealed_set, current_loc):
     locations_by_id = {
         loc.get("locationId"): loc
         for loc in area_json.get("locations", []) or []
-        if isinstance(loc, dict) and loc.get("locationId")
+        if isinstance(loc, dict) and loc.get("locationId") and isinstance(loc["locationId"], str)
     }
 
     # First pass: filter each room's connections to those whose OTHER

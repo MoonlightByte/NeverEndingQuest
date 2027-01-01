@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.79] - 2027-01-01
+
+### Fixed
+
+- A trip could stall when its travel time was mistaken for a second charge.
+- Areas saved without an embedded map now show the rooms you have explored and the paths leading out of them.
+
 ## [1.2.78] - 2026-12-30
 
 ### Changed

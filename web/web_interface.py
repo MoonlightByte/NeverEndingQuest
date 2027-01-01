@@ -4980,7 +4980,11 @@ def handle_map_data_request(data=None):
 
         revealed = derive_revealed(area, current_loc)
         from web.map_art import attach_art
-        map_payload = project_map_payload(area, revealed, current_loc)
+        if area.get("map") is None:
+            from web.map_projection import fallback_visibility
+            map_payload = project_map_payload(area, revealed, current_loc, visibility=fallback_visibility(module))
+        else:
+            map_payload = project_map_payload(area, revealed, current_loc)
         attach_art(map_payload, module)
         emit('map_data_response', _ui_response(data, {'data': map_payload}))
 
