@@ -487,11 +487,14 @@ class LevelUpSession:
             "choice_points": points,
         }
 
+    def _known_cantrips(self):
+        return ((self._sheet.get("spellcasting") or {}).get("spells") or {}).get("cantrips") or []
+
     def _spell_options(self, point: Dict[str, Any]) -> List[str]:
         cls = self._settled.cls
         if point["kind"] == "cantrips":
             level_ok = lambda lvl: lvl == 0
-            seen = set()
+            seen = {self._spells.get(n.strip().lower(), {}).get("name") for n in self._known_cantrips()}
         else:
             top = max([int(k[5:]) for k, v in self._settled.slot_targets.items() if v] or [0])
             level_ok = lambda lvl: 1 <= lvl <= top
@@ -688,6 +691,11 @@ class LevelUpSession:
             if len(names) > int(point["count"]):
                 return False, f"at most {point['count']} spells"
             top = max([int(k[5:]) for k, v in self._settled.slot_targets.items() if v] or [0])
+            if kind == "cantrips":
+                known = {srd_choices.spell_key(n) for n in self._known_cantrips()}
+                keys = [srd_choices.spell_key(n) for n in names]
+                if len(set(keys)) != len(keys) or known.intersection(keys):
+                    return False, "choose distinct new cantrips"
             for name in names:
                 entry = self._spells.get(name.lower())
                 if entry is None:

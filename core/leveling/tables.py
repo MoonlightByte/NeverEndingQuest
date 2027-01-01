@@ -441,9 +441,11 @@ def choice_points(sheet: Dict[str, Any], cls: str, new_level: int) -> List[Dict[
                 continue
             points.append(dict(point, id=f"{point['id']}_owed", owed_level=subclass_level))
     counts_now, counts_before = spell_counts(cls, new_level), spell_counts(cls, new_level - 1)
-    if counts_now["cantrips"] and counts_now["cantrips"] != counts_before["cantrips"]:
-        points.append({"id": "cantrips", "kind": "cantrips", "count": counts_now["cantrips"],
-                       "prompt": f"You now know {counts_now['cantrips']} cantrips; name the new one(s).",
+    # The sheet mixes class picks with other grants. Only the table rise is a new pick.
+    additions = (counts_now["cantrips"] or 0) - (counts_before["cantrips"] or 0)
+    if additions > 0:
+        points.append({"id": "cantrips", "kind": "cantrips", "count": additions,
+                       "prompt": f"Choose {additions} new cantrip(s) in addition to those already known.",
                        "source": f"spells:class={cls},level=0"})
     if counts_now["prepared"] and counts_now["prepared"] != counts_before["prepared"]:
         top = max([int(k[5:]) for k, v in slot_maxima(cls, new_level).items() if v] or [0])

@@ -1441,3 +1441,53 @@ def test_grant_note_fails_to_the_original_packet(planner_packet, monkeypatch, ca
     assert len(messages) == 2
     monkeypatch.setattr(agent, "_grant_payment_note", lambda *args: None)
     assert messages == send()
+
+
+@pytest.mark.parametrize("cls,order,total", [
+    ("Bard", None, 3), ("Cleric", None, 4), ("Druid", None, 3),
+    ("Sorcerer", None, 5), ("Warlock", None, 3), ("Wizard", None, 4),
+    ("Druid", "Primal Order: Magician", 4), ("Cleric", "Divine Order: Thaumaturge", 5),
+])
+def test_cantrip_additions_not_total(cls, order, total):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", 3, 4)
+    options = sorted({e["name"] for e in session._spells.values()
+                      if e["level"] == 0 and cls in e["classes"]})
+    known = options[:total - 1]
+    session._sheet = dict(level=3, character_type="player", **{"class": cls},
+                          classFeatures=[{"name": order}] if order else [],
+                          spellcasting={"spells": {"cantrips": known}})
+    session._settled = tables.settle(session._sheet, 4)
+    packet = session._packet()
+    assert packet["settled_by_the_rules"]["cantrips_known"] == tables.spell_counts(cls.lower(), 4)["cantrips"]
+    points = {p["id"]: p for p in packet["choice_points"]}
+    assert points["cantrips"]["count"] == 1
+    assert all(f"{n} (0)" not in points["cantrips"]["options"] for n in known)
+    if "prepared_spells" in points:
+        assert points["prepared_spells"]["count"] == tables.spell_counts(cls.lower(), 4)["prepared"]
+    if cls == "Druid":
+        assert points["wild_shape_known_forms"]["count"] == 2
+    if cls == "Wizard":
+        assert points["spellbook"]["count"] == 2
+    for bad in (options[-2:], known[:1]):
+        assert session._take_choices({"cantrips": bad})[1] == ["cantrips"]
+        assert "cantrips" not in session._choices
+    assert session._take_choices({"cantrips": options[-1:]}) == ([], [])
+    assert session._choices["cantrips"] == options[-1:]
+
+
+@pytest.mark.parametrize("held", [0, 1, 2, 3, 6])
+@pytest.mark.parametrize("character_type", ["player", "npc"])
+def test_level_up_cantrip_gain_ignores_the_combined_sheet(held, character_type):
+    from core.leveling import tables
+
+    known = ["Light", "Fire Bolt", "Mending", "Mage Hand", "Message", "Friends"][:held]
+    sheet = {"class": "Bard", "level": 3, "character_type": character_type,
+             "spellcasting": {"spells": {"cantrips": known}}}
+    before = copy.deepcopy(sheet)
+    level = tables.settle(sheet, 4)
+    assert [p["count"] for p in level.choice_points if p["id"] == "cantrips"] == [1]
+    assert sheet == before
+    sheet["level"] = 4
+    assert not any(p["id"] == "cantrips" for p in tables.settle(sheet, 5).choice_points)
