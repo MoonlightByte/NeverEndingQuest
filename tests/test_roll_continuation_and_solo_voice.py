@@ -16695,3 +16695,68 @@ def test_opening_order_is_only_built_in_the_fresh_branch():
     assert any(isinstance(node, ast.If) and ast.unparse(node.test) == "not is_resuming"
                and any(calls[0] in ast.walk(stmt) for stmt in node.body)
                for node in ast.walk(tree))
+
+
+@pytest.mark.parametrize("provisional,clock", [
+    (None, {"owner": "engine"}), (False, {"owner": "engine"}), (1, {"owner": "engine"}),
+    (True, None), (True, []), (True, {"owner": "other"}), (True, {"minutes_applied": 27}),
+])
+def test_no_projection_note_without_a_provisional_engine_clock(provisional, clock):
+    import main
+
+    messages = [dict(role="user", content="Go on.")]
+    facts = dict(provisional_until_semantic_validation=provisional, travel_time=clock)
+    for value in (facts, None, {}):
+        assert main._with_projected_time(messages, value) is messages
+
+
+def test_clock_preview_is_last_on_review_correction_and_appeal_only(reviewed, monkeypatch):
+    import json
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from core.combat import invocation
+    from utils.capture import live_provider_call as live
+
+    game, main = reviewed, reviewed.main
+    note = dict(role="system", content=(
+        "Engine note: The travel time shown here is a projection. "
+        "The engine has not charged it yet. Keep one updateTime for the journey."
+    ))
+    check = game.handler.pre_validate_transition
+
+    def plan(*args, **kwargs):
+        return replace(check(*args, **kwargs), facts=dict(provisional_until_semantic_validation=True))
+
+    packets = []
+    move = game.move("TW05")
+    drafts = iter([game.draft(move), game.draft(move), game.draft()])
+
+    def send(task, *args, **kwargs):
+        packets.append((task, kwargs["messages"]))
+        text = next(drafts) if task == "T067" else json.dumps(
+            dict(valid=task == "T133" or len(packets) > 5, reason="Check the time.", category="travel"))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], sent_messages=None)
+
+    monkeypatch.setattr(game.handler, "pre_validate_transition", plan)
+    monkeypatch.setattr(main, "_ask_who_comes_along", lambda *a: None)
+    monkeypatch.setattr(main, "capture_and_fanout", send)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    history = [dict(role="user", content="We go on.")]
+    claim = invocation.begin_invocation("turn")
+    scope = live.open_live_turn_scope()
+    try:
+        for _ in range(2):
+            result = main._review_dm_candidate(
+                None, accepted_history=history, player_input="We go on.", party=game.party, validation_prompt="V",
+                npc_voice_batch=None, invocation_claim=claim, live_turn_scope=scope, path_manager=None,
+                location_graph=None, module_snapshot=game.snapshot, campaign_end=False, turn_roster={}, player_turn=True)
+            assert result["status"] == "accepted"
+    finally:
+        live.close_live_turn_scope(scope)
+        invocation.complete_invocation(claim)
+    assert [task for task, _ in packets] == ["T067", "T065", "T067", "T065", "T133", "T067", "T065"]
+    for i, (_, messages) in enumerate(packets):
+        assert messages.count(note) == int(1 <= i <= 4)
+        if 1 <= i <= 4:
+            assert messages[-1] == note
+    assert history == [dict(role="user", content="We go on.")]
