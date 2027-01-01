@@ -1531,3 +1531,31 @@ def test_level_up_uses_both_feat_records(level, kind):
         assert "Skilled" in point["options"]
     else:
         assert "Archery" in point["options"]
+
+
+@pytest.mark.parametrize("cls,level,field,record,owned,other", [
+    ("Paladin", 8, "classFeatures", "Fighting Style (Archery)", "Archery", "Defense"),
+    ("Paladin", 8, "feats", "Fighting Style: Archery", "Archery", "Defense"),
+    ("Fighter", 7, "classFeatures", "Fighting Style (Defense)", "Defense", "Archery"),
+])
+def test_level_up_reserves_legacy_styles_before_commit(cls, level, field, record, owned, other):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", level - 1, level)
+    sheet = {"class": cls, "level": level - 1, "character_type": "player",
+             "classFeatures": [{"name": "Fighting Style"}], "feats": []}
+    if cls == "Fighter":
+        sheet["subclass"] = "Champion"
+    sheet[field].append({"name": record})
+    before = copy.deepcopy(sheet)
+    session._sheet = sheet
+    session._settled = tables.settle(sheet, level)
+    kind = "fighting_style" if level == 7 else "asi_or_feat"
+    point = next(p for p in session._packet()["choice_points"] if p["kind"] == kind)
+    assert owned not in point["options"] and other in point["options"]
+    cid = point["id"]
+    for name in (owned, other):
+        value = name if level == 7 else {"feat": name}
+        assert session._take_choices({cid: value})[1] == ([cid] if name == owned else [])
+        assert (cid in session._choices) == (name == other)
+    assert sheet == before

@@ -340,8 +340,21 @@ def _owned_once(sheet: Dict[str, Any], entry: Dict[str, Any]) -> set:
     if family not in ("feats", "invocations"):
         return set()
     single = {row["name"] for row in data()[family] if row.get("repeatable") is False}
-    held = set(_held_feats(sheet)) if family == "feats" else set()
-    label = "Fighting Style" if family == "feats" else entry.get("feature") or entry["name"]
+    if family == "feats":
+        from core.leveling import fighting_style
+
+        held = set(_held_feats(sheet))
+        styles = fighting_style.style_texts()
+        for field in ("classFeatures", "feats"):
+            for row in sheet.get(field) or []:
+                if isinstance(row, dict):
+                    key = fighting_style.style_named(row.get("name"), styles)
+                    if key:
+                        held.add(styles[key][0])
+        return held & single
+
+    held = set()
+    label = entry.get("feature") or entry["name"]
     for feature in sheet.get("classFeatures") or []:
         name = feature.get("name") if isinstance(feature, dict) else None
         if isinstance(name, str):
