@@ -1491,3 +1491,43 @@ def test_level_up_cantrip_gain_ignores_the_combined_sheet(held, character_type):
     assert sheet == before
     sheet["level"] = 4
     assert not any(p["id"] == "cantrips" for p in tables.settle(sheet, 5).choice_points)
+
+
+@pytest.mark.parametrize("actor", ["player", "npc"])
+@pytest.mark.parametrize("held", ["Armor of Shadows", "Agonizing Blast, Armor of Shadows",
+                                  "Armor of Shadows, Armor of Shadows"])
+def test_level_up_excludes_owned_invocations_without_rewriting_old_choices(actor, held):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", 1, 2)
+    session._sheet = {"class": "Warlock", "level": 1, "character_type": actor,
+                      "classFeatures": [{"name": "Eldritch Invocations: " + held},
+                                        {"name": "Other: Misty Visions", "description": "Devil's Sight"}]}
+    before = copy.deepcopy(session._sheet)
+    session._settled = tables.settle(session._sheet, 2)
+    cid = "eldritch_invocations"
+    point = next(p for p in session._packet()["choice_points"] if p["id"] == cid)
+    assert "Armor of Shadows" not in point["options"]
+    assert {"Agonizing Blast", "Misty Visions", "Devil's Sight"} <= set(point["options"])
+    errors, refused = session._take_choices({cid: ["Agonizing Blast", "Armor of Shadows"]})
+    assert refused == [cid] and "not one of the options" in errors[0]
+    assert cid not in session._choices
+    assert session._take_choices({cid: ["Agonizing Blast", "Misty Visions"]}) == ([], [])
+    assert session._sheet == before
+
+
+@pytest.mark.parametrize("level,kind", [(4, "asi_or_feat"), (7, "fighting_style")])
+def test_level_up_uses_both_feat_records(level, kind):
+    from core.leveling import choices, tables
+
+    sheet = {"class": "Fighter", "subclass": "Champion", "level": level - 1,
+             "feats": [{"name": "Alert"}, {"name": "Skilled"}],
+             "classFeatures": [{"name": "Fighting Style: Defense"}]}
+    point = next(p for p in tables.settle(sheet, level).choice_points if p["kind"] == kind)
+    assert "Defense" not in point["options"]
+    assert not choices.check_pick(point, "Defense", sheet, "fighter", level)[0]
+    if level == 4:
+        assert "Alert" not in point["options"]
+        assert "Skilled" in point["options"]
+    else:
+        assert "Archery" in point["options"]
