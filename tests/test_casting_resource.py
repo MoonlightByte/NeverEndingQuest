@@ -1441,3 +1441,121 @@ def test_grant_note_fails_to_the_original_packet(planner_packet, monkeypatch, ca
     assert len(messages) == 2
     monkeypatch.setattr(agent, "_grant_payment_note", lambda *args: None)
     assert messages == send()
+
+
+@pytest.mark.parametrize("cls,order,total", [
+    ("Bard", None, 3), ("Cleric", None, 4), ("Druid", None, 3),
+    ("Sorcerer", None, 5), ("Warlock", None, 3), ("Wizard", None, 4),
+    ("Druid", "Primal Order: Magician", 4), ("Cleric", "Divine Order: Thaumaturge", 5),
+])
+def test_cantrip_additions_not_total(cls, order, total):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", 3, 4)
+    options = sorted({e["name"] for e in session._spells.values()
+                      if e["level"] == 0 and cls in e["classes"]})
+    known = options[:total - 1]
+    session._sheet = dict(level=3, character_type="player", **{"class": cls},
+                          classFeatures=[{"name": order}] if order else [],
+                          spellcasting={"spells": {"cantrips": known}})
+    session._settled = tables.settle(session._sheet, 4)
+    packet = session._packet()
+    assert packet["settled_by_the_rules"]["cantrips_known"] == tables.spell_counts(cls.lower(), 4)["cantrips"]
+    points = {p["id"]: p for p in packet["choice_points"]}
+    assert points["cantrips"]["count"] == 1
+    assert all(f"{n} (0)" not in points["cantrips"]["options"] for n in known)
+    if "prepared_spells" in points:
+        assert points["prepared_spells"]["count"] == tables.spell_counts(cls.lower(), 4)["prepared"]
+    if cls == "Druid":
+        assert points["wild_shape_known_forms"]["count"] == 2
+    if cls == "Wizard":
+        assert points["spellbook"]["count"] == 2
+    for bad in (options[-2:], known[:1]):
+        assert session._take_choices({"cantrips": bad})[1] == ["cantrips"]
+        assert "cantrips" not in session._choices
+    assert session._take_choices({"cantrips": options[-1:]}) == ([], [])
+    assert session._choices["cantrips"] == options[-1:]
+
+
+@pytest.mark.parametrize("held", [0, 1, 2, 3, 6])
+@pytest.mark.parametrize("character_type", ["player", "npc"])
+def test_level_up_cantrip_gain_ignores_the_combined_sheet(held, character_type):
+    from core.leveling import tables
+
+    known = ["Light", "Fire Bolt", "Mending", "Mage Hand", "Message", "Friends"][:held]
+    sheet = {"class": "Bard", "level": 3, "character_type": character_type,
+             "spellcasting": {"spells": {"cantrips": known}}}
+    before = copy.deepcopy(sheet)
+    level = tables.settle(sheet, 4)
+    assert [p["count"] for p in level.choice_points if p["id"] == "cantrips"] == [1]
+    assert sheet == before
+    sheet["level"] = 4
+    assert not any(p["id"] == "cantrips" for p in tables.settle(sheet, 5).choice_points)
+
+
+@pytest.mark.parametrize("actor", ["player", "npc"])
+@pytest.mark.parametrize("held", ["Armor of Shadows", "Agonizing Blast, Armor of Shadows",
+                                  "Armor of Shadows, Armor of Shadows"])
+def test_level_up_excludes_owned_invocations_without_rewriting_old_choices(actor, held):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", 1, 2)
+    session._sheet = {"class": "Warlock", "level": 1, "character_type": actor,
+                      "classFeatures": [{"name": "Eldritch Invocations: " + held},
+                                        {"name": "Other: Misty Visions", "description": "Devil's Sight"}]}
+    before = copy.deepcopy(session._sheet)
+    session._settled = tables.settle(session._sheet, 2)
+    cid = "eldritch_invocations"
+    point = next(p for p in session._packet()["choice_points"] if p["id"] == cid)
+    assert "Armor of Shadows" not in point["options"]
+    assert {"Agonizing Blast", "Misty Visions", "Devil's Sight"} <= set(point["options"])
+    errors, refused = session._take_choices({cid: ["Agonizing Blast", "Armor of Shadows"]})
+    assert refused == [cid] and "not one of the options" in errors[0]
+    assert cid not in session._choices
+    assert session._take_choices({cid: ["Agonizing Blast", "Misty Visions"]}) == ([], [])
+    assert session._sheet == before
+
+
+@pytest.mark.parametrize("level,kind", [(4, "asi_or_feat"), (7, "fighting_style")])
+def test_level_up_uses_both_feat_records(level, kind):
+    from core.leveling import choices, tables
+
+    sheet = {"class": "Fighter", "subclass": "Champion", "level": level - 1,
+             "feats": [{"name": "Alert"}, {"name": "Skilled"}],
+             "classFeatures": [{"name": "Fighting Style: Defense"}]}
+    point = next(p for p in tables.settle(sheet, level).choice_points if p["kind"] == kind)
+    assert "Defense" not in point["options"]
+    assert not choices.check_pick(point, "Defense", sheet, "fighter", level)[0]
+    if level == 4:
+        assert "Alert" not in point["options"]
+        assert "Skilled" in point["options"]
+    else:
+        assert "Archery" in point["options"]
+
+
+@pytest.mark.parametrize("cls,level,field,record,owned,other", [
+    ("Paladin", 8, "classFeatures", "Fighting Style (Archery)", "Archery", "Defense"),
+    ("Paladin", 8, "feats", "Fighting Style: Archery", "Archery", "Defense"),
+    ("Fighter", 7, "classFeatures", "Fighting Style (Defense)", "Defense", "Archery"),
+])
+def test_level_up_reserves_legacy_styles_before_commit(cls, level, field, record, owned, other):
+    from core.managers.level_up_session import LevelUpSession, tables
+
+    session = LevelUpSession("Orin", level - 1, level)
+    sheet = {"class": cls, "level": level - 1, "character_type": "player",
+             "classFeatures": [{"name": "Fighting Style"}], "feats": []}
+    if cls == "Fighter":
+        sheet["subclass"] = "Champion"
+    sheet[field].append({"name": record})
+    before = copy.deepcopy(sheet)
+    session._sheet = sheet
+    session._settled = tables.settle(sheet, level)
+    kind = "fighting_style" if level == 7 else "asi_or_feat"
+    point = next(p for p in session._packet()["choice_points"] if p["kind"] == kind)
+    assert owned not in point["options"] and other in point["options"]
+    cid = point["id"]
+    for name in (owned, other):
+        value = name if level == 7 else {"feat": name}
+        assert session._take_choices({cid: value})[1] == ([cid] if name == owned else [])
+        assert (cid in session._choices) == (name == other)
+    assert sheet == before

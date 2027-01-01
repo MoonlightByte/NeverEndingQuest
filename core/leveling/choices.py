@@ -333,6 +333,37 @@ def apply_feat_increase(abilities: Dict[str, Any], rule: Dict[str, Any], increas
     return out, ""
 
 
+def _owned_once(sheet: Dict[str, Any], entry: Dict[str, Any]) -> set:
+    """Read the same named choices creation and level-up write, including grouped picks."""
+    source = entry.get("option_source")
+    family = source.partition(":")[0] if isinstance(source, str) else None
+    if family not in ("feats", "invocations"):
+        return set()
+    single = {row["name"] for row in data()[family] if row.get("repeatable") is False}
+    if family == "feats":
+        from core.leveling import fighting_style
+
+        held = set(_held_feats(sheet))
+        styles = fighting_style.style_texts()
+        for field in ("classFeatures", "feats"):
+            for row in sheet.get(field) or []:
+                if isinstance(row, dict):
+                    key = fighting_style.style_named(row.get("name"), styles)
+                    if key:
+                        held.add(styles[key][0])
+        return held & single
+
+    held = set()
+    label = entry.get("feature") or entry["name"]
+    for feature in sheet.get("classFeatures") or []:
+        name = feature.get("name") if isinstance(feature, dict) else None
+        if isinstance(name, str):
+            prefix, sep, picks = name.partition(": ")
+            if sep and prefix == label:
+                held.update(picks.split(", "))
+    return held & single
+
+
 def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int, *,
                        record_only: bool = False) -> List[Dict[str, Any]]:
     """Typed choice points for this level from the SRD data, options resolved."""
@@ -352,6 +383,8 @@ def data_choice_points(sheet: Dict[str, Any], cls: str, new_level: int, *,
         if grant:
             filters = [name for name in filters or [] if name != "not_known"]
         options = resolve_options(entry.get("option_source"), sheet, cls, new_level, filters)
+        if options and (owned := _owned_once(sheet, entry)):
+            options = [name for name in options if name not in owned]
         point = {
             "id": cid, "kind": entry["kind"], "name": entry.get("name"), "feature": entry.get("feature"),
             "count": int(entry.get("count", 1)), "options": options,
