@@ -945,3 +945,54 @@ def test_npc_origin_reference_is_unchanged_by_the_packages(wizard, monkeypatch, 
                 json.loads(before.stdout), background_ability_scores_rule="read from the old file")), encoding="utf-8")
             assert npc_builder._srd_origin_reference(*request)["background_ability_scores_rule"] == "read from the old file"
             (old / "srd_character_origins.json").write_bytes(before.stdout)
+
+
+@pytest.mark.parametrize("feats,features,duplicate", [
+    (["Alert", "Alert"], [], "Alert"),
+    (["Defense"], ["Fighting Style: Defense"], "Defense"),
+    (["Fighting Style: Archery"], ["Fighting Style (Archery)"], "Archery"),
+    ([], ["Defense", "Fighting Style (Defense)"], "Defense"),
+    (["Defense"], ["Fighting Style", "Fighting Style (Archery)"], None),
+    ([], ["Fighting Style: Defense", "Fighting Style: Defense"], "Defense"),
+    ([], ["Eldritch Invocations: Armor of Shadows, Armor of Shadows"], "Armor of Shadows"),
+    ([], ["Eldritch Invocations: Armor of Shadows", "Eldritch Invocations: Armor of Shadows"], "Armor of Shadows"),
+    (["Skilled", "Skilled"], ["Eldritch Invocations: Agonizing Blast, Agonizing Blast"], None),
+    (["Alert"], ["Other: Alert", "Fighting Style: Archery"], None),
+])
+def test_fresh_npc_one_time_advisory(wizard, feats, features, duplicate):
+    from core.generators import npc_builder
+
+    sheet = {"feats": [{"name": name, "description": "Alert"} for name in feats],
+             "classFeatures": [{"name": name, "description": "Defense"} for name in features]}
+    before = copy.deepcopy(sheet)
+    rows = list(npc_builder._npc_choice_advisories(sheet))
+    assert [row["choice"] for row in rows] == ([duplicate] if duplicate else [])
+    assert sheet == before
+
+
+def test_fresh_npc_cantrips_only_compared_with_class_table(wizard, monkeypatch):
+    from core.generators import npc_builder
+
+    names = ["Guidance", "Produce Flame", "Druidcraft"]
+    sheet = {"name": "Rill", "class": "Druid", "level": 4,
+             "spellcasting": {"spells": {"cantrips": names}}}
+    assert not list(npc_builder._npc_choice_advisories(sheet))
+    names.extend(["Guidance", "Uncatalogued"])
+    assert not list(npc_builder._npc_choice_advisories(sheet))
+    names.append("Light")
+    sheet["feats"] = [{"name": "Magic Initiate", "grantedSpells": [{"spell": "Light"}]}]
+    assert not list(npc_builder._npc_choice_advisories(sheet))
+    names.append("Mending")
+    reports = []
+    monkeypatch.setattr(npc_builder, "file_only", lambda text, **kw: reports.append(json.loads(text)))
+    result = npc_builder._finalize_npc_draft(copy.deepcopy(sheet))
+    assert reports == [dict(code="cantripsAboveClassTable", counted=4, classCount=3, npc="Rill",
+                            bonusesNotSubtracted=["classOption", "species"])]
+    assert result["spellcasting"]["spells"]["cantrips"] == names
+
+    def unavailable(_):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(npc_builder, "_npc_choice_advisories", unavailable)
+    assert npc_builder._finalize_npc_draft(copy.deepcopy(sheet)) == result
+    assert reports[-1] == dict(code="detectorFailed", detector="_npc_choice_advisories")

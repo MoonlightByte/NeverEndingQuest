@@ -16686,6 +16686,118 @@ def test_opening_order_uncertain_group_keeps_display_names(case):
     assert combat.get_initiative_order(e) == expected
 
 
+_STOP_TEXT = (
+    "If the player wants to do something at a stop before going farther, "
+    "that stop is this trip's destination even when they name a later place, "
+    "so accept newLocation at that stop without toward and reject toward to the later place "
+    "because it can carry them past the stop."
+)
+
+
+@pytest.mark.parametrize("change,expected", [
+    ({}, True), ({"goal_location_id": "forge"}, True),
+    ({"trip_stop": {"stop_reason": "hostile_presence"}}, False),
+    ({"authority": "other"}, False), ({"narrationStage": "arrival"}, False),
+    ({"provisional_until_semantic_validation": False}, False),
+    ({"provisional_until_semantic_validation": 1}, False),
+])
+def test_first_stop_packet(change, expected):
+    import main
+
+    messages = [dict(role="user", content="We go on.")]
+    facts = dict(provisional_until_semantic_validation=True, authority="engine", narrationStage="after_commit")
+    facts.update(change)
+    got = main._with_first_stop(messages, facts)
+    if expected:
+        assert got == messages + [dict(role="system", content=_STOP_TEXT)]
+    else:
+        assert got is messages
+    for absent in (None, {}, []):
+        assert main._with_first_stop(messages, absent) is messages
+
+
+@pytest.mark.parametrize("travel,timed,forced,add_stop", [
+    (True, True, False, True),
+    (True, False, False, True),
+    (True, True, True, False),
+    (False, False, False, False),
+])
+def test_first_stop_after_release_clock(travel, timed, forced, add_stop):
+    import main
+
+    messages = [dict(role="user", content="We go on.")]
+    facts = dict(provisional_until_semantic_validation=True, authority="engine",
+                 narrationStage="after_commit") if travel else None
+    if timed:
+        facts["travel_time"] = dict(owner="engine", minutes_applied=5)
+    if forced:
+        facts["trip_stop"] = dict(stop_reason="hostile_presence")
+    release = main._with_projected_time(messages, facts)
+    assert len(release) == len(messages) + int(timed)
+    expected = list(release)
+    if add_stop:
+        expected.append(dict(role="system", content=_STOP_TEXT))
+    sent = main._with_first_stop(release, facts)
+    assert sent == expected
+    if not add_stop:
+        assert sent is release
+
+
+def test_first_stop_only_on_move_reviews_and_appeal(reviewed, monkeypatch):
+    import json
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from core.combat import invocation
+    from utils.capture import live_provider_call as live
+
+    game, main = reviewed, reviewed.main
+    note = dict(role="system", content=_STOP_TEXT)
+    clock = dict(role="system", content=(
+        "Engine note: The travel time shown here is a projection. "
+        "The engine has not charged it yet. Keep one updateTime for the journey."
+    ))
+    check = game.handler.pre_validate_transition
+
+    def plan(*args, **kwargs):
+        return replace(check(*args, **kwargs), facts=dict(
+            provisional_until_semantic_validation=True, authority="engine"))
+
+    packets = []
+    move = game.move("TW05")
+    drafts = iter([game.draft(move), game.draft(move), game.draft()])
+
+    def send(task, *args, **kwargs):
+        packets.append((task, kwargs["messages"]))
+        text = next(drafts) if task == "T067" else json.dumps(
+            dict(valid=task == "T133" or len(packets) > 5, reason="Check the stop.", category="travel"))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], sent_messages=None)
+
+    monkeypatch.setattr(game.handler, "pre_validate_transition", plan)
+    monkeypatch.setattr(main, "_ask_who_comes_along", lambda *a: None)
+    monkeypatch.setattr(main, "capture_and_fanout", send)
+    monkeypatch.setattr(main, "_current_state_note", lambda: None)
+    history = [dict(role="user", content="We go on.")]
+    claim = invocation.begin_invocation("turn")
+    scope = live.open_live_turn_scope()
+    try:
+        for _ in range(2):
+            result = main._review_dm_candidate(
+                None, accepted_history=history, player_input="We go on.", party=game.party, validation_prompt="V",
+                npc_voice_batch=None, invocation_claim=claim, live_turn_scope=scope, path_manager=None,
+                location_graph=None, module_snapshot=game.snapshot, campaign_end=False, turn_roster={}, player_turn=True)
+            assert result["status"] == "accepted"
+    finally:
+        live.close_live_turn_scope(scope)
+        invocation.complete_invocation(claim)
+    assert [task for task, _ in packets] == ["T067", "T065", "T067", "T065", "T133", "T067", "T065"]
+    for i, (_, messages) in enumerate(packets):
+        assert messages.count(note) == int(i in (1, 3, 4))
+        if i in (1, 3, 4):
+            assert messages[-1] == note
+            assert messages[-2] == clock and messages.count(clock) == 1
+    assert history == [dict(role="user", content="We go on.")]
+
+
 def test_opening_order_is_only_built_in_the_fresh_branch():
     from core.managers import combat_manager as combat
     tree = ast.parse(Path(combat.__file__).read_text(encoding="utf-8"))

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.80] - 2027-01-01
+
+### Fixed
+
+- Asking to do something at a stop before continuing could take you past that stop.
+- When you level up, the guide no longer offers a one-time choice you already have.
+- When you level up, you learn only the new cantrips your class grants at that level and keep every cantrip you already know.
+
 ## [1.2.79] - 2027-01-01
 
 ### Fixed

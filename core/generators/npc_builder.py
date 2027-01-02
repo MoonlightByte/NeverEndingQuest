@@ -31,7 +31,8 @@ See LICENSE-APACHE file for full terms.
 #
 
 import copy
-from contextlib import contextmanager, nullcontext
+from collections import Counter
+from contextlib import contextmanager, nullcontext, suppress
 import json
 import sys
 import os
@@ -265,8 +266,62 @@ def recruit_commit_guard():
     return guard
 
 
+def _npc_choice_advisories(sheet):
+    """Check fresh T035 sheets only. Use the named pick format of level-up."""
+    from core.leveling import fighting_style
+
+    # Level-up needs a set of owners. Keep each occurrence here to detect repeats.
+    styles = fighting_style.style_texts()
+    picks = {"feats": [], "invocations": []}
+    for field in ("feats", "classFeatures"):
+        for row in sheet.get(field) or []:
+            name = row.get("name") if isinstance(row, dict) else None
+            if not isinstance(name, str):
+                continue
+            key = fighting_style.style_named(name, styles)
+            if key:
+                picks["feats"].append(styles[key][0])
+            elif field == "feats":
+                picks["feats"].append(name)
+            else:
+                label, sep, names = name.partition(": ")
+                if sep and label == "Eldritch Invocations":
+                    picks["invocations"].extend(names.split(", "))
+    for family, names in picks.items():
+        if len(names) < 2:
+            continue
+        once = {row["name"] for row in class_choices.data()[family] if row.get("repeatable") is False}
+        for name, count in Counter(names).items():
+            if count > 1 and name in once:
+                yield dict(code="duplicateOneTimeChoice", family=family, choice=name, count=count)
+
+    # A sheet mixes picks and grants. Report the comparison, never infer an illegal pick.
+    spells = (sheet.get("spellcasting") or {}).get("spells") or {}
+    listed = spells.get("cantrips") or []
+    cls, level = class_tables.class_key(sheet), sheet.get("level")
+    if listed and cls and type(level) is int and 1 <= level <= 20:
+        limit = class_tables.spell_counts(cls, level)["cantrips"]
+        if limit is not None and len(listed) > limit:
+            granted = {class_choices.spell_key(row["spell"]) for feat in sheet.get("feats") or []
+                       for row in feat.get("grantedSpells") or []
+                       if isinstance(row, dict) and isinstance(row.get("spell"), str)}
+            known = {class_choices.spell_key(name) for name in listed
+                     if (class_choices.spell(name) or {}).get("level") == 0}
+            counted = known - granted - {None}
+            if len(counted) > limit:
+                yield dict(code="cantripsAboveClassTable", counted=len(counted), classCount=limit,
+                           bonusesNotSubtracted=["classOption", "species"])
+
+
 def _finalize_npc_draft(npc_data):
     npc_data = _set_class_tables(npc_data)
+    try:
+        for finding in _npc_choice_advisories(npc_data):
+            file_only(json.dumps(dict(finding, npc=npc_data.get("name"))), category="npc_creation", warning=True)
+    except Exception:
+        with suppress(Exception):
+            file_only('{"code":"detectorFailed","detector":"_npc_choice_advisories"}',
+                      category="npc_creation", warning=True)
     # Apply the existing saved-order, shield-first loadout repair before the
     # first save. Existing targets and proposed equip actions skip this.
     npc_data.pop(RECEIPT_FIELD, None)
